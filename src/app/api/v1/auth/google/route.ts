@@ -1,22 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { jsonNoStore } from "@/lib/v1/auth/csrf";
-import { handleV1VerifyEmail } from "@/lib/v1/auth/service";
+import { handleV1GoogleSignIn } from "@/lib/v1/auth/service";
 import { getV1RuntimeBindings } from "@/lib/v1/runtime/cloudflare";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(): Promise<Response> {
-  return jsonNoStore(
-    {
-      ok: false,
-      code: "INVALID_INPUT",
-      requestId: randomUUID(),
-    },
-    { status: 405, headers: { Allow: "POST" } }
-  );
-}
-
 export async function POST(request: Request): Promise<Response> {
+  const requestId = randomUUID();
   const bindingResult = await getV1RuntimeBindings();
   if (!bindingResult.ok) {
     return jsonNoStore(
@@ -24,10 +14,11 @@ export async function POST(request: Request): Promise<Response> {
         ok: false,
         code: bindingResult.code,
         missing: bindingResult.missing,
-        requestId: randomUUID(),
+        requestId,
       },
       { status: 503 }
     );
   }
-  return handleV1VerifyEmail(request, bindingResult.bindings);
+
+  return handleV1GoogleSignIn(request, bindingResult.bindings);
 }

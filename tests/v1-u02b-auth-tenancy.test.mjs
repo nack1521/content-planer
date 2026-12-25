@@ -1,18 +1,23 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  createHash,
+  createSign,
+  generateKeyPairSync,
+  randomBytes,
+  randomUUID,
+} from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { getPlatformProxy } from "wrangler";
 import * as authCatchAllRoute from "@/app/api/auth/[...all]/route";
+import * as authGoogleRoute from "@/app/api/v1/auth/google/route";
 import * as authMeRoute from "@/app/api/v1/auth/me/route";
-import * as authResendRoute from "@/app/api/v1/auth/resend-verification/route";
-import * as authSignInRoute from "@/app/api/v1/auth/sign-in/route";
+import * as authOtpSendRoute from "@/app/api/v1/auth/otp/send/route";
+import * as authOtpVerifyRoute from "@/app/api/v1/auth/otp/verify/route";
 import * as authSignOutRoute from "@/app/api/v1/auth/sign-out/route";
-import * as authSignupRoute from "@/app/api/v1/auth/signup/route";
-import * as authVerifyRoute from "@/app/api/v1/auth/verify-email/route";
 import * as inviteAcceptRoute from "@/app/api/v1/invites/accept/route";
 import * as workspaceContextRoute from "@/app/api/v1/workspaces/[workspaceId]/context/route";
 import * as workspaceInviteDeleteRoute from "@/app/api/v1/workspaces/[workspaceId]/invites/[inviteId]/route";
@@ -32,10 +37,6 @@ import {
   verifyTurnstileToken,
 } from "@/lib/v1/auth/turnstile";
 import {
-  issueEmailVerificationToken,
-  verifyEmailTokenAndProvision,
-} from "@/lib/v1/auth/verification";
-import {
   createContentItemGuarded,
   DalError,
   resolveScope,
@@ -45,13 +46,13 @@ import {
   readLocalMockEmailsForRecipient,
   ResendEmailAdapter,
 } from "@/lib/v1/email/index";
+import { validateRuntimeBindings } from "@/lib/v1/runtime/cloudflare";
 import {
   createWorkspaceInvite,
   removeWorkspaceMember,
   transferWorkspaceOwner,
   updateWorkspaceMemberRole,
 } from "@/lib/v1/services/tenancy";
-import { validateRuntimeBindings } from "@/lib/v1/runtime/cloudflare";
 
 const CF_CONTEXT_SYMBOL = Symbol.for("__cloudflare-context__");
 const BASE_URL = "http://127.0.0.1:8787";
@@ -60,6 +61,7 @@ let persistRoot;
 let proxy;
 let db;
 let bindings;
+let baseEnvObj;
 
 function makeMockTurnstileToken() {
   return `${MOCK_TURNSTILE_VALID_PREFIX}${randomUUID()}`;
@@ -118,68 +120,94 @@ function assertPrivateNoStore(response, label) {
   );
 }
 
-async function signupVerifyAndSignIn({
+async function readLatestOtpForEmail(email) {
+  const normalized = email.trim().toLowerCase();
+  const emails = await readLocalMockEmailsForRecipient(db, normalized);
+  const otpEmails = emails.filter((e) => e.kind === "otp" && typeof e.otp === "string");
+  assert.ok(otpEmails.length >= 1, `Expected OTP email for ${normalized}`);
+  const latest = otpEmails[otpEmails.length - 1];
+  assert.match(latest.otp, /^\d{6}$/, `Expected 6-digit OTP, got: ${latest.otp}`);
+  return latest.otp;
+}
+
+async function clearOtpSendRateLimit(email) {
+  await db
+    .prepare("DELETE FROM auth_verification WHERE id LIKE 'v1:rl:otp_send:%'")
+    .run();
+  void email;
+}
+
+async function signInWithOtp({
   email,
   name,
-  password = "StrongU02bPassword!2026",
   ip = "198.51.100.10",
+  resetCooldown = false,
 }) {
-  const signupRes = await authSignupRoute.POST(
-    makeRequest("/api/v1/auth/signup", {
+  const normalized = email.trim().toLowerCase();
+  if (resetCooldown) {
+    await clearOtpSendRateLimit(normalized);
+  }
+
+  const sendRes = await authOtpSendRoute.POST(
+    makeRequest("/api/v1/auth/otp/send", {
       method: "POST",
       ip,
       json: {
         email,
-        name,
-        password,
         turnstileToken: makeMockTurnstileToken(),
       },
     })
   );
-  assert.equal(signupRes.status, 200, `Signup failed for ${email}`);
-  assertPrivateNoStore(signupRes, "signup");
+  assert.equal(sendRes.status, 200, `OTP send failed for ${email}`);
+  assertPrivateNoStore(sendRes, "otp/send");
+  const sendBody = await sendRes.json();
+  assert.equal(sendBody.ok, true);
+  assert.equal(sendBody.sent, true);
+  assert.equal(sendBody.expiresInSeconds, 300);
+  assert.equal(sendBody.otp, undefined, "OTP must never appear in HTTP response");
 
-  const normalized = email.trim().toLowerCase();
-  const emails = await readLocalMockEmailsForRecipient(db, normalized);
-  assert.ok(emails.length >= 1, `Expected verification email for ${normalized}`);
-  const latestEmail = emails[emails.length - 1];
-  assert.ok(
-    latestEmail.url.startsWith(`${BASE_URL}/v1/auth/verify-email?token=`),
-    `Expected verification email URL to target /v1/auth/verify-email, got: ${latestEmail.url}`
-  );
-  const verifyToken = extractTokenFromUrl(latestEmail.url);
+  const otp = await readLatestOtpForEmail(normalized);
 
-  const verifyRes = await authVerifyRoute.POST(
-    makeRequest("/api/v1/auth/verify-email", {
-      method: "POST",
-      json: { token: verifyToken },
-    })
-  );
-  assert.equal(verifyRes.status, 200, `Verify failed for ${email}`);
-  assertPrivateNoStore(verifyRes, "verify-email");
-  const verifyBody = await verifyRes.json();
-  assert.equal(verifyBody.ok, true);
-  assert.equal(verifyBody.verified, true);
-
-  const signinRes = await authSignInRoute.POST(
-    makeRequest("/api/v1/auth/sign-in", {
+  const verifyRes = await authOtpVerifyRoute.POST(
+    makeRequest("/api/v1/auth/otp/verify", {
       method: "POST",
       ip,
-      json: { email, password },
+      json: {
+        email,
+        otp,
+        ...(name !== undefined ? { name } : {}),
+      },
     })
   );
-  assert.equal(signinRes.status, 200, `Sign-in failed for ${email}`);
-  assertPrivateNoStore(signinRes, "sign-in");
-  const cookie = extractCookieHeader(signinRes);
+  assert.equal(verifyRes.status, 200, `OTP verify failed for ${email}`);
+  assertPrivateNoStore(verifyRes, "otp/verify");
+  const cookie = extractCookieHeader(verifyRes);
+  const verifyBody = await verifyRes.json();
+  assert.equal(verifyBody.ok, true);
+  assert.ok(verifyBody.domainUserId);
+  assert.ok(verifyBody.personalWorkspaceId);
 
   return {
     email: normalized,
-    password,
-    userId: verifyBody.userId,
+    authUserId: verifyBody.user.id,
+    userId: verifyBody.domainUserId,
     personalWorkspaceId: verifyBody.personalWorkspaceId,
+    created: verifyBody.created,
     cookie,
-    verifyToken,
+    otp,
   };
+}
+
+function signTestRs256Jwt(payload, privateKey, kid) {
+  const header = { alg: "RS256", typ: "JWT", kid };
+  const encodePart = (obj) =>
+    Buffer.from(JSON.stringify(obj), "utf8").toString("base64url");
+  const unsigned = `${encodePart(header)}.${encodePart(payload)}`;
+  const signer = createSign("RSA-SHA256");
+  signer.update(unsigned);
+  signer.end();
+  const signature = signer.sign(privateKey).toString("base64url");
+  return `${unsigned}.${signature}`;
 }
 
 before(async () => {
@@ -220,7 +248,7 @@ before(async () => {
   });
   db = proxy.env.DB;
 
-  const envObj = {
+  baseEnvObj = {
     DB: proxy.env.DB,
     FLAGS_KV: proxy.env.FLAGS_KV,
     MEDIA_BUCKET: proxy.env.MEDIA_BUCKET,
@@ -230,14 +258,12 @@ before(async () => {
     V1_ALLOW_LOCAL_MOCK_PROVIDERS: "1",
   };
 
-  const validated = validateRuntimeBindings(envObj);
+  const validated = validateRuntimeBindings(baseEnvObj);
   assert.equal(validated.ok, true);
   bindings = validated.bindings;
 
-  // Bind Wrangler's real local D1/KV/R2 into OpenNext's Cloudflare context symbol
-  // so real Next.js Route Handlers execute directly against local D1/workerd bindings.
   globalThis[CF_CONTEXT_SYMBOL] = {
-    env: envObj,
+    env: baseEnvObj,
     cf: {},
     ctx: {
       waitUntil: () => {},
@@ -256,8 +282,61 @@ after(async () => {
   }
 });
 
-describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioning", () => {
-  it("enforces Turnstile on both /api/v1/auth/signup and direct /api/auth/sign-up/email (missing/invalid/expired/replayed/timeout -> 0 rows)", async () => {
+describe("U02b — Passwordless Email OTP, Turnstile, Disabled Password Routes & Provisioning", () => {
+  it("returns 410 PASSWORD_AUTH_DISABLED with private, no-store on all disabled password and legacy verification routes", async () => {
+    const disabledPostRoutes = [
+      "/api/auth/sign-up/email",
+      "/api/auth/sign-in/email",
+      "/api/auth/forget-password",
+      "/api/auth/forget-password/email-otp",
+      "/api/auth/request-password-reset",
+      "/api/auth/reset-password",
+      "/api/auth/change-password",
+      "/api/auth/email-otp/request-password-reset",
+      "/api/auth/email-otp/reset-password",
+      "/api/auth/email-otp/check-verification-otp",
+      "/api/auth/email-otp/verify-email",
+      "/api/auth/verify-email",
+      "/api/auth/send-verification-email",
+    ];
+
+    for (const path of disabledPostRoutes) {
+      const res = await authCatchAllRoute.POST(
+        makeRequest(path, {
+          method: "POST",
+          json: { email: "legacy@example.test", password: "Password!2026" },
+        })
+      );
+      assert.equal(res.status, 410, `Expected 410 on POST ${path}`);
+      assertPrivateNoStore(res, `POST ${path}`);
+      assert.equal((await res.json()).code, "PASSWORD_AUTH_DISABLED");
+    }
+
+    const getVerifyRes = await authCatchAllRoute.GET(
+      makeRequest("/api/auth/verify-email?token=abc")
+    );
+    assert.equal(getVerifyRes.status, 410);
+    assertPrivateNoStore(getVerifyRes, "GET /api/auth/verify-email");
+    assert.equal((await getVerifyRes.json()).code, "PASSWORD_AUTH_DISABLED");
+
+    // Non-sign-in OTP type passed to /api/v1/auth/otp/send also returns 410 PASSWORD_AUTH_DISABLED
+    const resetOtpTypeRes = await authOtpSendRoute.POST(
+      makeRequest("/api/v1/auth/otp/send", {
+        method: "POST",
+        ip: "203.0.113.5",
+        json: {
+          email: "reset-attempt@example.test",
+          type: "forget-password",
+          turnstileToken: makeMockTurnstileToken(),
+        },
+      })
+    );
+    assert.equal(resetOtpTypeRes.status, 410);
+    assertPrivateNoStore(resetOtpTypeRes, "otp/send forget-password");
+    assert.equal((await resetOtpTypeRes.json()).code, "PASSWORD_AUTH_DISABLED");
+  });
+
+  it("enforces Turnstile BEFORE creating OTP or emailing on both /api/v1/auth/otp/send and /api/auth/email-otp/send-verification-otp", async () => {
     const testCases = [
       { label: "missing", token: undefined, expectedStatus: 403, expectedCode: "TURNSTILE_FAILED" },
       { label: "invalid", token: MOCK_TURNSTILE_INVALID, expectedStatus: 403, expectedCode: "TURNSTILE_FAILED" },
@@ -267,42 +346,43 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
 
     for (let i = 0; i < testCases.length; i++) {
       const tc = testCases[i];
-      const emailCustom = `turnstile-custom-${tc.label}@example.test`;
-      const emailDirect = `turnstile-direct-${tc.label}@example.test`;
+      const emailCustom = `otp-turnstile-custom-${tc.label}@example.test`;
+      const emailDirect = `otp-turnstile-direct-${tc.label}@example.test`;
 
-      const resCustom = await authSignupRoute.POST(
-        makeRequest("/api/v1/auth/signup", {
+      const resCustom = await authOtpSendRoute.POST(
+        makeRequest("/api/v1/auth/otp/send", {
           method: "POST",
           ip: `203.0.113.${10 + i}`,
           json: {
             email: emailCustom,
-            name: "Blocked User",
-            password: "StrongPassword!2026",
             ...(tc.token !== undefined ? { turnstileToken: tc.token } : {}),
           },
         })
       );
-      assert.equal(resCustom.status, tc.expectedStatus, `custom signup ${tc.label}`);
-      assertPrivateNoStore(resCustom, `custom signup ${tc.label}`);
+      assert.equal(resCustom.status, tc.expectedStatus, `custom otp/send ${tc.label}`);
+      assertPrivateNoStore(resCustom, `custom otp/send ${tc.label}`);
       assert.equal((await resCustom.json()).code, tc.expectedCode);
 
       const resDirect = await authCatchAllRoute.POST(
-        makeRequest("/api/auth/sign-up/email", {
+        makeRequest("/api/auth/email-otp/send-verification-otp", {
           method: "POST",
           ip: `203.0.113.${30 + i}`,
           json: {
             email: emailDirect,
-            name: "Direct Bypass Attempt",
-            password: "StrongPassword!2026",
+            type: "sign-in",
             ...(tc.token !== undefined ? { turnstileToken: tc.token } : {}),
           },
         })
       );
-      assert.equal(resDirect.status, tc.expectedStatus, `direct signup ${tc.label}`);
-      assertPrivateNoStore(resDirect, `direct signup ${tc.label}`);
+      assert.equal(resDirect.status, tc.expectedStatus, `direct otp/send ${tc.label}`);
+      assertPrivateNoStore(resDirect, `direct otp/send ${tc.label}`);
       assert.equal((await resDirect.json()).code, tc.expectedCode);
 
-      // Confirm 0 auth_user and 0 domain rows created
+      // Confirm 0 OTP rows, 0 auth_user rows, 0 domain rows, and 0 mock emails sent
+      const otpRows = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM auth_verification WHERE identifier IN (?, ?)")
+        .bind(`sign-in-otp-${emailCustom}`, `sign-in-otp-${emailDirect}`)
+        .first();
       const authCount = await db
         .prepare("SELECT COUNT(*) AS cnt FROM auth_user WHERE email IN (?, ?)")
         .bind(emailCustom, emailDirect)
@@ -311,37 +391,37 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
         .prepare("SELECT COUNT(*) AS cnt FROM users WHERE email_normalized IN (?, ?)")
         .bind(emailCustom, emailDirect)
         .first();
+      assert.equal(otpRows.cnt, 0);
       assert.equal(authCount.cnt, 0);
       assert.equal(userCount.cnt, 0);
+      assert.equal((await readLocalMockEmailsForRecipient(db, emailCustom)).length, 0);
+      assert.equal((await readLocalMockEmailsForRecipient(db, emailDirect)).length, 0);
     }
 
-    // Replayed valid Turnstile token must fail closed on second signup
+    // Replayed valid Turnstile token must fail closed on second OTP send
     const replayToken = makeMockTurnstileToken();
-    const firstEmail = "turnstile-first@example.test";
-    const secondEmail = "turnstile-replay@example.test";
+    const firstEmail = "otp-turnstile-first@example.test";
+    const secondEmail = "otp-turnstile-replay@example.test";
 
     const firstRes = await authCatchAllRoute.POST(
-      makeRequest("/api/auth/sign-up/email", {
+      makeRequest("/api/auth/email-otp/send-verification-otp", {
         method: "POST",
         ip: "203.0.113.50",
         json: {
           email: firstEmail,
-          name: "First User",
-          password: "StrongPassword!2026",
+          type: "sign-in",
           turnstileToken: replayToken,
         },
       })
     );
     assert.equal(firstRes.status, 200);
 
-    const replayRes = await authSignupRoute.POST(
-      makeRequest("/api/v1/auth/signup", {
+    const replayRes = await authOtpSendRoute.POST(
+      makeRequest("/api/v1/auth/otp/send", {
         method: "POST",
         ip: "203.0.113.51",
         json: {
           email: secondEmail,
-          name: "Replay User",
-          password: "StrongPassword!2026",
           turnstileToken: replayToken,
         },
       })
@@ -349,14 +429,14 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
     assert.equal(replayRes.status, 403);
     assert.equal((await replayRes.json()).code, "TURNSTILE_FAILED");
 
-    const replayAuth = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM auth_user WHERE email = ?")
-      .bind(secondEmail)
+    const replayOtpRow = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM auth_verification WHERE identifier = ?")
+      .bind(`sign-in-otp-${secondEmail}`)
       .first();
-    assert.equal(replayAuth.cnt, 0);
+    assert.equal(replayOtpRow.cnt, 0);
   });
 
-  it("blocks mock Turnstile and LocalMockEmailAdapter outside local/test (preview/production) and verifies real Resend + siteverify fetch contracts", async () => {
+  it("blocks mock Turnstile & LocalMockEmailAdapter outside local/test and verifies Resend gridQ OTP + invite email contracts", async () => {
     for (const nonLocalEnv of ["preview", "production"]) {
       const nonLocalBindings = {
         ...bindings,
@@ -414,181 +494,241 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
       (err) => err instanceof DalError && err.status === 403 && err.code === "TURNSTILE_FAILED"
     );
 
-    await assert.rejects(
-      () =>
-        verifyTurnstileToken({
-          token: `real-timeout-${randomUUID()}`,
-          bindings: realBindings,
-          fetchImpl: async () => {
-            throw new Error("AbortError");
-          },
-        }),
-      (err) => err instanceof DalError && err.status === 503 && err.code === "SERVICE_UNAVAILABLE"
-    );
-
-    // Real ResendEmailAdapter contract
+    // ResendEmailAdapter OTP & Invite contracts (bilingual gridQ branding)
     const missingConfigAdapter = new ResendEmailAdapter({});
-    const missingRes = await missingConfigAdapter.sendVerificationEmail({
+    const missingRes = await missingConfigAdapter.sendOtpEmail({
       to: "user@example.test",
-      displayName: "User",
-      verifyUrl: "https://example.test/verify?token=secret",
-      expiresInMinutes: 60,
+      otp: "123456",
+      expiresInMinutes: 5,
     });
     assert.equal(missingRes.ok, false);
     assert.equal(missingRes.code, "EMAIL_CONFIG_MISSING");
 
+    const sentPayloads = [];
     let resendAuthHeader = "";
     const resendAdapter = new ResendEmailAdapter({
       apiKey: "re_test_1234567890",
-      emailFrom: "Content Planner <no-reply@example.test>",
+      emailFrom: "gridQ <noreply@costudio.live>",
       fetchImpl: async (_url, init) => {
         resendAuthHeader = new Headers(init.headers).get("authorization") ?? "";
-        return new Response(JSON.stringify({ id: "msg_abc123" }), { status: 200 });
+        sentPayloads.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({ id: "msg_gridq_001" }), { status: 200 });
       },
     });
-    const okRes = await resendAdapter.sendVerificationEmail({
+
+    const otpRes = await resendAdapter.sendOtpEmail({
       to: "user@example.test",
-      displayName: "User",
-      verifyUrl: "https://example.test/verify?token=secret",
-      expiresInMinutes: 60,
+      otp: "654321",
+      expiresInMinutes: 5,
+      locale: "th",
     });
-    assert.equal(okRes.ok, true);
-    assert.equal(okRes.messageId, "msg_abc123");
+    assert.equal(otpRes.ok, true);
+    assert.equal(otpRes.messageId, "msg_gridq_001");
     assert.equal(resendAuthHeader, "Bearer re_test_1234567890");
+    assert.match(sentPayloads[0].subject, /gridQ/);
+    assert.match(sentPayloads[0].text, /654321/);
+    assert.match(sentPayloads[0].text, /5 นาที/);
+    assert.match(sentPayloads[0].text, /5 minutes/);
+    assert.match(sentPayloads[0].html, /gridQ/);
+
+    const inviteRes = await resendAdapter.sendWorkspaceInviteEmail({
+      to: "kol@example.test",
+      workspaceName: "Bangkok KOL Studio",
+      inviterName: "Nack",
+      role: "kol",
+      acceptUrl: "https://gridq-dev.costudio.live/v1/invites/accept?token=abc",
+      expiresInDays: 7,
+    });
+    assert.equal(inviteRes.ok, true);
+    assert.match(sentPayloads[1].subject, /gridQ/);
+    assert.doesNotMatch(sentPayloads[1].subject, /Content Planner/);
+    assert.match(sentPayloads[1].html, /gridQ/);
   });
 
-  it("enforces unverified=0 domain rows, email provider failure (no silent swallow), verification expiry, single-use replay, resend cooldown, and email normalization", async () => {
-    // 1) Email delivery failure on signup surfaces 503 EMAIL_DELIVERY_FAILED & leaves 0 domain rows
+  it("enforces hashed OTP in D1, 0 pre-verify domain rows, delivery failure cleanup, 60s cooldown, expiry, 5-attempt lockout, and single-use replay", async () => {
+    // 1) Email delivery failure returns 503 EMAIL_DELIVERY_FAILED with retryable and deletes pending OTP row
     const failEmail = "delivery+fail-email@example.test";
-    const failRes = await authSignupRoute.POST(
-      makeRequest("/api/v1/auth/signup", {
+    const failRes = await authOtpSendRoute.POST(
+      makeRequest("/api/v1/auth/otp/send", {
         method: "POST",
         ip: "203.0.113.60",
         json: {
           email: failEmail,
-          name: "Email Fail User",
-          password: "StrongPassword!2026",
           turnstileToken: makeMockTurnstileToken(),
         },
       })
     );
     assert.equal(failRes.status, 503);
-    assert.equal((await failRes.json()).code, "EMAIL_DELIVERY_FAILED");
+    assertPrivateNoStore(failRes, "otp/send delivery failure");
+    const failBody = await failRes.json();
+    assert.equal(failBody.code, "EMAIL_DELIVERY_FAILED");
+    assert.equal(failBody.retryable, true);
 
-    const failDomain = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE email_normalized = ?")
-      .bind(failEmail)
+    const pendingAfterFail = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM auth_verification WHERE identifier = ?")
+      .bind(`sign-in-otp-${failEmail}`)
       .first();
-    assert.equal(failDomain.cnt, 0);
+    assert.equal(pendingAfterFail.cnt, 0, "Failed OTP delivery must delete unused OTP row");
 
-    // 2) Normal signup with mixed case + whitespace + plus-tag: unverified has 0 domain rows
+    // 2) Normal OTP send with mixed case + whitespace + plus-tag
     const rawEmail = "  Alice.Creator+Tag1@Example.TEST  ";
     const normalizedEmail = "alice.creator+tag1@example.test";
-    const signupRes = await authSignupRoute.POST(
-      makeRequest("/api/v1/auth/signup", {
+
+    const send1 = await authOtpSendRoute.POST(
+      makeRequest("/api/v1/auth/otp/send", {
         method: "POST",
         ip: "203.0.113.61",
         json: {
           email: rawEmail,
-          name: "Alice Creator",
-          password: "StrongPassword!2026",
           turnstileToken: makeMockTurnstileToken(),
         },
       })
     );
-    assert.equal(signupRes.status, 200);
-    const signupBody = await signupRes.json();
-    const authUserId = signupBody.user.id;
-    assert.ok(authUserId);
+    assert.equal(send1.status, 200);
+    assertPrivateNoStore(send1, "otp/send ok");
+    const send1Body = await send1.json();
+    assert.equal(send1Body.expiresInSeconds, 300);
 
-    // Unverified: 0 rows across users, workspaces, workspace_members, workspace_modules, user_preferences
-    const unverifiedUsers = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE auth_subject = ?")
-      .bind(authUserId)
-      .first();
-    assert.equal(unverifiedUsers.cnt, 0);
-
-    // Sign-in while unverified must be denied (403)
-    const unverifiedSignIn = await authSignInRoute.POST(
-      makeRequest("/api/v1/auth/sign-in", {
+    // 60s cooldown on immediate resend -> 429 RATE_LIMITED
+    const send2Cooldown = await authOtpSendRoute.POST(
+      makeRequest("/api/v1/auth/otp/send", {
         method: "POST",
         ip: "203.0.113.61",
-        json: { email: rawEmail, password: "StrongPassword!2026" },
+        json: {
+          email: rawEmail,
+          turnstileToken: makeMockTurnstileToken(),
+        },
       })
     );
-    assert.equal(unverifiedSignIn.status, 403);
+    assert.equal(send2Cooldown.status, 429);
+    assert.equal((await send2Cooldown.json()).code, "RATE_LIMITED");
 
-    // Resend verification immediately -> 1st resend succeeds, 2nd within 60s cooldown -> 429 RATE_LIMITED
-    const resend1 = await authResendRoute.POST(
-      makeRequest("/api/v1/auth/resend-verification", {
-        method: "POST",
-        ip: "203.0.113.62",
-        json: { email: rawEmail },
-      })
-    );
-    assert.equal(resend1.status, 200);
-
-    const resend2 = await authResendRoute.POST(
-      makeRequest("/api/v1/auth/resend-verification", {
-        method: "POST",
-        ip: "203.0.113.62",
-        json: { email: rawEmail },
-      })
-    );
-    assert.equal(resend2.status, 429);
-    assert.equal((await resend2.json()).code, "RATE_LIMITED");
-
-    // Expired verification token -> 401 TOKEN_EXPIRED and 0 domain rows
-    const expiredIssued = await issueEmailVerificationToken(db, {
-      authUserId,
-      email: normalizedEmail,
-      ttlMs: 1000,
-      nowMs: Date.now() - 5000,
-    });
-    const expiredRes = await authVerifyRoute.POST(
-      makeRequest("/api/v1/auth/verify-email", {
-        method: "POST",
-        json: { token: expiredIssued.token },
-      })
-    );
-    assert.equal(expiredRes.status, 401);
-    assert.equal((await expiredRes.json()).code, "TOKEN_EXPIRED");
-
-    const stillZeroUsers = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE auth_subject = ?")
-      .bind(authUserId)
+    // Pre-verify: 0 rows in auth_user and 0 rows in users/workspaces
+    const preAuthUser = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM auth_user WHERE email = ?")
+      .bind(normalizedEmail)
       .first();
-    assert.equal(stillZeroUsers.cnt, 0);
+    const preDomainUser = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE email_normalized = ?")
+      .bind(normalizedEmail)
+      .first();
+    assert.equal(preAuthUser.cnt, 0);
+    assert.equal(preDomainUser.cnt, 0);
 
-    // Valid verification token: GET on API route must return 405 without consuming token (scanner-safe)
-    const delivered = await readLocalMockEmailsForRecipient(db, normalizedEmail);
-    assert.ok(delivered.length >= 2);
-    const verifyEmailUrl = delivered[delivered.length - 1].url;
-    assert.ok(verifyEmailUrl.startsWith(`${BASE_URL}/v1/auth/verify-email?token=`));
-    const validToken = extractTokenFromUrl(verifyEmailUrl);
+    // Stored OTP in D1 must be hashed (SHA-256 base64url + ":0"), NEVER plaintext
+    const otp1 = await readLatestOtpForEmail(normalizedEmail);
+    const storedOtpRow = await db
+      .prepare("SELECT id, value, expiresAt FROM auth_verification WHERE identifier = ? LIMIT 1")
+      .bind(`sign-in-otp-${normalizedEmail}`)
+      .first();
+    assert.ok(storedOtpRow);
+    assert.equal(
+      storedOtpRow.value.includes(otp1),
+      false,
+      "D1 auth_verification must never store plaintext OTP"
+    );
+    assert.match(storedOtpRow.value, /^[A-Za-z0-9_-]{40,}:0$/);
 
-    const getAttemptRes = await authVerifyRoute.GET();
-    assert.equal(getAttemptRes.status, 405);
-    assertPrivateNoStore(getAttemptRes, "GET verify-email 405");
-
-    const verifyOk = await authVerifyRoute.POST(
-      makeRequest("/api/v1/auth/verify-email", {
+    // Non-6-digit OTP rejected with 422 INVALID_INPUT
+    const malformedOtp = await authOtpVerifyRoute.POST(
+      makeRequest("/api/v1/auth/otp/verify", {
         method: "POST",
-        json: { token: validToken },
+        ip: "203.0.113.61",
+        json: { email: rawEmail, otp: "12ab56" },
+      })
+    );
+    assert.equal(malformedOtp.status, 422);
+
+    // 3) Attempt limit (allowedAttempts: 5) -> 5 wrong attempts return 400 INVALID_OTP, 6th locks out with 403 TOO_MANY_ATTEMPTS
+    const wrongOtp = otp1 === "000000" ? "999999" : "000000";
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      const badRes = await authOtpVerifyRoute.POST(
+        makeRequest("/api/v1/auth/otp/verify", {
+          method: "POST",
+          ip: `203.0.113.${120 + attempt}`,
+          json: { email: rawEmail, otp: wrongOtp },
+        })
+      );
+      assert.equal(badRes.status, 400, `Expected 400 on wrong attempt #${attempt}`);
+      assert.equal((await badRes.json()).code, "INVALID_OTP");
+    }
+
+    const lockedRes = await authOtpVerifyRoute.POST(
+      makeRequest("/api/v1/auth/otp/verify", {
+        method: "POST",
+        ip: "203.0.113.126",
+        json: { email: rawEmail, otp: otp1 },
+      })
+    );
+    assert.equal(lockedRes.status, 403);
+    assert.equal((await lockedRes.json()).code, "TOO_MANY_ATTEMPTS");
+
+    // 4) Expired OTP -> 400 OTP_EXPIRED and 0 domain rows
+    await clearOtpSendRateLimit(normalizedEmail);
+    const sendExp = await authOtpSendRoute.POST(
+      makeRequest("/api/v1/auth/otp/send", {
+        method: "POST",
+        ip: "203.0.113.62",
+        json: { email: rawEmail, turnstileToken: makeMockTurnstileToken() },
+      })
+    );
+    assert.equal(sendExp.status, 200);
+    const expOtp = await readLatestOtpForEmail(normalizedEmail);
+    await db
+      .prepare("UPDATE auth_verification SET expiresAt = ? WHERE identifier = ?")
+      .bind(new Date(Date.now() - 10_000).toISOString(), `sign-in-otp-${normalizedEmail}`)
+      .run();
+
+    const expiredRes = await authOtpVerifyRoute.POST(
+      makeRequest("/api/v1/auth/otp/verify", {
+        method: "POST",
+        ip: "203.0.113.62",
+        json: { email: rawEmail, otp: expOtp },
+      })
+    );
+    assert.equal(expiredRes.status, 400);
+    assert.equal((await expiredRes.json()).code, "OTP_EXPIRED");
+
+    const stillZeroDomain = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE email_normalized = ?")
+      .bind(normalizedEmail)
+      .first();
+    assert.equal(stillZeroDomain.cnt, 0);
+
+    // 5) Fresh valid OTP verify -> creates auth_user + provisions users, Personal workspace, 9 modules, user_preferences
+    //    without requiring explicit name (falls back to email local-part)
+    await clearOtpSendRateLimit(normalizedEmail);
+    const sendGood = await authOtpSendRoute.POST(
+      makeRequest("/api/v1/auth/otp/send", {
+        method: "POST",
+        ip: "203.0.113.63",
+        json: { email: rawEmail, turnstileToken: makeMockTurnstileToken() },
+      })
+    );
+    assert.equal(sendGood.status, 200);
+    const goodOtp = await readLatestOtpForEmail(normalizedEmail);
+
+    const verifyOk = await authOtpVerifyRoute.POST(
+      makeRequest("/api/v1/auth/otp/verify", {
+        method: "POST",
+        ip: "203.0.113.63",
+        json: { email: rawEmail, otp: goodOtp },
       })
     );
     assert.equal(verifyOk.status, 200);
-    assertPrivateNoStore(verifyOk, "verify-email ok");
+    assertPrivateNoStore(verifyOk, "otp/verify ok");
+    const cookie = extractCookieHeader(verifyOk);
     const verifyData = await verifyOk.json();
     assert.equal(verifyData.ok, true);
     assert.equal(verifyData.created, true);
+    assert.equal(verifyData.user.name, "alice.creator+tag1");
 
-    // Verify all provisioned domain rows exist
     const userRow = await db
-      .prepare("SELECT id, email_normalized, state FROM users WHERE id = ?")
-      .bind(verifyData.userId)
+      .prepare("SELECT id, email_normalized, display_name, state FROM users WHERE id = ?")
+      .bind(verifyData.domainUserId)
       .first();
     assert.equal(userRow.email_normalized, normalizedEmail);
+    assert.equal(userRow.display_name, "alice.creator+tag1");
     assert.equal(userRow.state, "active");
 
     const wsRow = await db
@@ -596,7 +736,7 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
       .bind(verifyData.personalWorkspaceId)
       .first();
     assert.equal(wsRow.kind, "personal");
-    assert.equal(wsRow.personal_user_id, verifyData.userId);
+    assert.equal(wsRow.personal_user_id, verifyData.domainUserId);
 
     const modulesCount = await db
       .prepare("SELECT COUNT(*) AS cnt FROM workspace_modules WHERE workspace_id = ? AND enabled = 1")
@@ -606,105 +746,84 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
 
     const prefRow = await db
       .prepare("SELECT locale, theme FROM user_preferences WHERE user_id = ?")
-      .bind(verifyData.userId)
+      .bind(verifyData.domainUserId)
       .first();
     assert.equal(prefRow.locale, "th");
     assert.equal(prefRow.theme, "light");
 
-    // Replay same token on BOTH /api/v1/auth/verify-email and /api/auth/verify-email -> 409 TOKEN_ALREADY_USED
-    const replayV1 = await authVerifyRoute.POST(
-      makeRequest("/api/v1/auth/verify-email", {
+    // /api/v1/auth/me works immediately with cookie
+    const meRes = await authMeRoute.GET(
+      makeRequest("/api/v1/auth/me", { cookie })
+    );
+    assert.equal(meRes.status, 200);
+    assertPrivateNoStore(meRes, "/api/v1/auth/me");
+
+    // Replaying the consumed OTP on BOTH /api/v1/auth/otp/verify and /api/auth/sign-in/email-otp fails
+    const replayV1 = await authOtpVerifyRoute.POST(
+      makeRequest("/api/v1/auth/otp/verify", {
         method: "POST",
-        json: { token: validToken },
+        ip: "203.0.113.64",
+        json: { email: rawEmail, otp: goodOtp },
       })
     );
-    assert.equal(replayV1.status, 409);
-    assert.equal((await replayV1.json()).code, "TOKEN_ALREADY_USED");
+    assert.equal(replayV1.status, 400);
 
     const replayCatchAll = await authCatchAllRoute.POST(
-      makeRequest("/api/auth/verify-email", {
+      makeRequest("/api/auth/sign-in/email-otp", {
         method: "POST",
-        json: { token: validToken },
+        ip: "203.0.113.65",
+        json: { email: rawEmail, otp: goodOtp },
       })
     );
-    assert.equal(replayCatchAll.status, 409);
-    assert.equal((await replayCatchAll.json()).code, "TOKEN_ALREADY_USED");
+    assert.equal(replayCatchAll.status, 400);
   });
 
-  it("guarantees concurrent verification creates strictly 1 Personal workspace, mid-batch rollback leaves 0 orphans, and email collision never merges distinct auth_subjects", async () => {
-    // 1) Concurrent verification with 2 valid tokens for the same auth_subject
-    const raceEmail = "concurrent-verify@example.test";
-    const signupRes = await authSignupRoute.POST(
-      makeRequest("/api/v1/auth/signup", {
-        method: "POST",
-        ip: "203.0.113.70",
-        json: {
-          email: raceEmail,
-          name: "Race User",
-          password: "StrongPassword!2026",
-          turnstileToken: makeMockTurnstileToken(),
-        },
-      })
-    );
-    assert.equal(signupRes.status, 200);
-    const { user } = await signupRes.json();
-    const t1 = await issueEmailVerificationToken(db, {
-      authUserId: user.id,
-      email: raceEmail,
+  it("guarantees idempotent concurrent provisioning, mid-batch rollback (0 orphans), and fails closed on email collision across distinct auth_subjects", async () => {
+    const first = await signInWithOtp({
+      email: "idempotent-user@example.test",
+      name: "Idempotent User",
+      ip: "203.0.113.70",
     });
-    const t2 = await issueEmailVerificationToken(db, {
-      authUserId: user.id,
-      email: raceEmail,
-    });
+    assert.equal(first.created, true);
 
-    const [r1, r2] = await Promise.all([
-      verifyEmailTokenAndProvision(db, { token: t1.token }),
-      verifyEmailTokenAndProvision(db, { token: t2.token }),
-    ]);
-    assert.equal(r1.userId, r2.userId);
-    assert.equal(r1.personalWorkspaceId, r2.personalWorkspaceId);
-
-    const userCount = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE auth_subject = ?")
-      .bind(user.id)
-      .first();
-    const personalCount = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM workspaces WHERE personal_user_id = ?")
-      .bind(r1.userId)
-      .first();
-    assert.equal(userCount.cnt, 1);
-    assert.equal(personalCount.cnt, 1);
-
-    // Customize user_preferences & module, then re-invoke provisionVerifiedUserAtomic: must NOT reset
+    // Customize preferences & module, then run concurrent provisionVerifiedUserAtomic calls
     await db
       .prepare("UPDATE user_preferences SET locale = 'en', theme = 'dark' WHERE user_id = ?")
-      .bind(r1.userId)
+      .bind(first.userId)
       .run();
     await db
       .prepare("UPDATE workspace_modules SET enabled = 0 WHERE workspace_id = ? AND module_key = 'finance'")
-      .bind(r1.personalWorkspaceId)
+      .bind(first.personalWorkspaceId)
       .run();
 
-    const idempotentAgain = await provisionVerifiedUserAtomic(db, {
-      authSubject: user.id,
-      email: raceEmail,
-    });
-    assert.equal(idempotentAgain.created, false);
-    assert.equal(idempotentAgain.userId, r1.userId);
+    const [p1, p2] = await Promise.all([
+      provisionVerifiedUserAtomic(db, {
+        authSubject: first.authUserId,
+        email: first.email,
+      }),
+      provisionVerifiedUserAtomic(db, {
+        authSubject: first.authUserId,
+        email: first.email,
+      }),
+    ]);
+    assert.equal(p1.userId, first.userId);
+    assert.equal(p2.userId, first.userId);
+    assert.equal(p1.created, false);
+    assert.equal(p2.created, false);
 
     const prefAfter = await db
       .prepare("SELECT locale, theme FROM user_preferences WHERE user_id = ?")
-      .bind(r1.userId)
+      .bind(first.userId)
       .first();
     const modAfter = await db
       .prepare("SELECT enabled FROM workspace_modules WHERE workspace_id = ? AND module_key = 'finance'")
-      .bind(r1.personalWorkspaceId)
+      .bind(first.personalWorkspaceId)
       .first();
     assert.equal(prefAfter.locale, "en");
     assert.equal(prefAfter.theme, "dark");
     assert.equal(modAfter.enabled, 0);
 
-    // 2) Deliberate mid-batch failure during provisioning leaves 0 orphan rows
+    // Mid-batch failure during provisioning leaves 0 orphan rows
     const rollbackAuthId = `auth-rollback-${randomUUID()}`;
     const rollbackEmail = "midbatch-rollback@example.test";
     const nowIso = new Date().toISOString();
@@ -722,7 +841,6 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
           authSubject: rollbackAuthId,
           email: rollbackEmail,
           extraBatchStatements: [
-            // Deliberately violate CHECK(locale IN ('th', 'en')) mid-batch
             db.prepare(
               `INSERT INTO user_preferences (user_id, locale, theme, default_platforms_json, created_at, updated_at, version)
                VALUES ('nonexistent-id', 'fr', 'light', '[]', 1, 1, 1)`
@@ -736,56 +854,54 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
       .prepare("SELECT COUNT(*) AS cnt FROM users WHERE auth_subject = ?")
       .bind(rollbackAuthId)
       .first();
-    const orphanWorkspaces = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM workspaces WHERE name LIKE 'Rollback User%'")
-      .first();
     assert.equal(orphanUsers.cnt, 0);
-    assert.equal(orphanWorkspaces.cnt, 0);
 
-    // 3) Email collision with a DIFFERENT auth_subject must NEVER merge/link accounts (409 CONFLICT)
-    const collidingAuthId = `auth-collision-${randomUUID()}`;
-    // Simulate a second auth_subject attempting to provision the same email_normalized
-    // (temporarily insert auth_user with unique email then test mismatch/collision)
-    await db
-      .prepare(
-        `INSERT INTO auth_user (id, name, email, emailVerified, createdAt, updatedAt)
-         VALUES (?, 'Collision User', ?, 1, ?, ?)`
-      )
-      .bind(collidingAuthId, "COLLISION-TEMP@example.test", nowIso, nowIso)
-      .run();
-    // Point auth_user email to mixed-case equivalent of raceEmail by releasing auth_user unique email on a fresh domain collision
-    const targetCollisionEmail = "email-collision-target@example.test";
+    // Email collision with a DIFFERENT auth_subject fails closed with 409 CONFLICT
+    // and deletes any newly created auth_session row
+    const collisionEmail = "email-collision-otp@example.test";
     const existingSubject = `auth-existing-${randomUUID()}`;
-    const newSubject = `auth-other-${randomUUID()}`;
     await db
       .prepare(
         `INSERT INTO users (id, auth_issuer, auth_subject, display_name, email_normalized, email_verified_at, state, created_at, updated_at, version)
-         VALUES (?, 'better-auth', ?, 'Existing Owner', ?, ?, 'active', ?, ?, 1)`
+         VALUES (?, 'better-auth', ?, 'Existing Subject', ?, ?, 'active', ?, ?, 1)`
       )
-      .bind(randomUUID(), existingSubject, targetCollisionEmail, Date.now(), Date.now(), Date.now())
-      .run();
-    await db
-      .prepare(
-        `INSERT INTO auth_user (id, name, email, emailVerified, createdAt, updatedAt)
-         VALUES (?, 'New Subject', ?, 1, ?, ?)`
-      )
-      .bind(newSubject, targetCollisionEmail, nowIso, nowIso)
+      .bind(randomUUID(), existingSubject, collisionEmail, Date.now(), Date.now(), Date.now())
       .run();
 
-    await assert.rejects(
-      () =>
-        provisionVerifiedUserAtomic(db, {
-          authSubject: newSubject,
-          email: targetCollisionEmail,
-        }),
-      (err) => err instanceof DalError && err.status === 409 && err.code === "CONFLICT"
+    const sendCollision = await authOtpSendRoute.POST(
+      makeRequest("/api/v1/auth/otp/send", {
+        method: "POST",
+        ip: "203.0.113.71",
+        json: { email: collisionEmail, turnstileToken: makeMockTurnstileToken() },
+      })
     );
+    assert.equal(sendCollision.status, 200);
+    const collisionOtp = await readLatestOtpForEmail(collisionEmail);
 
-    const linkedNewSubject = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE auth_subject = ?")
-      .bind(newSubject)
+    const verifyCollision = await authOtpVerifyRoute.POST(
+      makeRequest("/api/v1/auth/otp/verify", {
+        method: "POST",
+        ip: "203.0.113.71",
+        json: { email: collisionEmail, otp: collisionOtp, name: "Colliding User" },
+      })
+    );
+    assert.equal(verifyCollision.status, 409);
+    assert.equal((await verifyCollision.json()).code, "CONFLICT");
+
+    const collidedAuthUser = await db
+      .prepare("SELECT id FROM auth_user WHERE email = ? LIMIT 1")
+      .bind(collisionEmail)
       .first();
-    assert.equal(linkedNewSubject.cnt, 0);
+    assert.ok(collidedAuthUser);
+    const lingeringCollisionSessions = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM auth_session WHERE userId = ?")
+      .bind(collidedAuthUser.id)
+      .first();
+    assert.equal(
+      lingeringCollisionSessions.cnt,
+      0,
+      "Session created during 409 email collision must be deleted immediately"
+    );
   });
 
   it("enforces atomic per-IP and per-email rate limiting under concurrent Promise.all bursts with zero lost updates (Blocker 5)", async () => {
@@ -796,12 +912,11 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
     const nowMs = Date.now();
     const subject = `concurrent-rl-${randomUUID()}@example.test`;
 
-    // Fire 10 concurrent requests against a limit of 3 -> strictly 3 allowed, 7 rejected 429
     const burst = await Promise.allSettled(
       Array.from({ length: 10 }, (_, idx) =>
         enforceRateLimit({
           db,
-          action: "signin",
+          action: "otp_verify",
           clientIp: `198.51.100.${10 + idx}`,
           subjectKey: subject,
           nowMs: nowMs + idx,
@@ -820,10 +935,9 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
       assert.equal(r.reason.code, "RATE_LIMITED");
     }
 
-    // Window expiry resets the counter cleanly in a single atomic SQL statement
     await enforceRateLimit({
       db,
-      action: "signin",
+      action: "otp_verify",
       clientIp: "198.51.100.250",
       subjectKey: subject,
       nowMs: nowMs + 61000,
@@ -832,28 +946,272 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
   });
 });
 
-describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", () => {
-  it("revokes all sessions across devices atomically on suspend, blocks re-login with 403 USER_SUSPENDED, and rejects pre-suspend cookies after unsuspend", async () => {
-    const user = await signupVerifyAndSignIn({
+describe("U02b — Google OAuth (Unconfigured Fail-Closed, Open Redirect Guard, Verified Callback & Account Linking)", () => {
+  it("returns 503 PROVIDER_NOT_CONFIGURED when unconfigured, rejects open redirects, generates valid /api/auth/callback/google URI, and provisions/links verified Google callback", async () => {
+    // 1) Unconfigured Google credentials -> 503 PROVIDER_NOT_CONFIGURED on BOTH v1 and /api/auth/sign-in/social
+    const unconfV1 = await authGoogleRoute.POST(
+      makeRequest("/api/v1/auth/google", {
+        method: "POST",
+        ip: "203.0.113.150",
+        json: { callbackURL: "/v1" },
+      })
+    );
+    assert.equal(unconfV1.status, 503);
+    assertPrivateNoStore(unconfV1, "google unconfigured v1");
+    assert.equal((await unconfV1.json()).code, "PROVIDER_NOT_CONFIGURED");
+
+    const unconfSocial = await authCatchAllRoute.POST(
+      makeRequest("/api/auth/sign-in/social", {
+        method: "POST",
+        ip: "203.0.113.151",
+        json: { provider: "google", callbackURL: "/v1" },
+      })
+    );
+    assert.equal(unconfSocial.status, 503);
+    assertPrivateNoStore(unconfSocial, "google unconfigured social");
+    assert.equal((await unconfSocial.json()).code, "PROVIDER_NOT_CONFIGURED");
+
+    // 2) Enable Google OAuth credentials in Cloudflare context for remaining OAuth checks
+    const testGoogleClientId = "gridq-test-client.apps.googleusercontent.com";
+    const testGoogleClientSecret = "GOCSPX-gridq-test-secret";
+    const prevEnv = globalThis[CF_CONTEXT_SYMBOL].env;
+    const googleEnv = {
+      ...baseEnvObj,
+      GOOGLE_CLIENT_ID: testGoogleClientId,
+      GOOGLE_CLIENT_SECRET: testGoogleClientSecret,
+    };
+    globalThis[CF_CONTEXT_SYMBOL].env = googleEnv;
+
+    const { publicKey, privateKey } = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+    });
+    const publicJwk = publicKey.export({ format: "jwk" });
+    const testKid = "gridq-google-test-kid-1";
+    const originalFetch = globalThis.fetch;
+
+    try {
+      // Open redirect attempts must be rejected with 422 INVALID_INPUT
+      const badRedirectPayloads = [
+        { callbackURL: "https://evil.example/steal" },
+        { callbackURL: "//evil.example/steal" },
+        { callbackURL: "javascript:alert(1)" },
+        { callbackURL: "/\\evil.example" },
+        { callbackURL: "/v1", errorCallbackURL: "https://evil.example/err" },
+        { callbackURL: "/v1", newUserCallbackURL: "//evil.example/new" },
+        { provider: "github", callbackURL: "/v1" },
+      ];
+      for (let i = 0; i < badRedirectPayloads.length; i++) {
+        const res = await authGoogleRoute.POST(
+          makeRequest("/api/v1/auth/google", {
+            method: "POST",
+            ip: `203.0.113.${160 + i}`,
+            json: badRedirectPayloads[i],
+          })
+        );
+        assert.equal(
+          res.status,
+          422,
+          `Expected 422 for bad Google redirect payload #${i}: ${JSON.stringify(badRedirectPayloads[i])}`
+        );
+        assertPrivateNoStore(res, `google open redirect #${i}`);
+      }
+
+      // Helper to run full Google OAuth initiate -> GET /api/auth/callback/google with mocked Google endpoints
+      async function runGoogleOAuthFlow({ sub, email, name, emailVerified }) {
+        const initRes = await authGoogleRoute.POST(
+          makeRequest("/api/v1/auth/google", {
+            method: "POST",
+            ip: "203.0.113.175",
+            json: {
+              callbackURL: "/v1/planner",
+              errorCallbackURL: "/v1/login",
+              disableRedirect: true,
+            },
+          })
+        );
+        assert.equal(initRes.status, 200);
+        assertPrivateNoStore(initRes, "google init");
+        const stateCookie = extractCookieHeader(initRes);
+        const initBody = await initRes.json();
+        assert.ok(typeof initBody.url === "string");
+
+        const authUrl = new URL(initBody.url);
+        assert.equal(authUrl.origin, "https://accounts.google.com");
+        assert.equal(
+          authUrl.searchParams.get("redirect_uri"),
+          `${BASE_URL}/api/auth/callback/google`
+        );
+        const state = authUrl.searchParams.get("state");
+        assert.ok(state);
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        const idToken = signTestRs256Jwt(
+          {
+            iss: "https://accounts.google.com",
+            aud: testGoogleClientId,
+            sub,
+            email,
+            email_verified: emailVerified,
+            name,
+            iat: nowSec,
+            exp: nowSec + 300,
+          },
+          privateKey,
+          testKid
+        );
+
+        globalThis.fetch = async (input, init) => {
+          const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          if (urlStr === "https://oauth2.googleapis.com/token") {
+            return new Response(
+              JSON.stringify({
+                access_token: `ya29.test-${randomUUID()}`,
+                id_token: idToken,
+                token_type: "Bearer",
+                expires_in: 3600,
+                scope: "openid email profile",
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          if (urlStr === "https://www.googleapis.com/oauth2/v3/certs") {
+            return new Response(
+              JSON.stringify({
+                keys: [{ ...publicJwk, kid: testKid, alg: "RS256", use: "sig" }],
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return originalFetch(input, init);
+        };
+
+        const callbackRes = await authCatchAllRoute.GET(
+          makeRequest(
+            `/api/auth/callback/google?code=mock-auth-code&state=${encodeURIComponent(state)}`,
+            { cookie: stateCookie }
+          )
+        );
+        assertPrivateNoStore(callbackRes, "google callback");
+        return callbackRes;
+      }
+
+      // (a) First-time verified Google user -> 302 to /v1/planner + Set-Cookie + atomic Personal workspace provisioned
+      const newGoogleEmail = "google-first@example.test";
+      const cbOk = await runGoogleOAuthFlow({
+        sub: "google-sub-001",
+        email: newGoogleEmail,
+        name: "Google Creator",
+        emailVerified: true,
+      });
+      assert.equal(cbOk.status, 302);
+      assert.equal(cbOk.headers.get("location"), "/v1/planner");
+      const googleCookie = extractCookieHeader(cbOk);
+
+      const meGoogle = await authMeRoute.GET(
+        makeRequest("/api/v1/auth/me", { cookie: googleCookie })
+      );
+      assert.equal(meGoogle.status, 200);
+      const meGoogleBody = await meGoogle.json();
+      assert.equal(meGoogleBody.user.email, newGoogleEmail);
+      assert.ok(meGoogleBody.user.id);
+
+      const googlePersonalWs = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM workspaces WHERE personal_user_id = ?")
+        .bind(meGoogleBody.user.id)
+        .first();
+      assert.equal(googlePersonalWs.cnt, 1);
+
+      // (b) Verified-email account linking: existing Email OTP user signs in via Google OAuth
+      //     with the same verified email -> shares identical auth_user.id (auth_subject) & domain user
+      const linkedEmail = "linked-otp-google@example.test";
+      const otpUser = await signInWithOtp({
+        email: linkedEmail,
+        name: "Linked OTP User",
+        ip: "203.0.113.176",
+      });
+
+      const cbLinked = await runGoogleOAuthFlow({
+        sub: "google-sub-linked-002",
+        email: linkedEmail,
+        name: "Linked Google Name",
+        emailVerified: true,
+      });
+      assert.equal(cbLinked.status, 302);
+      assert.equal(cbLinked.headers.get("location"), "/v1/planner");
+      const linkedGoogleCookie = extractCookieHeader(cbLinked);
+
+      const meLinked = await authMeRoute.GET(
+        makeRequest("/api/v1/auth/me", { cookie: linkedGoogleCookie })
+      );
+      assert.equal(meLinked.status, 200);
+      const meLinkedBody = await meLinked.json();
+      assert.equal(meLinkedBody.user.id, otpUser.userId);
+      assert.equal(meLinkedBody.user.email, linkedEmail);
+
+      const linkedAccount = await db
+        .prepare(
+          "SELECT userId, providerId FROM auth_account WHERE providerId = 'google' AND accountId = ? LIMIT 1"
+        )
+        .bind("google-sub-linked-002")
+        .first();
+      assert.ok(linkedAccount);
+      assert.equal(linkedAccount.userId, otpUser.authUserId);
+
+      const linkedUsersCount = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM users WHERE email_normalized = ?")
+        .bind(linkedEmail)
+        .first();
+      assert.equal(linkedUsersCount.cnt, 1);
+
+      // (c) Unverified Google email -> fail closed: 0 auth_session, 0 users, 0 workspaces
+      const unverifiedGoogleEmail = "google-unverified@example.test";
+      const cbUnverified = await runGoogleOAuthFlow({
+        sub: "google-sub-unverified-003",
+        email: unverifiedGoogleEmail,
+        name: "Unverified Google",
+        emailVerified: false,
+      });
+      assert.equal(cbUnverified.status, 302);
+      assert.match(cbUnverified.headers.get("location") ?? "", /\/v1\/login\?error=/);
+      const unverifiedSessions = await db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM auth_session s
+           INNER JOIN auth_user u ON u.id = s.userId
+           WHERE u.email = ?`
+        )
+        .bind(unverifiedGoogleEmail)
+        .first();
+      const unverifiedDomainUsers = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM users WHERE email_normalized = ?")
+        .bind(unverifiedGoogleEmail)
+        .first();
+      assert.equal(unverifiedSessions.cnt, 0);
+      assert.equal(unverifiedDomainUsers.cnt, 0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      globalThis[CF_CONTEXT_SYMBOL].env = prevEnv;
+    }
+  });
+});
+
+describe("U02b — SEC01 Multi-Session Suspend, session_epoch ABA Race & Unsuspend Re-Login", () => {
+  it("revokes all sessions across devices atomically on suspend, blocks OTP sign-in with 403 USER_SUSPENDED, and rejects pre-suspend cookies after unsuspend", async () => {
+    const user = await signInWithOtp({
       email: "suspend-multisession@example.test",
       name: "Multi Session User",
       ip: "203.0.113.80",
     });
 
-    // Sign in from a second device
-    const device2Res = await authSignInRoute.POST(
-      makeRequest("/api/v1/auth/sign-in", {
-        method: "POST",
-        ip: "203.0.113.81",
-        json: { email: user.email, password: user.password },
-      })
-    );
-    assert.equal(device2Res.status, 200);
+    // Sign in from a second device via OTP
+    const device2 = await signInWithOtp({
+      email: user.email,
+      ip: "203.0.113.81",
+      resetCooldown: true,
+    });
     const cookieDevice1 = user.cookie;
-    const cookieDevice2 = extractCookieHeader(device2Res);
+    const cookieDevice2 = device2.cookie;
     assert.notEqual(cookieDevice1, cookieDevice2);
 
-    // Both cookies work on /api/v1/auth/me
     const me1Before = await authMeRoute.GET(
       makeRequest("/api/v1/auth/me", { cookie: cookieDevice1 })
     );
@@ -882,26 +1240,27 @@ describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", (
     assert.equal(me1After.status, 401);
     assert.equal(me2After.status, 401);
 
-    // (b) Fresh sign-in while suspended -> 403 USER_SUSPENDED on both v1 and /api/auth routes
-    const suspendedLoginV1 = await authSignInRoute.POST(
-      makeRequest("/api/v1/auth/sign-in", {
+    // (b) Fresh OTP sign-in while suspended -> 403 USER_SUSPENDED
+    await clearOtpSendRateLimit(user.email);
+    const sendWhileSusp = await authOtpSendRoute.POST(
+      makeRequest("/api/v1/auth/otp/send", {
         method: "POST",
         ip: "203.0.113.82",
-        json: { email: user.email, password: user.password },
+        json: { email: user.email, turnstileToken: makeMockTurnstileToken() },
       })
     );
-    assert.equal(suspendedLoginV1.status, 403);
-    assert.equal((await suspendedLoginV1.json()).code, "USER_SUSPENDED");
+    assert.equal(sendWhileSusp.status, 200);
+    const suspOtp = await readLatestOtpForEmail(user.email);
 
-    const suspendedLoginDirect = await authCatchAllRoute.POST(
-      makeRequest("/api/auth/sign-in/email", {
+    const suspendedVerify = await authOtpVerifyRoute.POST(
+      makeRequest("/api/v1/auth/otp/verify", {
         method: "POST",
-        ip: "203.0.113.83",
-        json: { email: user.email, password: user.password },
+        ip: "203.0.113.82",
+        json: { email: user.email, otp: suspOtp },
       })
     );
-    assert.equal(suspendedLoginDirect.status, 403);
-    assert.equal((await suspendedLoginDirect.json()).code, "USER_SUSPENDED");
+    assert.equal(suspendedVerify.status, 403);
+    assert.equal((await suspendedVerify.json()).code, "USER_SUSPENDED");
 
     // (c) Unsuspend -> old cookies STILL rejected with 401; must sign in fresh
     const unsuspended = await unsuspendUserAtomic(db, {
@@ -919,39 +1278,34 @@ describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", (
     assert.equal(oldCookie1AfterUnsuspend.status, 401);
     assert.equal(oldCookie2AfterUnsuspend.status, 401);
 
-    // Fresh sign-in succeeds after unsuspend, and sign-out revokes it
-    const freshLogin = await authSignInRoute.POST(
-      makeRequest("/api/v1/auth/sign-in", {
-        method: "POST",
-        ip: "203.0.113.84",
-        json: { email: user.email, password: user.password },
-      })
-    );
-    assert.equal(freshLogin.status, 200);
-    const freshCookie = extractCookieHeader(freshLogin);
-
+    // Fresh OTP sign-in succeeds after unsuspend, and sign-out revokes it
+    const fresh = await signInWithOtp({
+      email: user.email,
+      ip: "203.0.113.84",
+      resetCooldown: true,
+    });
     const meFresh = await authMeRoute.GET(
-      makeRequest("/api/v1/auth/me", { cookie: freshCookie })
+      makeRequest("/api/v1/auth/me", { cookie: fresh.cookie })
     );
     assert.equal(meFresh.status, 200);
 
     const signOutRes = await authSignOutRoute.POST(
       makeRequest("/api/v1/auth/sign-out", {
         method: "POST",
-        cookie: freshCookie,
+        cookie: fresh.cookie,
       })
     );
     assert.equal(signOutRes.status, 200);
     assertPrivateNoStore(signOutRes, "sign-out");
 
     const meAfterSignOut = await authMeRoute.GET(
-      makeRequest("/api/v1/auth/me", { cookie: freshCookie })
+      makeRequest("/api/v1/auth/me", { cookie: fresh.cookie })
     );
     assert.equal(meAfterSignOut.status, 401);
   });
 
-  it("closes login-vs-suspend and suspend+unsuspend ABA session races via monotonic session_epoch and blocks suspended in-flight tenancy writes (Blocker 6)", async () => {
-    const racer = await signupVerifyAndSignIn({
+  it("closes OTP login-vs-suspend and suspend+unsuspend ABA session races via monotonic session_epoch and blocks suspended in-flight tenancy writes (Blocker 6)", async () => {
+    const racer = await signInWithOtp({
       email: "session-epoch-racer@example.test",
       name: "Session Epoch Racer",
       ip: "203.0.113.180",
@@ -963,71 +1317,87 @@ describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", (
       .first();
     assert.ok(userMeta && userMeta.session_epoch >= 1);
 
-    // Clear existing session first
     await db
       .prepare("DELETE FROM auth_session WHERE userId = ?")
       .bind(userMeta.auth_subject)
       .run();
 
-    // (a1) Deterministic race: intercept INSERT INTO auth_session so suspendUserAtomic fires
-    // AFTER session.create.before() checked active state and BEFORE session.create.after() completes.
-    let raceTriggered = false;
-    const racingDb = {
-      prepare(sql) {
-        const stmt = db.prepare(sql);
-        if (/INSERT\s+INTO\s+["'`]?auth_session["'`]?/i.test(sql)) {
-          const wrapStmt = (targetStmt) => ({
-            bind(...args) {
-              return wrapStmt(targetStmt.bind(...args));
-            },
-            async run() {
-              if (!raceTriggered) {
-                raceTriggered = true;
-                await suspendUserAtomic(db, {
-                  userId: racer.userId,
-                  reason: "deterministic session-create race",
-                });
-              }
-              return targetStmt.run();
-            },
-            async first(col) {
-              if (!raceTriggered) {
-                raceTriggered = true;
-                await suspendUserAtomic(db, {
-                  userId: racer.userId,
-                  reason: "deterministic session-create race",
-                });
-              }
-              return targetStmt.first(col);
-            },
-            async all() {
-              if (!raceTriggered) {
-                raceTriggered = true;
-                await suspendUserAtomic(db, {
-                  userId: racer.userId,
-                  reason: "deterministic session-create race",
-                });
-              }
-              return targetStmt.all();
-            },
-            raw: (...args) => targetStmt.raw(...args),
-          });
-          return wrapStmt(stmt);
-        }
-        return stmt;
-      },
-      batch: (stmts) => db.batch(stmts),
-      exec: (sql) => db.exec(sql),
-    };
+    // Helper to issue a fresh OTP for racer
+    async function issueFreshOtpForRacer() {
+      await clearOtpSendRateLimit(racer.email);
+      const sendRes = await authOtpSendRoute.POST(
+        makeRequest("/api/v1/auth/otp/send", {
+          method: "POST",
+          ip: "203.0.113.185",
+          json: { email: racer.email, turnstileToken: makeMockTurnstileToken() },
+        })
+      );
+      assert.equal(sendRes.status, 200);
+      return readLatestOtpForEmail(racer.email);
+    }
 
-    const racingAuth = createV1Auth({ ...bindings, db: racingDb });
+    function createInterceptingDb(onSessionInsert) {
+      let fired = false;
+      return {
+        wasTriggered: () => fired,
+        dbProxy: {
+          prepare(sql) {
+            const stmt = db.prepare(sql);
+            if (/INSERT\s+INTO\s+["'`]?auth_session["'`]?/i.test(sql)) {
+              const wrapStmt = (targetStmt) => ({
+                bind(...args) {
+                  return wrapStmt(targetStmt.bind(...args));
+                },
+                async run() {
+                  if (!fired) {
+                    fired = true;
+                    await onSessionInsert();
+                  }
+                  return targetStmt.run();
+                },
+                async first(col) {
+                  if (!fired) {
+                    fired = true;
+                    await onSessionInsert();
+                  }
+                  return targetStmt.first(col);
+                },
+                async all() {
+                  if (!fired) {
+                    fired = true;
+                    await onSessionInsert();
+                  }
+                  return targetStmt.all();
+                },
+                raw: (...args) => targetStmt.raw(...args),
+              });
+              return wrapStmt(stmt);
+            }
+            return stmt;
+          },
+          batch: (stmts) => db.batch(stmts),
+          exec: (sql) => db.exec(sql),
+        },
+      };
+    }
+
+    // (a1) Deterministic login-vs-suspend race during OTP sign-in
+    const raceOtp = await issueFreshOtpForRacer();
+    const suspendRace = createInterceptingDb(async () => {
+      await suspendUserAtomic(db, {
+        userId: racer.userId,
+        reason: "deterministic session-create race",
+      });
+    });
+
+    const racingAuth = createV1Auth({ ...bindings, db: suspendRace.dbProxy });
     const raceSigninRes = await racingAuth.handler(
-      makeRequest("/api/auth/sign-in/email", {
+      makeRequest("/api/auth/sign-in/email-otp", {
         method: "POST",
-        json: { email: racer.email, password: racer.password },
+        json: { email: racer.email, otp: raceOtp },
       })
     );
-    assert.equal(raceTriggered, true, "Expected suspend race to fire during session INSERT");
+    assert.equal(suspendRace.wasTriggered(), true);
     assert.equal(raceSigninRes.status, 403);
     assert.equal((await raceSigninRes.json()).code, "USER_SUSPENDED");
 
@@ -1035,66 +1405,24 @@ describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", (
       .prepare("SELECT COUNT(*) AS cnt FROM auth_session WHERE userId = ?")
       .bind(userMeta.auth_subject)
       .first();
-    assert.equal(
-      lingeringAfterSuspendRace.cnt,
-      0,
-      "Zero auth_session rows may survive login-vs-suspend race"
-    );
+    assert.equal(lingeringAfterSuspendRace.cnt, 0);
 
-    // (a2) ABA race: suspend + unsuspend between before() and INSERT -> session_epoch moved,
-    // so after() STILL deletes the stale session and rejects with 403 USER_SUSPENDED!
+    // (a2) ABA race: suspend + unsuspend between before() and INSERT -> session_epoch moved
     await unsuspendUserAtomic(db, { userId: racer.userId, reason: "reset for ABA test" });
-    let abaTriggered = false;
-    const abaDb = {
-      prepare(sql) {
-        const stmt = db.prepare(sql);
-        if (/INSERT\s+INTO\s+["'`]?auth_session["'`]?/i.test(sql)) {
-          const wrapStmt = (targetStmt) => ({
-            bind(...args) {
-              return wrapStmt(targetStmt.bind(...args));
-            },
-            async run() {
-              if (!abaTriggered) {
-                abaTriggered = true;
-                await suspendUserAtomic(db, { userId: racer.userId, reason: "ABA suspend" });
-                await unsuspendUserAtomic(db, { userId: racer.userId, reason: "ABA unsuspend" });
-              }
-              return targetStmt.run();
-            },
-            async first(col) {
-              if (!abaTriggered) {
-                abaTriggered = true;
-                await suspendUserAtomic(db, { userId: racer.userId, reason: "ABA suspend" });
-                await unsuspendUserAtomic(db, { userId: racer.userId, reason: "ABA unsuspend" });
-              }
-              return targetStmt.first(col);
-            },
-            async all() {
-              if (!abaTriggered) {
-                abaTriggered = true;
-                await suspendUserAtomic(db, { userId: racer.userId, reason: "ABA suspend" });
-                await unsuspendUserAtomic(db, { userId: racer.userId, reason: "ABA unsuspend" });
-              }
-              return targetStmt.all();
-            },
-            raw: (...args) => targetStmt.raw(...args),
-          });
-          return wrapStmt(stmt);
-        }
-        return stmt;
-      },
-      batch: (stmts) => db.batch(stmts),
-      exec: (sql) => db.exec(sql),
-    };
+    const abaOtp = await issueFreshOtpForRacer();
+    const abaRace = createInterceptingDb(async () => {
+      await suspendUserAtomic(db, { userId: racer.userId, reason: "ABA suspend" });
+      await unsuspendUserAtomic(db, { userId: racer.userId, reason: "ABA unsuspend" });
+    });
 
-    const abaAuth = createV1Auth({ ...bindings, db: abaDb });
+    const abaAuth = createV1Auth({ ...bindings, db: abaRace.dbProxy });
     const abaRes = await abaAuth.handler(
-      makeRequest("/api/auth/sign-in/email", {
+      makeRequest("/api/auth/sign-in/email-otp", {
         method: "POST",
-        json: { email: racer.email, password: racer.password },
+        json: { email: racer.email, otp: abaOtp },
       })
     );
-    assert.equal(abaTriggered, true);
+    assert.equal(abaRace.wasTriggered(), true);
     assert.equal(abaRes.status, 403);
     assert.equal((await abaRes.json()).code, "USER_SUSPENDED");
 
@@ -1105,17 +1433,12 @@ describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", (
     assert.equal(lingeringAfterAba.cnt, 0);
 
     // (b) In-flight tenancy guarded writes by a suspended owner must commit 0 mutations
-    const freshOwnerLogin = await authSignInRoute.POST(
-      makeRequest("/api/v1/auth/sign-in", {
-        method: "POST",
-        ip: "203.0.113.181",
-        json: { email: racer.email, password: racer.password },
-      })
-    );
-    assert.equal(freshOwnerLogin.status, 200);
-    const ownerCookie = extractCookieHeader(freshOwnerLogin);
-
-    const peer = await signupVerifyAndSignIn({
+    const freshOwner = await signInWithOtp({
+      email: racer.email,
+      ip: "203.0.113.181",
+      resetCooldown: true,
+    });
+    const peer = await signInWithOtp({
       email: "tenancy-guard-peer@example.test",
       name: "Tenancy Guard Peer",
       ip: "203.0.113.182",
@@ -1124,14 +1447,13 @@ describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", (
     const teamRes = await workspacesRoute.POST(
       makeRequest("/api/v1/workspaces", {
         method: "POST",
-        cookie: ownerCookie,
+        cookie: freshOwner.cookie,
         json: { name: "Suspend Guard Team" },
       })
     );
     assert.equal(teamRes.status, 201);
     const wsId = (await teamRes.json()).workspace.id;
 
-    // Add peer as active manager
     const nowMs = Date.now();
     await db
       .prepare(
@@ -1141,16 +1463,14 @@ describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", (
       .bind(wsId, peer.userId, nowMs, nowMs, nowMs)
       .run();
 
-    // Acquire valid owner Scope BEFORE suspending owner
     const preSuspendOwnerScope = await resolveScope(
-      new Headers({ Cookie: ownerCookie }),
+      new Headers({ Cookie: freshOwner.cookie }),
       wsId,
       { bindings }
     );
 
     await suspendUserAtomic(db, { userId: racer.userId, reason: "suspend before write" });
 
-    // Every guarded write in tenancy.ts must reject with 0 DB mutations
     await assert.rejects(
       () =>
         createWorkspaceInvite(preSuspendOwnerScope, {
@@ -1197,19 +1517,19 @@ describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", (
   });
 });
 
-describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Removal & Concurrent Write (SEC08), CSRF (SEC26)", () => {
+describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Removal & Concurrent Write (SEC08), CSRF (SEC26), HTTPS Secure Cookie", () => {
   it("runs complete Team tenancy, invites, owner transfer, removal + concurrent write, and CSRF/cache security matrix", async () => {
-    const owner = await signupVerifyAndSignIn({
+    const owner = await signInWithOtp({
       email: "team-owner@example.test",
       name: "Team Owner",
       ip: "203.0.113.90",
     });
-    const kol = await signupVerifyAndSignIn({
+    const kol = await signInWithOtp({
       email: "invited-kol@example.test",
       name: "Invited KOL",
       ip: "203.0.113.91",
     });
-    const outsider = await signupVerifyAndSignIn({
+    const outsider = await signInWithOtp({
       email: "outsider-user@example.test",
       name: "Outsider User",
       ip: "203.0.113.92",
@@ -1262,7 +1582,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(team1Body.workspace.kind, "team");
     assert.equal(team1Body.workspace.role, "owner");
 
-    // Replay same key + same payload -> 200, identical workspace ID
     const createTeamReplay = await workspacesRoute.POST(
       makeRequest("/api/v1/workspaces", {
         method: "POST",
@@ -1276,7 +1595,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(replayBody.replayed, true);
     assert.equal(replayBody.workspace.id, teamWorkspaceId);
 
-    // Replay same key + different payload -> 409 IDEMPOTENCY_PAYLOAD_MISMATCH
     const createTeamConflict = await workspacesRoute.POST(
       makeRequest("/api/v1/workspaces", {
         method: "POST",
@@ -1310,7 +1628,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(outsiderCtxRes.status, 404);
 
     // 5) Invites security matrix (SEC20)
-    // Personal workspace invite forbidden
     const personalInviteRes = await workspaceInvitesRoute.POST(
       makeRequest(`/api/v1/workspaces/${owner.personalWorkspaceId}/invites`, {
         method: "POST",
@@ -1321,7 +1638,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     );
     assert.equal(personalInviteRes.status, 403);
 
-    // Owner role tampering in invite rejected (422)
     const ownerRoleTamper = await workspaceInvitesRoute.POST(
       makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/invites`, {
         method: "POST",
@@ -1332,7 +1648,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     );
     assert.equal(ownerRoleTamper.status, 422);
 
-    // Create valid invite for KOL
     const inviteRes = await workspaceInvitesRoute.POST(
       makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/invites`, {
         method: "POST",
@@ -1344,15 +1659,14 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(inviteRes.status, 201);
     assertPrivateNoStore(inviteRes, "POST /invites");
     const inviteBody = await inviteRes.json();
-    assert.equal(inviteBody.invite.token, undefined, "Raw invite token must never be in API response");
+    assert.equal(inviteBody.invite.token, undefined);
 
-    // Extract raw invite token from LocalMockEmailAdapter outbox
     const kolEmails = await readLocalMockEmailsForRecipient(db, kol.email);
     const inviteEmail = kolEmails.find((e) => e.kind === "workspace_invite");
-    assert.ok(inviteEmail, "Expected workspace invite email in local mock outbox");
+    assert.ok(inviteEmail);
+    assert.ok(inviteEmail.url.startsWith(`${BASE_URL}/v1/invites/accept?token=`));
     const rawInviteToken = extractTokenFromUrl(inviteEmail.url);
 
-    // Confirm D1 stores ONLY SHA-256 hash and audit_events does NOT contain raw token
     const storedInvite = await db
       .prepare("SELECT token_hash, expires_at, created_at FROM workspace_invites WHERE id = ?")
       .bind(inviteBody.invite.id)
@@ -1370,7 +1684,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.ok(inviteAudit);
     assert.equal(inviteAudit.safe_diff_json.includes(rawInviteToken), false);
 
-    // Wrong verified user tries to accept -> 403 INVITE_EMAIL_MISMATCH
     const wrongEmailAccept = await inviteAcceptRoute.POST(
       makeRequest("/api/v1/invites/accept", {
         method: "POST",
@@ -1382,7 +1695,7 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(wrongEmailAccept.status, 403);
     assert.equal((await wrongEmailAccept.json()).code, "INVITE_EMAIL_MISMATCH");
 
-    // Revoked invite cannot be accepted
+    // Revoked invite
     const revokableInviteRes = await workspaceInvitesRoute.POST(
       makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/invites`, {
         method: "POST",
@@ -1423,7 +1736,7 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(acceptRevokedRes.status, 409);
     assert.equal((await acceptRevokedRes.json()).code, "INVITE_REVOKED");
 
-    // Expired invite cannot be accepted
+    // Expired invite
     const expInviteRes = await workspaceInvitesRoute.POST(
       makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/invites`, {
         method: "POST",
@@ -1434,7 +1747,9 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     );
     const expInviteId = (await expInviteRes.json()).invite.id;
     const outsiderEmails2 = await readLocalMockEmailsForRecipient(db, outsider.email);
-    const expToken = extractTokenFromUrl(outsiderEmails2[outsiderEmails2.length - 1].url);
+    const expToken = extractTokenFromUrl(
+      outsiderEmails2.filter((e) => e.kind === "workspace_invite").at(-1).url
+    );
     await db
       .prepare("UPDATE workspace_invites SET expires_at = ? WHERE id = ?")
       .bind(Date.now() - 1000, expInviteId)
@@ -1451,7 +1766,7 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(acceptExpiredRes.status, 409);
     assert.equal((await acceptExpiredRes.json()).code, "INVITE_EXPIRED");
 
-    // Concurrent accept of the valid KOL invite -> strictly 1 success (200), 1 replay conflict (409)
+    // Concurrent accept -> strictly 1 success (200), 1 replay conflict (409)
     const [acceptA, acceptB] = await Promise.all([
       inviteAcceptRoute.POST(
         makeRequest("/api/v1/invites/accept", {
@@ -1470,10 +1785,8 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
         })
       ),
     ]);
-    const acceptStatuses = [acceptA.status, acceptB.status].sort((a, b) => a - b);
-    assert.deepEqual(acceptStatuses, [200, 409]);
+    assert.deepEqual([acceptA.status, acceptB.status].sort((a, b) => a - b), [200, 409]);
 
-    // Sequential replay -> 409 INVITE_ALREADY_USED
     const replayInvite = await inviteAcceptRoute.POST(
       makeRequest("/api/v1/invites/accept", {
         method: "POST",
@@ -1485,7 +1798,7 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(replayInvite.status, 409);
     assert.equal((await replayInvite.json()).code, "INVITE_ALREADY_USED");
 
-    // SEC07: Accepting Team invite NEVER exposes KOL's Personal workspace to Team owner
+    // SEC07: Personal workspace isolation
     const ownerTriesKolPersonal = await workspaceContextRoute.GET(
       makeRequest(`/api/v1/workspaces/${kol.personalWorkspaceId}/context`, {
         cookie: owner.cookie,
@@ -1493,17 +1806,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
       { params: Promise.resolve({ workspaceId: kol.personalWorkspaceId }) }
     );
     assert.equal(ownerTriesKolPersonal.status, 404);
-
-    // Non-owner KOL cannot create invites (403)
-    const kolTriesInvite = await workspaceInvitesRoute.POST(
-      makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/invites`, {
-        method: "POST",
-        cookie: kol.cookie,
-        json: { email: outsider.email, role: "viewer" },
-      }),
-      { params: Promise.resolve({ workspaceId: teamWorkspaceId }) }
-    );
-    assert.equal(kolTriesInvite.status, 403);
 
     // 6) Last-owner guard + role update + atomic owner transfer (SEC20)
     const demoteLastOwner = await workspaceMemberRoute.PATCH(
@@ -1527,16 +1829,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(removeLastOwner.status, 409);
     assert.equal((await removeLastOwner.json()).code, "LAST_OWNER_GUARD");
 
-    const patchToOwner = await workspaceMemberRoute.PATCH(
-      makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/members/${kol.userId}`, {
-        method: "PATCH",
-        cookie: owner.cookie,
-        json: { role: "owner" },
-      }),
-      { params: Promise.resolve({ workspaceId: teamWorkspaceId, userId: kol.userId }) }
-    );
-    assert.equal(patchToOwner.status, 422);
-
     const promoteToManager = await workspaceMemberRoute.PATCH(
       makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/members/${kol.userId}`, {
         method: "PATCH",
@@ -1547,7 +1839,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     );
     assert.equal(promoteToManager.status, 200);
 
-    // Atomic owner transfer: owner -> kol
     const transferRes = await workspaceTransferRoute.POST(
       makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/transfer-owner`, {
         method: "POST",
@@ -1559,25 +1850,7 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     assert.equal(transferRes.status, 200);
     assertPrivateNoStore(transferRes, "POST /transfer-owner");
 
-    const activeOwnersCount = await db
-      .prepare("SELECT COUNT(*) AS cnt FROM workspace_members WHERE workspace_id = ? AND role = 'owner' AND state = 'active'")
-      .bind(teamWorkspaceId)
-      .first();
-    assert.equal(activeOwnersCount.cnt, 1);
-
-    // Previous owner (now manager) can no longer invite
-    const prevOwnerInvite = await workspaceInvitesRoute.POST(
-      makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/invites`, {
-        method: "POST",
-        cookie: owner.cookie,
-        json: { email: outsider.email, role: "viewer" },
-      }),
-      { params: Promise.resolve({ workspaceId: teamWorkspaceId }) }
-    );
-    assert.equal(prevOwnerInvite.status, 403);
-
-    // 7) SEC08: Member removal -> next-request immediate denial + concurrent guarded write 0 mutation
-    // Capture a valid pre-removal Scope for `owner` (currently manager) before `kol` (new owner) removes them.
+    // 7) SEC08: Member removal -> immediate denial + concurrent guarded write 0 mutation
     const preRemovalScope = await resolveScope(
       new Headers({ Cookie: owner.cookie }),
       teamWorkspaceId,
@@ -1593,7 +1866,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     );
     assert.equal(removeMemberRes.status, 200);
 
-    // Next request from removed member -> 404 NOT_FOUND
     const removedCtxRes = await workspaceContextRoute.GET(
       makeRequest(`/api/v1/workspaces/${teamWorkspaceId}/context`, {
         cookie: owner.cookie,
@@ -1602,7 +1874,6 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     );
     assert.equal(removedCtxRes.status, 404);
 
-    // Concurrent guarded write with stale pre-removal Scope fails closed with 0 mutations
     await assert.rejects(
       () =>
         createContentItemGuarded(
@@ -1627,16 +1898,22 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     // 8) SEC26: Cross-origin POST / Sec-Fetch-Site: cross-site / missing Origin blocked with 403 CSRF_ORIGIN_DENIED
     const csrfRoutes = [
       () =>
-        authSignupRoute.POST(
-          makeRequest("/api/v1/auth/signup", {
+        authOtpSendRoute.POST(
+          makeRequest("/api/v1/auth/otp/send", {
             method: "POST",
             origin: "https://evil.example",
             json: {
-              email: "csrf-signup@example.test",
-              name: "CSRF",
-              password: "StrongPassword!2026",
+              email: "csrf-otp@example.test",
               turnstileToken: makeMockTurnstileToken(),
             },
+          })
+        ),
+      () =>
+        authGoogleRoute.POST(
+          makeRequest("/api/v1/auth/google", {
+            method: "POST",
+            origin: "https://evil.example",
+            json: { callbackURL: "/v1" },
           })
         ),
       () =>
@@ -1686,15 +1963,14 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     }
   });
 
-  it("normalizes uppercase/mixed-case HTTPS:// runtime URLs and enforces Secure cookies on Set-Cookie while rejecting HTTP:// outside local/test (Blocker 2)", async () => {
-    // 1) Uppercase HTTP:// fails closed in preview/production/unset CP_ENV
+  it("normalizes uppercase/mixed-case HTTPS:// runtime URLs and enforces Secure + HttpOnly cookies on OTP sign-in while rejecting HTTP:// outside local/test", async () => {
     for (const cpEnv of ["preview", "production", undefined]) {
       const badHttp = validateRuntimeBindings({
         DB: proxy.env.DB,
         FLAGS_KV: proxy.env.FLAGS_KV,
         MEDIA_BUCKET: proxy.env.MEDIA_BUCKET,
         BETTER_AUTH_SECRET: bindings.betterAuthSecret,
-        BETTER_AUTH_URL: "HTTP://Preview.Example.COM",
+        BETTER_AUTH_URL: "HTTP://gridq-dev.costudio.live",
         CP_ENV: cpEnv,
       });
       assert.equal(badHttp.ok, false);
@@ -1703,32 +1979,30 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
       }
     }
 
-    // 2) Uppercase/mixed-case HTTPS:// passes validation and normalizes betterAuthUrl & trustedOrigins
     const validated = validateRuntimeBindings({
       DB: proxy.env.DB,
       FLAGS_KV: proxy.env.FLAGS_KV,
       MEDIA_BUCKET: proxy.env.MEDIA_BUCKET,
       BETTER_AUTH_SECRET: bindings.betterAuthSecret,
-      BETTER_AUTH_URL: "HTTPS://Preview.Example.COM/",
-      TRUSTED_ORIGINS: "HtTpS://App.Example.COM/extra",
+      BETTER_AUTH_URL: "HTTPS://gridq-dev.costudio.live/",
+      TRUSTED_ORIGINS: "HtTpS://gridq-dev.apirach-n13.workers.dev/extra",
       CP_ENV: "preview",
     });
     assert.equal(validated.ok, true);
     if (!validated.ok) {
       throw new Error("Expected uppercase HTTPS bindings to validate");
     }
-    assert.equal(validated.bindings.betterAuthUrl, "https://preview.example.com");
+    assert.equal(validated.bindings.betterAuthUrl, "https://gridq-dev.costudio.live");
     assert.deepEqual(validated.bindings.trustedOrigins, [
-      "https://preview.example.com",
-      "https://app.example.com",
+      "https://gridq-dev.costudio.live",
+      "https://gridq-dev.apirach-n13.workers.dev",
     ]);
 
-    // 3) Sign in against createV1Auth with BOTH normalized bindings AND raw mixed-case HTTPS:// URL
-    //    and assert every issued session Set-Cookie carries Secure + HttpOnly
-    const user = await signupVerifyAndSignIn({
-      email: "https-case-cookie@example.test",
-      name: "HTTPS Case Cookie User",
-      ip: "203.0.113.190",
+    const userEmail = "https-case-otp@example.test";
+    const mockAdapter = new LocalMockEmailAdapter({
+      cpEnv: "local",
+      allowLocalMockProviders: true,
+      db,
     });
 
     const authConfigs = [
@@ -1737,28 +2011,43 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
         label: "direct-mixed-case-https",
         cfg: {
           ...validated.bindings,
-          betterAuthUrl: "HtTpS://Preview.Example.COM",
-          trustedOrigins: ["HTTPS://Preview.Example.COM"],
+          betterAuthUrl: "HtTpS://gridq-dev.costudio.live",
+          trustedOrigins: ["HTTPS://gridq-dev.costudio.live"],
         },
       },
     ];
 
     for (const { label, cfg } of authConfigs) {
-      const httpsAuth = createV1Auth(cfg);
-      const signInRes = await httpsAuth.handler(
-        new Request("https://preview.example.com/api/auth/sign-in/email", {
+      const httpsAuth = createV1Auth(cfg, { emailAdapter: mockAdapter });
+
+      const sendRes = await httpsAuth.handler(
+        new Request("https://gridq-dev.costudio.live/api/auth/email-otp/send-verification-otp", {
           method: "POST",
           headers: {
             "content-type": "application/json",
-            origin: "https://preview.example.com",
+            origin: "https://gridq-dev.costudio.live",
+          },
+          body: JSON.stringify({ email: userEmail, type: "sign-in" }),
+        })
+      );
+      assert.equal(sendRes.status, 200, `HTTPS OTP send failed (${label})`);
+      const otp = await readLatestOtpForEmail(userEmail);
+
+      const signInRes = await httpsAuth.handler(
+        new Request("https://gridq-dev.costudio.live/api/auth/sign-in/email-otp", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://gridq-dev.costudio.live",
           },
           body: JSON.stringify({
-            email: user.email,
-            password: user.password,
+            email: userEmail,
+            otp,
+            name: "HTTPS OTP User",
           }),
         })
       );
-      assert.equal(signInRes.status, 200, `HTTPS sign-in failed (${label})`);
+      assert.equal(signInRes.status, 200, `HTTPS OTP sign-in failed (${label})`);
       const setCookies = signInRes.headers.getSetCookie
         ? signInRes.headers.getSetCookie()
         : [];

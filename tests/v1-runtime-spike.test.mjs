@@ -214,6 +214,69 @@ test("validateRuntimeBindings fails closed on http:// URLs or TRUSTED_ORIGINS ou
   assert.equal(isHttpsUrl("not-a-url"), false);
 });
 
+test("validateRuntimeBindings normalizes optional Google OAuth credentials and ignores replace-with placeholders", () => {
+  const placeholderEnv = {
+    ...createValidEnv(),
+    GOOGLE_CLIENT_ID: "replace-with-google-client-id",
+    GOOGLE_CLIENT_SECRET: "replace-with-google-client-secret",
+  };
+  const r1 = validateRuntimeBindings(placeholderEnv);
+  assert.equal(r1.ok, true);
+  if (r1.ok) {
+    assert.equal(r1.bindings.googleClientId, undefined);
+    assert.equal(r1.bindings.googleClientSecret, undefined);
+  }
+
+  const configuredEnv = {
+    ...createValidEnv(),
+    GOOGLE_CLIENT_ID: "  123456.apps.googleusercontent.com  ",
+    GOOGLE_CLIENT_SECRET: "  GOCSPX-test-secret-value  ",
+  };
+  const r2 = validateRuntimeBindings(configuredEnv);
+  assert.equal(r2.ok, true);
+  if (r2.ok) {
+    assert.equal(r2.bindings.googleClientId, "123456.apps.googleusercontent.com");
+    assert.equal(r2.bindings.googleClientSecret, "GOCSPX-test-secret-value");
+  }
+});
+
+test("wrangler.jsonc configures gridQ worker names, custom domains under costudio.live, and no top-level routes", () => {
+  const wranglerConfig = JSON.parse(
+    readFileSync(resolve(process.cwd(), "wrangler.jsonc"), "utf8")
+  );
+  assert.equal(wranglerConfig.name, "gridq-local");
+  assert.equal(wranglerConfig.routes, undefined);
+  assert.equal(wranglerConfig.services?.[0]?.service, "gridq-local");
+
+  const preview = wranglerConfig.env?.preview;
+  assert.equal(preview?.name, "gridq-dev");
+  assert.equal(preview?.workers_dev, true);
+  assert.equal(preview?.services?.[0]?.service, "gridq-dev");
+  assert.deepEqual(preview?.routes, [
+    { pattern: "gridq-dev.costudio.live", custom_domain: true },
+  ]);
+  assert.equal(
+    preview?.d1_databases?.[0]?.database_id,
+    "d68c3d2c-74a9-4764-a301-441a75000f08"
+  );
+  assert.equal(
+    preview?.kv_namespaces?.[0]?.id,
+    "786aa904165a4ab0baae21a053dca04e"
+  );
+  assert.equal(
+    preview?.r2_buckets?.[0]?.bucket_name,
+    "content-planner-v1-media-preview"
+  );
+
+  const production = wranglerConfig.env?.production;
+  assert.equal(production?.name, "gridq");
+  assert.equal(production?.workers_dev, false);
+  assert.equal(production?.services?.[0]?.service, "gridq");
+  assert.deepEqual(production?.routes, [
+    { pattern: "gridq.costudio.live", custom_domain: true },
+  ]);
+});
+
 test("v1 proxy bypass isolates /v1, /api/v1, and /api/auth from v0 Supabase proxy", () => {
   const proxySource = readFileSync(
     resolve(process.cwd(), "src/proxy.ts"),

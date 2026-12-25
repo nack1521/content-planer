@@ -5,6 +5,8 @@ declare global {
     TURNSTILE_SECRET_KEY?: string;
     RESEND_API_KEY?: string;
     EMAIL_FROM?: string;
+    GOOGLE_CLIENT_ID?: string;
+    GOOGLE_CLIENT_SECRET?: string;
     V1_ALLOW_LOCAL_MOCK_PROVIDERS?: string;
     TRUSTED_ORIGINS?: string;
   }

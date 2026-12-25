@@ -8,7 +8,11 @@ TURNSTILE_SECRET_KEY=replace-with-turnstile-secret-key
 
 # Resend transactional email configuration (required in preview/production)
 RESEND_API_KEY=replace-with-resend-api-key
-EMAIL_FROM="Content Planner <no-reply@example.com>"
+EMAIL_FROM="gridQ <noreply@costudio.live>"
+
+# Optional Google OAuth credentials (omit to keep Google sign-in fail-closed 503 PROVIDER_NOT_CONFIGURED)
+GOOGLE_CLIENT_ID=replace-with-google-client-id
+GOOGLE_CLIENT_SECRET=replace-with-google-client-secret
 
 # Local-only mock providers for Turnstile & Email (ignored outside CP_ENV=local/test)
 V1_ALLOW_LOCAL_MOCK_PROVIDERS=1

@@ -7,11 +7,10 @@ import {
   withNoStoreHeaders,
 } from "@/lib/v1/auth/csrf";
 import {
-  handleV1ResendVerification,
-  handleV1SignIn,
+  handleV1GoogleSignIn,
+  handleV1SendOtp,
   handleV1SignOut,
-  handleV1Signup,
-  handleV1VerifyEmail,
+  handleV1VerifyOtp,
 } from "@/lib/v1/auth/service";
 import { getV1RuntimeBindings } from "@/lib/v1/runtime/cloudflare";
 
@@ -23,6 +22,24 @@ function normalizeAuthSubpath(request: Request): string {
   return trimmed.startsWith("/api/auth")
     ? trimmed.slice("/api/auth".length) || "/"
     : trimmed;
+}
+
+function isDisabledPasswordOrLegacyRoute(subpath: string): boolean {
+  return (
+    subpath.startsWith("/sign-up") ||
+    subpath === "/sign-in/email" ||
+    subpath.startsWith("/forget-password") ||
+    subpath.startsWith("/request-password-reset") ||
+    subpath.startsWith("/reset-password") ||
+    subpath === "/change-password" ||
+    subpath === "/set-password" ||
+    subpath === "/email-otp/request-password-reset" ||
+    subpath === "/email-otp/reset-password" ||
+    subpath === "/email-otp/check-verification-otp" ||
+    subpath === "/email-otp/verify-email" ||
+    subpath === "/verify-email" ||
+    subpath === "/send-verification-email"
+  );
 }
 
 async function handleAuthRequest(request: Request): Promise<Response> {
@@ -44,29 +61,37 @@ async function handleAuthRequest(request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
   const subpath = normalizeAuthSubpath(request);
 
-  // Intercept every public signup, verification, resend, and credential sign-in/out path
-  // so direct POSTs to /api/auth/* cannot bypass Turnstile, rate limits, CSRF, or
-  // single-use token + atomic domain provisioning invariants.
-  if (method === "POST" && subpath.startsWith("/sign-up")) {
-    return handleV1Signup(request, bindings);
+  // Permanently disable all password, password-reset, and legacy email-verification endpoints.
+  if (isDisabledPasswordOrLegacyRoute(subpath)) {
+    return jsonNoStore(
+      {
+        ok: false,
+        code: "PASSWORD_AUTH_DISABLED",
+        requestId,
+      },
+      { status: 410 }
+    );
   }
 
-  if ((method === "GET" || method === "POST") && subpath === "/verify-email") {
-    return handleV1VerifyEmail(request, bindings);
+  // Intercept passwordless OTP & Google OAuth entry points so direct calls to /api/auth/*
+  // cannot bypass Turnstile, D1 rate limits, CSRF/Origin, or open-redirect checks.
+  if (method === "POST" && subpath === "/email-otp/send-verification-otp") {
+    return handleV1SendOtp(request, bindings);
   }
 
-  if (method === "POST" && subpath === "/send-verification-email") {
-    return handleV1ResendVerification(request, bindings);
+  if (method === "POST" && subpath === "/sign-in/email-otp") {
+    return handleV1VerifyOtp(request, bindings);
   }
 
-  if (method === "POST" && subpath === "/sign-in/email") {
-    return handleV1SignIn(request, bindings);
+  if (method === "POST" && subpath === "/sign-in/social") {
+    return handleV1GoogleSignIn(request, bindings);
   }
 
   if (method === "POST" && subpath === "/sign-out") {
     return handleV1SignOut(request, bindings);
   }
 
+  // Allow GET /api/auth/callback/google and safe read endpoints cleanly with private, no-store.
   try {
     assertTrustedOrigin(request, bindings, requestId);
   } catch (error) {

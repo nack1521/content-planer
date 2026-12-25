@@ -22,7 +22,7 @@ export default async function AcceptInvitePage({
     >
       <section className="rounded-2xl border border-[#D8DEE8] bg-white p-6 shadow-sm">
         <p className="text-xs font-semibold uppercase tracking-wide text-[#526174]">
-          Content Planner · Workspace Invitation
+          gridQ · Workspace Invitation
         </p>
         <h1 className="mt-1 text-2xl font-semibold text-[#17212F]">
           ตอบรับคำเชิญเข้าร่วมทีม

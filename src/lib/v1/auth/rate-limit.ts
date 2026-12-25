@@ -2,9 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { DalError } from "@/lib/v1/dal/errors";
 
 export type RateLimitAction =
-  | "signup"
-  | "signin"
-  | "resend_verification"
+  | "otp_send"
+  | "otp_verify"
+  | "oauth_init"
   | "invite_accept";
 
 export interface RateLimitRule {
@@ -19,18 +19,17 @@ export interface RateLimitPolicy {
 }
 
 export const DEFAULT_RATE_LIMIT_POLICIES: Record<RateLimitAction, RateLimitPolicy> = {
-  signup: {
-    perIp: { maxRequests: 10, windowMs: 15 * 60 * 1000 },
-    perSubject: { maxRequests: 5, windowMs: 15 * 60 * 1000 },
-  },
-  signin: {
-    perIp: { maxRequests: 25, windowMs: 15 * 60 * 1000 },
-    perSubject: { maxRequests: 10, windowMs: 15 * 60 * 1000 },
-  },
-  resend_verification: {
-    perIp: { maxRequests: 12, windowMs: 15 * 60 * 1000 },
+  otp_send: {
+    perIp: { maxRequests: 15, windowMs: 15 * 60 * 1000 },
     perSubject: { maxRequests: 5, windowMs: 60 * 60 * 1000 },
     cooldownMs: 60 * 1000,
+  },
+  otp_verify: {
+    perIp: { maxRequests: 30, windowMs: 15 * 60 * 1000 },
+    perSubject: { maxRequests: 10, windowMs: 15 * 60 * 1000 },
+  },
+  oauth_init: {
+    perIp: { maxRequests: 25, windowMs: 15 * 60 * 1000 },
   },
   invite_accept: {
     perIp: { maxRequests: 20, windowMs: 15 * 60 * 1000 },
@@ -148,7 +147,7 @@ export interface EnforceRateLimitParams {
 }
 
 /**
- * Enforces D1-backed per-IP and per-email/user throttling and resend cooldowns.
+ * Enforces D1-backed per-IP and per-email/user throttling and OTP send cooldowns.
  * Fails closed with 429 RATE_LIMITED when exceeded or 503 SERVICE_UNAVAILABLE on D1 outage.
  */
 export async function enforceRateLimit(
@@ -159,7 +158,14 @@ export async function enforceRateLimit(
   const policy = params.policyOverride ?? DEFAULT_RATE_LIMIT_POLICIES[params.action];
 
   const ipId = `v1:rl:${params.action}:ip:${hashKey(params.clientIp || "unknown")}`;
-  await consumeBucket(dbOrThrow(params.db, requestId), ipId, policy.perIp, undefined, nowMs, requestId);
+  await consumeBucket(
+    dbOrThrow(params.db, requestId),
+    ipId,
+    policy.perIp,
+    undefined,
+    nowMs,
+    requestId
+  );
 
   if (policy.perSubject && params.subjectKey && params.subjectKey.trim().length > 0) {
     const normalizedSubject = params.subjectKey.trim().toLowerCase();

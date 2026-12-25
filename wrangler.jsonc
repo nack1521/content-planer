@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "content-planner-v1",
+  "name": "gridq-local",
   "main": ".open-next/worker.js",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": [
@@ -14,7 +14,7 @@
   "services": [
     {
       "binding": "WORKER_SELF_REFERENCE",
-      "service": "content-planner-v1"
+      "service": "gridq-local"
     }
   ],
   "vars": {
@@ -42,11 +42,18 @@
   ],
   "env": {
     "preview": {
-      "name": "content-planner-v1-preview",
+      "name": "gridq-dev",
+      "workers_dev": true,
+      "routes": [
+        {
+          "pattern": "gridq-dev.costudio.live",
+          "custom_domain": true
+        }
+      ],
       "services": [
         {
           "binding": "WORKER_SELF_REFERENCE",
-          "service": "content-planner-v1-preview"
+          "service": "gridq-dev"
         }
       ],
       "vars": {
@@ -74,11 +81,18 @@
       ]
     },
     "production": {
-      "name": "content-planner-v1-production",
+      "name": "gridq",
+      "workers_dev": false,
+      "routes": [
+        {
+          "pattern": "gridq.costudio.live",
+          "custom_domain": true
+        }
+      ],
       "services": [
         {
           "binding": "WORKER_SELF_REFERENCE",
-          "service": "content-planner-v1-production"
+          "service": "gridq"
         }
       ],
       "vars": {

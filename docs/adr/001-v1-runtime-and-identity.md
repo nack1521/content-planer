@@ -1,6 +1,6 @@
 # ADR-001: Content Planner v1 Runtime Stack, Identity Provider, and Deployment Adapter
 
-- **Status:** Accepted — architecture decision; U01 local independently verified (238e5ec + CP QA)
+- **Status:** Accepted — architecture decision; U01 local independently verified (238e5ec + CP QA); amended by Amendment 1 (gridQ Passwordless + Workers Free + `costudio.live`)
 - **Date:** 2026-12-25
 - **Unit:** U01 (Runtime Spike & Architecture ADR)
 - **Specification Baseline:** `/data/OpenBot/Shared/content-planner-v1/specs/P0-P1-SPEC.md`
@@ -174,3 +174,48 @@ The following items are formally transferred out of U01 and become **mandatory a
 6. **Mandatory active `domainUserId` enforcement:** Require a provisioned, active `users` row (`domainUserId !== null`) across every real business/data route and DAL call (tightening the U01 bootstrap spike where `domainUserId` could still be `null`).
 7. **Separate D1 outage (`503`) from unauthenticated (`401`):** Distinguish D1/runtime dependency errors (`503`) cleanly from invalid/missing sessions (`401`) inside identity resolution instead of collapsing caught errors into `401`.
 8. **Non-blocker tooling cleanup:** Update `scripts/smoke-v1-workers.mjs` in U02 to use an isolated Wrangler persistence directory (`--persist-to`) rather than removing `.wrangler` directly.
+
+---
+
+## 7. Amendment 1 (2026-12-25): Passwordless Auth for gridQ on Cloudflare Workers Free
+
+- **Approval:** Approved by Nack (`preview-bindings.json` updated `2026-12-25T11:33:25.000Z`).
+- **Scope:** Supersedes the password/`scrypt` portions of §2.2, §3.1–§3.3, and §6.2 Gate #2 while preserving all U01 historical verification records above verbatim.
+
+### 7.1 Decision: Replace `emailAndPassword` (`scrypt`) with Passwordless Google OAuth + 6-Digit Email OTP
+
+To run **gridQ** (Content Planner v1) cleanly on **Cloudflare Workers Free ($0/month, 10 ms per-request CPU cap)** without risking CPU timeouts from memory-hard password hashing:
+
+1. **Zero `scrypt` / Password Auth Removed:**
+   - `emailAndPassword` is permanently disabled (`enabled: false`), and all `scrypt` password-hashing code is removed from `src/lib/v1/` (zero `scrypt` references remain).
+   - Legacy password, password-reset, and link-based verification routes under `/api/auth/*` (`/sign-up/*`, `/sign-in/email`, `/forget-password*`, `/reset-password*`, `/email-otp/request-password-reset`, `/email-otp/reset-password`, `/email-otp/check-verification-otp`, `/email-otp/verify-email`, `/verify-email`, `/send-verification-email`) fail closed with HTTP `410` (`PASSWORD_AUTH_DISABLED`) and `Cache-Control: private, no-store`.
+2. **6-Digit Email OTP (`better-auth/plugins` `emailOTP`):**
+   - `otpLength: 6`, `expiresIn: 300` (5 minutes), `allowedAttempts: 5`, `storeOTP: "hashed"` (SHA-256 via Web Crypto — no plaintext OTP stored in D1, `< 1 ms` CPU).
+   - `POST /api/v1/auth/otp/send` (and intercepted `POST /api/auth/email-otp/send-verification-otp`) enforces CSRF/Origin, mass-assignment checks, D1 atomic rate limiting (`otp_send` per-IP + per-email + 60s cooldown), and **server-side Cloudflare Turnstile verification** before generating any OTP or dispatching email.
+   - `sendVerificationOTP` explicitly awaits `EmailAdapter.sendOtpEmail(...)`; delivery errors delete any unused OTP verification row and return `503 EMAIL_DELIVERY_FAILED` (`retryable`) without swallowing errors.
+   - `POST /api/v1/auth/otp/verify` (and intercepted `POST /api/auth/sign-in/email-otp`) enforces CSRF/Origin, `otp_verify` rate limiting, `/^\d{6}$/` validation, verified-email atomic domain provisioning, and secure session cookies (`HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS).
+3. **Google OAuth + Verified-Email Account Linking:**
+   - `socialProviders.google` is enabled only when both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are configured; otherwise `POST /api/v1/auth/google` (and `/api/auth/sign-in/social`) fails closed with `503 PROVIDER_NOT_CONFIGURED`.
+   - Strict redirect validation restricts `callbackURL`, `errorCallbackURL`, and `newUserCallbackURL` to same-origin relative paths (`/` non-`//`) or configured `TRUSTED_ORIGINS` (open-redirect prevention).
+   - `account.accountLinking` is enabled with `trustedProviders: ["google"]` and `allowDifferentEmails: false` so Email OTP and Google OAuth for the same verified email share one `auth_user.id` (`auth_subject`), while domain `users` continues to forbid merging distinct `auth_subject`s (`409 CONFLICT`).
+4. **Atomic Provisioning & Suspension Safety:**
+   - `databaseHooks.session.create.before` and `.after` retain atomic `users.session_epoch` + suspension ABA race protection and run idempotent `provisionVerifiedUserAtomic` on first verified sign-in for both Email OTP and Google OAuth (0 domain rows before verification; fail-closed session deletion on unverified email, `409 CONFLICT`, or `503`).
+
+### 7.2 Brand, Worker Names, Custom Domains, and Resend Domain (Option B)
+
+| Environment | Worker Name | Custom Domain / URL | `workers.dev` | Resend Sender / Domain |
+|---|---|---|---|---|
+| Local | `gridq-local` | `http://127.0.0.1:8787` (no `routes`) | local only | `LocalMockEmailAdapter` (local/test only) |
+| Preview | `gridq-dev` | `https://gridq-dev.costudio.live` (fallback `https://gridq-dev.apirach-n13.workers.dev`) | `true` | `gridQ <noreply@costudio.live>` (Resend domain `costudio.live`; preview fallback `onboarding@resend.dev` until DNS verified) |
+| Production | `gridq` | `https://gridq.costudio.live` | `false` | `gridQ <noreply@costudio.live>` (`costudio.live`) |
+
+- Google OAuth callback URLs:
+  - Preview: `https://gridq-dev.costudio.live/api/auth/callback/google`
+  - Production: `https://gridq.costudio.live/api/auth/callback/google`
+- Turnstile Preview widget: `gridq-dev` covering `gridq-dev.costudio.live` and `gridq-dev.apirach-n13.workers.dev`.
+
+### 7.3 Updated Gate #2 (Supersedes §6.2 Gate #2)
+
+- **Gate #2 (Amended — Zero `scrypt` & Workers Free CPU Budget):**
+  - Verify via static check (`grep`) that zero `scrypt` password-hashing code remains in `src/lib/v1/`.
+  - On the deployed Preview Worker (`gridq-dev`, Cloudflare Workers Free plan), verify that passwordless Email OTP (`storeOTP: "hashed"` SHA-256) and Google OAuth flows execute comfortably within the **10 ms per-request CPU cap** alongside real Resend email delivery and Turnstile verification.

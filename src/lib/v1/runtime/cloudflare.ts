@@ -10,6 +10,8 @@ export interface V1RuntimeBindings {
   turnstileSecretKey?: string;
   resendApiKey?: string;
   emailFrom?: string;
+  googleClientId?: string;
+  googleClientSecret?: string;
   allowLocalMockProviders?: boolean;
   trustedOrigins?: string[];
 }
@@ -228,6 +230,8 @@ export function validateRuntimeBindings(
       turnstileSecretKey: normalizeOptionalSecret(env.TURNSTILE_SECRET_KEY),
       resendApiKey: normalizeOptionalSecret(env.RESEND_API_KEY),
       emailFrom: normalizeOptionalSecret(env.EMAIL_FROM),
+      googleClientId: normalizeOptionalSecret(env.GOOGLE_CLIENT_ID),
+      googleClientSecret: normalizeOptionalSecret(env.GOOGLE_CLIENT_SECRET),
       allowLocalMockProviders,
       trustedOrigins: parsedOrigins,
     },

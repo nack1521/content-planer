@@ -9,6 +9,10 @@ import { getPlatformProxy } from "wrangler";
 import { createV1Auth } from "@/lib/v1/auth/better-auth";
 import { resolveVerifiedIdentity, V1_AUTH_ISSUER } from "@/lib/v1/auth/identity-adapter";
 import {
+  LocalMockEmailAdapter,
+  readLocalMockEmailsForRecipient,
+} from "@/lib/v1/email/index";
+import {
   assertValidScope,
   createContentItemGuarded,
   DalError,
@@ -75,72 +79,98 @@ let bindings;
 const fixtures = {};
 
 async function createAuthenticatedSession(email, displayName, opts = {}) {
-  const password = "StrongHarnessPassword!2026";
-  const auth = createV1Auth(bindings);
+  const normalized = email.trim().toLowerCase();
+  const emailAdapter = new LocalMockEmailAdapter({
+    cpEnv: "local",
+    allowLocalMockProviders: true,
+    db,
+  });
+  const auth = createV1Auth(bindings, { emailAdapter });
   const baseUrl = bindings.betterAuthUrl;
 
-  const signupRes = await auth.handler(
-    new Request(`${baseUrl}/api/auth/sign-up/email`, {
+  const sendOtpRes = await auth.handler(
+    new Request(`${baseUrl}/api/auth/email-otp/send-verification-otp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Origin: baseUrl,
       },
-      body: JSON.stringify({ name: displayName, email, password }),
+      body: JSON.stringify({ email: normalized, type: "sign-in" }),
     })
   );
-  assert.equal(signupRes.status, 200, `sign-up failed for ${email}`);
-  const signupBody = await signupRes.json();
-  const authSubject = signupBody.user.id;
+  assert.equal(sendOtpRes.status, 200, `OTP send failed for ${email}`);
 
-  await db
-    .prepare("UPDATE auth_user SET emailVerified = 1 WHERE id = ?")
-    .bind(authSubject)
-    .run();
+  const emails = await readLocalMockEmailsForRecipient(db, normalized);
+  const otpEmail = [...emails].reverse().find((e) => e.kind === "otp" && e.otp);
+  assert.ok(otpEmail?.otp, `Expected OTP email for ${email}`);
 
   const signinRes = await auth.handler(
-    new Request(`${baseUrl}/api/auth/sign-in/email`, {
+    new Request(`${baseUrl}/api/auth/sign-in/email-otp`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Origin: baseUrl,
       },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({
+        email: normalized,
+        otp: otpEmail.otp,
+        name: displayName,
+      }),
     })
   );
-  assert.equal(signinRes.status, 200, `sign-in failed for ${email}`);
+  assert.equal(signinRes.status, 200, `OTP sign-in failed for ${email}`);
+  const signinBody = await signinRes.json();
+  const authSubject = signinBody.user.id;
   const setCookies = signinRes.headers.getSetCookie();
   assert.ok(setCookies.length > 0);
   const cookieHeader = setCookies.map((c) => c.split(";")[0]).join("; ");
 
-  let domainUserId = null;
-  if (opts.provisionDomainUser !== false) {
-    domainUserId = randomUUID();
-    const now = Date.now();
+  const provisionedRow = await db
+    .prepare(
+      `SELECT u.id AS user_id, w.id AS personal_workspace_id
+       FROM users u
+       LEFT JOIN workspaces w ON w.personal_user_id = u.id
+       WHERE u.auth_issuer = ? AND u.auth_subject = ?
+       LIMIT 1`
+    )
+    .bind(V1_AUTH_ISSUER, authSubject)
+    .first();
+  assert.ok(provisionedRow?.user_id, `Expected auto-provisioned users row for ${email}`);
+
+  let domainUserId = provisionedRow.user_id;
+  let personalWorkspaceId = provisionedRow.personal_workspace_id ?? null;
+
+  if (opts.provisionDomainUser === false) {
+    // Remove auto-provisioned domain rows in FK-safe child->parent order to simulate
+    // a verified auth_user without a domain users row (SEC01 strict mode check).
+    const deleteStmts = [];
+    if (personalWorkspaceId) {
+      deleteStmts.push(
+        db.prepare("DELETE FROM batch_command_guards WHERE workspace_id = ?").bind(personalWorkspaceId),
+        db.prepare("DELETE FROM audit_events WHERE workspace_id = ?").bind(personalWorkspaceId),
+        db.prepare("DELETE FROM workspace_modules WHERE workspace_id = ?").bind(personalWorkspaceId),
+        db.prepare("DELETE FROM workspace_members WHERE workspace_id = ?").bind(personalWorkspaceId),
+        db.prepare("DELETE FROM workspaces WHERE id = ?").bind(personalWorkspaceId)
+      );
+    }
+    deleteStmts.push(
+      db.prepare("DELETE FROM user_preferences WHERE user_id = ?").bind(domainUserId),
+      db.prepare("DELETE FROM users WHERE id = ?").bind(domainUserId)
+    );
+    await db.batch(deleteStmts);
+    domainUserId = null;
+    personalWorkspaceId = null;
+  } else if (opts.userState && opts.userState !== "active") {
     await db
-      .prepare(
-        `INSERT INTO users (
-           id, auth_issuer, auth_subject, display_name, email_normalized,
-           email_verified_at, state, created_at, updated_at, version
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
-      )
-      .bind(
-        domainUserId,
-        V1_AUTH_ISSUER,
-        authSubject,
-        displayName,
-        email.trim().toLowerCase(),
-        now,
-        opts.userState ?? "active",
-        now,
-        now
-      )
+      .prepare("UPDATE users SET state = ? WHERE id = ?")
+      .bind(opts.userState, domainUserId)
       .run();
   }
 
   return {
     authSubject,
     domainUserId,
+    personalWorkspaceId,
     headers: () => new Headers({ Cookie: cookieHeader }),
   };
 }
@@ -243,6 +273,7 @@ describe("U02a: Full P1 D1 Schema & Scoped DAL Contract/Security Harness (Real L
       betterAuthSecret: randomBytes(32).toString("hex"),
       betterAuthUrl: "http://127.0.0.1:8787",
       cpEnv: "local",
+      allowLocalMockProviders: true,
     };
 
     // Seed canonical multi-tenant fixtures (§9):
@@ -280,11 +311,8 @@ describe("U02a: Full P1 D1 Schema & Scoped DAL Contract/Security Harness (Real L
       ownerUserId: fixtures.X.domainUserId,
     });
 
-    fixtures.personalM = await seedWorkspace({
-      kind: "personal",
-      name: "Manager M Personal",
-      ownerUserId: fixtures.M.domainUserId,
-    });
+    fixtures.personalM = fixtures.M.personalWorkspaceId;
+    assert.ok(fixtures.personalM, "Expected auto-provisioned Personal workspace for Manager M");
 
     // Seed jobs, assignments, content items across Team1 & Team2
     const now = Date.now();
@@ -1764,8 +1792,10 @@ describe("U02a: Full P1 D1 Schema & Scoped DAL Contract/Security Harness (Real L
       .prepare("SELECT count(*) AS c FROM content_items WHERE code = 'CT26-SUSP-INFLIGHT'")
       .first();
     const audits = await db
-      .prepare("SELECT count(*) AS c FROM audit_events WHERE actor_user_id = ?")
-      .bind(tempUser.domainUserId)
+      .prepare(
+        "SELECT count(*) AS c FROM audit_events WHERE workspace_id = ? AND actor_user_id = ?"
+      )
+      .bind(fixtures.team1, tempUser.domainUserId)
       .first();
     assert.equal(leaked.c, 0);
     assert.equal(audits.c, 0);

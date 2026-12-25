@@ -200,7 +200,6 @@ function getRunRuntimeSpikeActionId() {
 
 async function invokeSpikeServerAction(baseUrl, actionId, cookieHeader) {
   const form = new FormData();
-  // React useActionState sends [previousState, "$K1"] with multipart fields
   form.append("1_probe", "1");
   form.append("0", JSON.stringify([{ status: "idle" }, "$K1"]));
 
@@ -229,6 +228,109 @@ function extractCookieHeader(response) {
     : [];
   assert.ok(setCookies.length > 0, "Expected Set-Cookie header from sign-in");
   return setCookies.map((c) => c.split(";")[0]).join("; ");
+}
+
+function queryLocalD1Json(persistDir, sql) {
+  const rawOut = runWranglerSync([
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persistDir,
+    "--json",
+    "--command",
+    sql,
+  ]);
+  const parsed = JSON.parse(rawOut);
+  return parsed?.[0]?.results ?? [];
+}
+
+function readLatestMockEmail(persistDir, recipient, kind) {
+  const rows = queryLocalD1Json(
+    persistDir,
+    `SELECT value FROM auth_verification WHERE identifier = 'v1:local-mock-email:${recipient}' ORDER BY createdAt ASC;`
+  );
+  const matches = rows
+    .map((r) => {
+      try {
+        return JSON.parse(r.value);
+      } catch {
+        return null;
+      }
+    })
+    .filter((e) => e && e.to === recipient && e.kind === kind);
+  assert.ok(matches.length > 0, `Expected mock email (${kind}) for ${recipient}`);
+  return matches[matches.length - 1];
+}
+
+async function otpSignInOnWorker(baseUrl, persistDir, email, name) {
+  const sendStart = Date.now();
+  const sendRes = await fetch(`${baseUrl}/api/v1/auth/otp/send`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+    },
+    body: JSON.stringify({
+      email,
+      turnstileToken: `mock-turnstile-ok-${randomUUID()}`,
+    }),
+  });
+  const sendMs = Date.now() - sendStart;
+  assert.equal(sendRes.status, 200, `OTP send failed for ${email}: ${await sendRes.clone().text()}`);
+  assert.equal(sendRes.headers.get("cache-control"), "private, no-store");
+  const sendBody = await sendRes.json();
+  assert.equal(sendBody.ok, true);
+  assert.equal(sendBody.sent, true);
+  assert.equal(sendBody.otp, undefined, "OTP must never be returned in HTTP response");
+
+  const otpRecord = readLatestMockEmail(persistDir, email.trim().toLowerCase(), "otp");
+  assert.match(otpRecord.otp, /^\d{6}$/);
+
+  // Confirm stored OTP in D1 is hashed (never plaintext)
+  const storedRows = queryLocalD1Json(
+    persistDir,
+    `SELECT value FROM auth_verification WHERE identifier = 'sign-in-otp-${email.trim().toLowerCase()}';`
+  );
+  assert.ok(storedRows.length >= 1, "Expected stored hashed OTP row in auth_verification");
+  assert.equal(
+    String(storedRows[0].value).includes(otpRecord.otp),
+    false,
+    "Stored OTP in D1 must be hashed, never plaintext"
+  );
+
+  const verifyStart = Date.now();
+  const verifyRes = await fetch(`${baseUrl}/api/v1/auth/otp/verify`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: baseUrl,
+    },
+    body: JSON.stringify({
+      email,
+      otp: otpRecord.otp,
+      name,
+    }),
+  });
+  const verifyMs = Date.now() - verifyStart;
+  assert.equal(verifyRes.status, 200, `OTP verify failed for ${email}: ${await verifyRes.clone().text()}`);
+  assert.equal(verifyRes.headers.get("cache-control"), "private, no-store");
+  const cookie = extractCookieHeader(verifyRes);
+  const verifyBody = await verifyRes.json();
+  assert.equal(verifyBody.ok, true);
+  assert.ok(verifyBody.domainUserId);
+  assert.ok(verifyBody.personalWorkspaceId);
+  assert.ok(verifyBody.user?.id);
+
+  return {
+    sendMs,
+    verifyMs,
+    cookie,
+    authUserId: verifyBody.user.id,
+    domainUserId: verifyBody.domainUserId,
+    personalWorkspaceId: verifyBody.personalWorkspaceId,
+  };
 }
 
 async function main() {
@@ -295,7 +397,7 @@ async function main() {
   }
 
   // ---------------------------------------------------------------------------
-  // Cases (b)-(e): Worker with temporary .dev.vars (auto-cleaned on exit)
+  // Cases (b)-(f): Worker with temporary .dev.vars (auto-cleaned on exit)
   // ---------------------------------------------------------------------------
   const portB = await getFreePort();
   const baseUrlB = `http://127.0.0.1:${portB}`;
@@ -309,8 +411,8 @@ async function main() {
 
   const workerB = await startWorker(portB, tempPersistDir);
   try {
-    // Case (b): No session -> 401 UNAUTHENTICATED
-    console.log("=== Case (b): Unauthenticated -> 401 UNAUTHENTICATED ===");
+    // Case (b): No session -> 401 UNAUTHENTICATED + disabled password routes 410 + Google unconfigured 503
+    console.log("=== Case (b): Unauthenticated -> 401 + Password Auth Disabled -> 410 + Google Unconfigured -> 503 ===");
     const unauthGet = await fetch(`${baseUrlB}/api/v1/runtime-spike`);
     assert.equal(unauthGet.status, 401);
     assert.equal(unauthGet.headers.get("cache-control"), "private, no-store");
@@ -330,93 +432,51 @@ async function main() {
     assert.equal(unauthAction.status, 200);
     assert.match(unauthAction.text, /"httpStatus":401/);
     assert.match(unauthAction.text, /"code":"UNAUTHENTICATED"/);
-    console.log("PASS Case (b): 401 UNAUTHENTICATED verified on GET/POST API, SSR, and Server Action.");
 
-    // Case (c): Better Auth sign-up (Turnstile enforced + scrypt on workerd) + unverified email denied
-    console.log("=== Case (c): Turnstile guard + Unverified email -> 403 EMAIL_UNVERIFIED ===");
-    const testEmail = "u01-spike@example.test";
-    const testPassword = "StrongSpikePassword!2026";
-    const bypassRes = await fetch(`${baseUrlB}/api/auth/sign-up/email`, {
+    for (const disabledPath of ["/api/auth/sign-up/email", "/api/auth/sign-in/email"]) {
+      const disabledRes = await fetch(`${baseUrlB}${disabledPath}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: baseUrlB },
+        body: JSON.stringify({ email: "disabled@example.test", password: "Password!2026" }),
+      });
+      assert.equal(disabledRes.status, 410, `Expected 410 on ${disabledPath}`);
+      assert.equal(disabledRes.headers.get("cache-control"), "private, no-store");
+      assert.equal((await disabledRes.json()).code, "PASSWORD_AUTH_DISABLED");
+    }
+
+    const unconfiguredGoogle = await fetch(`${baseUrlB}/api/v1/auth/google`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Origin: baseUrlB,
-      },
-      body: JSON.stringify({
-        name: "U01 Spike Bypass",
-        email: testEmail,
-        password: testPassword,
-      }),
+      headers: { "Content-Type": "application/json", Origin: baseUrlB },
+      body: JSON.stringify({ callbackURL: "/" }),
+    });
+    assert.equal(unconfiguredGoogle.status, 503);
+    assert.equal(unconfiguredGoogle.headers.get("cache-control"), "private, no-store");
+    assert.equal((await unconfiguredGoogle.json()).code, "PROVIDER_NOT_CONFIGURED");
+    console.log("PASS Case (b): 401 UNAUTHENTICATED, 410 PASSWORD_AUTH_DISABLED, and 503 PROVIDER_NOT_CONFIGURED verified.");
+
+    // Case (c): Turnstile-guarded Email OTP (hashed SHA-256, zero scrypt) + EMAIL_UNVERIFIED guard
+    console.log("=== Case (c): Turnstile-guarded 6-digit Email OTP (hashed) + EMAIL_UNVERIFIED guard ===");
+    const testEmail = "gridq-smoke@example.test";
+    const bypassRes = await fetch(`${baseUrlB}/api/v1/auth/otp/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrlB },
+      body: JSON.stringify({ email: "turnstile-bypass@example.test" }),
     });
     assert.equal(bypassRes.status, 403);
     assert.equal((await bypassRes.json()).code, "TURNSTILE_FAILED");
 
-    const signupStart = Date.now();
-    const signupRes = await fetch(`${baseUrlB}/api/auth/sign-up/email`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Origin: baseUrlB,
-      },
-      body: JSON.stringify({
-        name: "U01 Spike Tester",
-        email: testEmail,
-        password: testPassword,
-        turnstileToken: `mock-turnstile-ok-${randomUUID()}`,
-      }),
-    });
-    const signupMs = Date.now() - signupStart;
-    assert.equal(signupRes.status, 200, `sign-up failed: ${await signupRes.clone().text()}`);
-    const signupData = await signupRes.json();
-    const authUserId = signupData.user?.id;
-    assert.ok(authUserId, "Expected user.id from Better Auth sign-up");
-    console.log(`  Better Auth sign-up (node:crypto scrypt + D1) succeeded in ${signupMs}ms.`);
-
-    // Unverified sign-in must be rejected by Better Auth
-    const unverifiedSignin = await fetch(`${baseUrlB}/api/auth/sign-in/email`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Origin: baseUrlB,
-      },
-      body: JSON.stringify({
-        email: testEmail,
-        password: testPassword,
-      }),
-    });
-    assert.equal(unverifiedSignin.status, 403);
-
-    // Mark emailVerified=1 in local D1 to issue a real signed session cookie,
-    // then flip emailVerified=0 to verify resolveVerifiedIdentity's 403 EMAIL_UNVERIFIED guard too.
-    runWranglerSync([
-      "d1",
-      "execute",
-      "DB",
-      "--local",
-      "--persist-to",
+    const signedIn = await otpSignInOnWorker(
+      baseUrlB,
       tempPersistDir,
-      "--command",
-      `UPDATE auth_user SET emailVerified = 1 WHERE id = '${authUserId}';`,
-    ]);
+      testEmail,
+      "gridQ Smoke Tester"
+    );
+    const { cookie: sessionCookie, authUserId, domainUserId } = signedIn;
+    console.log(
+      `  Passwordless Email OTP (hashed SHA-256 + D1) succeeded: send=${signedIn.sendMs}ms, verify=${signedIn.verifyMs}ms.`
+    );
 
-    const signinStart = Date.now();
-    const signinRes = await fetch(`${baseUrlB}/api/auth/sign-in/email`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Origin: baseUrlB,
-      },
-      body: JSON.stringify({
-        email: testEmail,
-        password: testPassword,
-      }),
-    });
-    const signinMs = Date.now() - signinStart;
-    assert.equal(signinRes.status, 200, `sign-in failed: ${await signinRes.clone().text()}`);
-    const sessionCookie = extractCookieHeader(signinRes);
-    console.log(`  Better Auth sign-in (scrypt verify + D1 session) succeeded in ${signinMs}ms.`);
-
-    // Flip emailVerified back to 0 to confirm fail-closed 403 EMAIL_UNVERIFIED on active session
+    // Flip emailVerified to 0 temporarily to confirm fail-closed 403 EMAIL_UNVERIFIED on active session
     runWranglerSync([
       "d1",
       "execute",
@@ -439,7 +499,6 @@ async function main() {
     const unverifiedHtml = await unverifiedSsr.text();
     assert.match(unverifiedHtml, /data-runtime-spike-status="403"/);
     assert.match(unverifiedHtml, /data-runtime-spike-code="EMAIL_UNVERIFIED"/);
-    console.log("PASS Case (c): Unverified sign-in blocked (403) and unverified session rejected with 403 EMAIL_UNVERIFIED.");
 
     // Restore emailVerified = 1
     runWranglerSync([
@@ -452,6 +511,7 @@ async function main() {
       "--command",
       `UPDATE auth_user SET emailVerified = 1 WHERE id = '${authUserId}';`,
     ]);
+    console.log("PASS Case (c): Turnstile-guarded Email OTP sign-in and 403 EMAIL_UNVERIFIED guard verified.");
 
     // Case (d): Verified user -> 200 SSR, GET/POST API (D1 batch + KV + R2), Server Action
     console.log("=== Case (d): Verified user -> 200 SSR, GET/POST API (D1/KV/R2), Server Action ===");
@@ -464,6 +524,7 @@ async function main() {
     assert.equal(verifiedGetBody.ok, true);
     assert.equal(verifiedGetBody.identity.issuer, "better-auth");
     assert.equal(verifiedGetBody.identity.subject, authUserId);
+    assert.equal(verifiedGetBody.identity.domainUserId, domainUserId);
     assert.equal(verifiedGetBody.identity.emailVerified, true);
 
     const verifiedPost = await fetch(`${baseUrlB}/api/v1/runtime-spike`, {
@@ -505,9 +566,9 @@ async function main() {
     console.log("PASS Case (d): Verified SSR, GET/POST API (D1 batch + KV + R2), and Server Action all returned 200 OK.");
 
     // Case (e): Suspended user in `users` table -> 403 USER_SUSPENDED
+    // Note: first verified OTP sign-in already auto-provisioned the `users` row,
+    // so suspend via UPDATE (not duplicate INSERT).
     console.log("=== Case (e): Suspended user in users table -> 403 USER_SUSPENDED ===");
-    const domainUserId = randomUUID();
-    const now = Date.now();
     runWranglerSync([
       "d1",
       "execute",
@@ -516,7 +577,7 @@ async function main() {
       "--persist-to",
       tempPersistDir,
       "--command",
-      `INSERT INTO users (id, auth_issuer, auth_subject, display_name, email_normalized, email_verified_at, state, created_at, updated_at, version) VALUES ('${domainUserId}', 'better-auth', '${authUserId}', 'U01 Spike Tester', '${testEmail}', ${now}, 'suspended', ${now}, ${now}, 1);`,
+      `UPDATE users SET state = 'suspended', session_epoch = session_epoch + 1 WHERE id = '${domainUserId}';`,
     ]);
 
     const suspendedApi = await fetch(`${baseUrlB}/api/v1/runtime-spike`, {
@@ -560,141 +621,32 @@ async function main() {
     assert.equal(activeBody.identity.domainUserId, domainUserId);
     console.log("PASS Case (e): Suspended user blocked (403 USER_SUSPENDED) across API, SSR, and Server Action; active user resolved.");
 
-    // Case (f): Blocker 1 — Real email verification & invite App Router pages on wrangler dev
-    // Verify scanner-safe GET returns 200 (not 404) with Cache-Control: private, no-store
-    // without consuming the token, and POST completes both flows end-to-end.
-    console.log("=== Case (f): Email verify & invite landing pages on local wrangler dev (scanner-safe GET 200 + POST flow) ===");
+    // Case (f): Workspace invite landing page on wrangler dev (scanner-safe GET 200 + POST accept)
+    console.log("=== Case (f): Invite landing page on local wrangler dev (scanner-safe GET 200 + POST flow) ===");
     const ownerEmail = "smoke-owner@example.test";
     const inviteeEmail = "smoke-invitee@example.test";
-    const flowPassword = "StrongFlowPassword!2026";
 
-    const readLatestMockEmailUrl = (recipient, kind) => {
-      const sql = `SELECT value FROM auth_verification WHERE identifier = 'v1:local-mock-email:${recipient}' ORDER BY createdAt ASC;`;
-      const rawOut = runWranglerSync([
-        "d1",
-        "execute",
-        "DB",
-        "--local",
-        "--persist-to",
-        tempPersistDir,
-        "--json",
-        "--command",
-        sql,
-      ]);
-      const parsed = JSON.parse(rawOut);
-      const rows = parsed?.[0]?.results ?? [];
-      const matches = rows
-        .map((r) => {
-          try {
-            return JSON.parse(r.value);
-          } catch {
-            return null;
-          }
-        })
-        .filter((e) => e && e.to === recipient && e.kind === kind);
-      assert.ok(matches.length > 0, `Expected mock email (${kind}) for ${recipient}`);
-      return matches[matches.length - 1].url;
-    };
-
-    // 1) Sign up owner & invitee via /api/v1/auth/signup
-    for (const [email, name] of [
-      [ownerEmail, "Smoke Owner"],
-      [inviteeEmail, "Smoke Invitee"],
-    ]) {
-      const su = await fetch(`${baseUrlB}/api/v1/auth/signup`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: baseUrlB,
-        },
-        body: JSON.stringify({
-          email,
-          name,
-          password: flowPassword,
-          turnstileToken: `mock-turnstile-ok-${randomUUID()}`,
-        }),
-      });
-      assert.equal(su.status, 200, `v1 signup failed for ${email}`);
-    }
-
-    // 2) Verify email URL from mock email opens App Router page with 200 & private, no-store,
-    // does NOT consume token on GET, and completes via POST /api/v1/auth/verify-email
-    const ownerVerifyUrl = readLatestMockEmailUrl(ownerEmail, "verification");
-    assert.ok(
-      ownerVerifyUrl.startsWith(`${baseUrlB}/v1/auth/verify-email?token=`),
-      `Unexpected verify URL: ${ownerVerifyUrl}`
+    const ownerSession = await otpSignInOnWorker(
+      baseUrlB,
+      tempPersistDir,
+      ownerEmail,
+      "Smoke Owner"
     );
-    const ownerVerifyToken = new URL(ownerVerifyUrl).searchParams.get("token");
-    assert.ok(ownerVerifyToken);
-
-    const getVerifyPage = await fetch(ownerVerifyUrl);
-    assert.equal(getVerifyPage.status, 200, "GET verification email URL must return 200 (not 404)");
-    assert.equal(
-      getVerifyPage.headers.get("cache-control"),
-      "private, no-store",
-      "Verification page must return Cache-Control: private, no-store"
+    const inviteeSession = await otpSignInOnWorker(
+      baseUrlB,
+      tempPersistDir,
+      inviteeEmail,
+      "Smoke Invitee"
     );
-    const verifyHtml = await getVerifyPage.text();
-    assert.match(verifyHtml, /data-v1-page="verify-email"/);
-    assert.match(verifyHtml, /data-v1-has-token="true"/);
-
-    // Scanner-safe guarantee: GET did NOT consume the token (sign-in still blocked 403)
-    const ownerPreVerifySignin = await fetch(`${baseUrlB}/api/v1/auth/sign-in`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: baseUrlB },
-      body: JSON.stringify({ email: ownerEmail, password: flowPassword }),
-    });
-    assert.equal(ownerPreVerifySignin.status, 403);
-
-    // GET on /api/v1/auth/verify-email must also reject with 405 without consuming
-    const apiGetVerify = await fetch(
-      `${baseUrlB}/api/v1/auth/verify-email?token=${encodeURIComponent(ownerVerifyToken)}`
-    );
-    assert.equal(apiGetVerify.status, 405);
-
-    // POST completes verification for owner & invitee
-    const postOwnerVerify = await fetch(`${baseUrlB}/api/v1/auth/verify-email`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: baseUrlB },
-      body: JSON.stringify({ token: ownerVerifyToken }),
-    });
-    assert.equal(postOwnerVerify.status, 200);
-    assert.equal((await postOwnerVerify.json()).verified, true);
-
-    const inviteeVerifyUrl = readLatestMockEmailUrl(inviteeEmail, "verification");
-    const inviteeVerifyToken = new URL(inviteeVerifyUrl).searchParams.get("token");
-    const postInviteeVerify = await fetch(`${baseUrlB}/api/v1/auth/verify-email`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: baseUrlB },
-      body: JSON.stringify({ token: inviteeVerifyToken }),
-    });
-    assert.equal(postInviteeVerify.status, 200);
-
-    // 3) Owner signs in, creates Team workspace, and invites invitee
-    const ownerSignin = await fetch(`${baseUrlB}/api/v1/auth/sign-in`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: baseUrlB },
-      body: JSON.stringify({ email: ownerEmail, password: flowPassword }),
-    });
-    assert.equal(ownerSignin.status, 200);
-    const ownerCookie = extractCookieHeader(ownerSignin);
-
-    const inviteeSignin = await fetch(`${baseUrlB}/api/v1/auth/sign-in`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: baseUrlB },
-      body: JSON.stringify({ email: inviteeEmail, password: flowPassword }),
-    });
-    assert.equal(inviteeSignin.status, 200);
-    const inviteeCookie = extractCookieHeader(inviteeSignin);
 
     const createTeamRes = await fetch(`${baseUrlB}/api/v1/workspaces`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Origin: baseUrlB,
-        Cookie: ownerCookie,
+        Cookie: ownerSession.cookie,
       },
-      body: JSON.stringify({ name: "Smoke Team Agency" }),
+      body: JSON.stringify({ name: "gridQ Smoke Team" }),
     });
     assert.equal(createTeamRes.status, 201);
     const smokeTeamId = (await createTeamRes.json()).workspace.id;
@@ -706,26 +658,29 @@ async function main() {
         headers: {
           "Content-Type": "application/json",
           Origin: baseUrlB,
-          Cookie: ownerCookie,
+          Cookie: ownerSession.cookie,
         },
         body: JSON.stringify({ email: inviteeEmail, role: "kol" }),
       }
     );
     assert.equal(createInviteRes.status, 201);
 
-    // 4) GET the exact invite URL from email -> 200 (not 404), private/no-store, non-consuming
-    const inviteUrl = readLatestMockEmailUrl(inviteeEmail, "workspace_invite");
-    assert.ok(
-      inviteUrl.startsWith(`${baseUrlB}/v1/invites/accept?token=`),
-      `Unexpected invite URL: ${inviteUrl}`
+    const inviteEmail = readLatestMockEmail(
+      tempPersistDir,
+      inviteeEmail,
+      "workspace_invite"
     );
-    const inviteToken = new URL(inviteUrl).searchParams.get("token");
+    assert.ok(
+      inviteEmail.url.startsWith(`${baseUrlB}/v1/invites/accept?token=`),
+      `Unexpected invite URL: ${inviteEmail.url}`
+    );
+    const inviteToken = new URL(inviteEmail.url).searchParams.get("token");
     assert.ok(inviteToken);
 
-    const getInvitePage = await fetch(inviteUrl, {
-      headers: { Cookie: inviteeCookie },
+    const getInvitePage = await fetch(inviteEmail.url, {
+      headers: { Cookie: inviteeSession.cookie },
     });
-    assert.equal(getInvitePage.status, 200, "GET invite email URL must return 200 (not 404)");
+    assert.equal(getInvitePage.status, 200, "GET invite email URL must return 200");
     assert.equal(
       getInvitePage.headers.get("cache-control"),
       "private, no-store",
@@ -738,7 +693,7 @@ async function main() {
     // Scanner-safe guarantee: GET did NOT accept the invite (context still 404)
     const preAcceptCtx = await fetch(
       `${baseUrlB}/api/v1/workspaces/${smokeTeamId}/context`,
-      { headers: { Cookie: inviteeCookie } }
+      { headers: { Cookie: inviteeSession.cookie } }
     );
     assert.equal(preAcceptCtx.status, 404);
 
@@ -748,7 +703,7 @@ async function main() {
       headers: {
         "Content-Type": "application/json",
         Origin: baseUrlB,
-        Cookie: inviteeCookie,
+        Cookie: inviteeSession.cookie,
       },
       body: JSON.stringify({ token: inviteToken }),
     });
@@ -757,11 +712,11 @@ async function main() {
 
     const postAcceptCtx = await fetch(
       `${baseUrlB}/api/v1/workspaces/${smokeTeamId}/context`,
-      { headers: { Cookie: inviteeCookie } }
+      { headers: { Cookie: inviteeSession.cookie } }
     );
     assert.equal(postAcceptCtx.status, 200);
     assert.equal((await postAcceptCtx.json()).role, "kol");
-    console.log("PASS Case (f): Verify-email and invite App Router pages returned 200 (scanner-safe) and completed POST flows.");
+    console.log("PASS Case (f): Invite App Router page returned 200 (scanner-safe) and completed POST flow.");
 
     // Bonus: Verify v0 route boots cleanly without touching v0 external services
     const legacyLogin = await fetch(`${baseUrlB}/th/login`, { redirect: "manual" });
@@ -780,7 +735,7 @@ async function main() {
   }
 
   assert.equal(existsSync(DEV_VARS_PATH), false, ".dev.vars must be cleaned up after test");
-  console.log("=== ALL 5 LOCAL WORKERS SMOKE CASES PASSED ===");
+  console.log("=== ALL LOCAL WORKERS SMOKE CASES PASSED ===");
 }
 
 main().catch((err) => {

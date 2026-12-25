@@ -1,3 +1,10 @@
+export interface OtpEmailMessage {
+  to: string;
+  otp: string;
+  expiresInMinutes: number;
+  locale?: "th" | "en";
+}
+
 export interface VerificationEmailMessage {
   to: string;
   displayName: string;
@@ -32,6 +39,7 @@ export type EmailSendResult =
 
 export interface EmailAdapter {
   readonly provider: "resend" | "local-mock";
+  sendOtpEmail(message: OtpEmailMessage): Promise<EmailSendResult>;
   sendVerificationEmail(message: VerificationEmailMessage): Promise<EmailSendResult>;
   sendWorkspaceInviteEmail(message: WorkspaceInviteEmailMessage): Promise<EmailSendResult>;
 }

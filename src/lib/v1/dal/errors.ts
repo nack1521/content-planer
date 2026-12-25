@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export type DalHttpStatus = 401 | 403 | 404 | 409 | 422 | 429 | 503;
+export type DalHttpStatus = 401 | 403 | 404 | 409 | 410 | 422 | 429 | 503;
 
 export type DalErrorCode =
   | "UNAUTHENTICATED"
@@ -10,6 +10,11 @@ export type DalErrorCode =
   | "FORBIDDEN"
   | "CSRF_ORIGIN_DENIED"
   | "TURNSTILE_FAILED"
+  | "PASSWORD_AUTH_DISABLED"
+  | "PROVIDER_NOT_CONFIGURED"
+  | "INVALID_OTP"
+  | "OTP_EXPIRED"
+  | "TOO_MANY_ATTEMPTS"
   | "NOT_FOUND"
   | "MODULE_DISABLED"
   | "CONFLICT"

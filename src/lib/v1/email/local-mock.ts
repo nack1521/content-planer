@@ -2,15 +2,17 @@ import { randomUUID } from "node:crypto";
 import type {
   EmailAdapter,
   EmailSendResult,
+  OtpEmailMessage,
   VerificationEmailMessage,
   WorkspaceInviteEmailMessage,
 } from "@/lib/v1/email/types";
 
 export interface LocalMockEmailRecord {
   id: string;
-  kind: "verification" | "workspace_invite";
+  kind: "otp" | "verification" | "workspace_invite";
   to: string;
-  url: string;
+  otp?: string;
+  url?: string;
   meta: Record<string, unknown>;
   sentAt: number;
 }
@@ -27,7 +29,7 @@ export interface LocalMockEmailAdapterOptions {
 
 /**
  * Local/test-only email adapter that persists captured dispatches in local D1
- * for deterministic test inspection without printing tokens/links to stdout.
+ * for deterministic test inspection without printing OTP codes/tokens/links to stdout.
  * Strictly blocked outside CP_ENV === 'local' | 'test'.
  */
 export class LocalMockEmailAdapter implements EmailAdapter {
@@ -88,6 +90,20 @@ export class LocalMockEmailAdapter implements EmailAdapter {
       provider: "local-mock",
       messageId: record.id,
     };
+  }
+
+  async sendOtpEmail(message: OtpEmailMessage): Promise<EmailSendResult> {
+    return this.record({
+      id: randomUUID(),
+      kind: "otp",
+      to: message.to.trim().toLowerCase(),
+      otp: message.otp,
+      meta: {
+        expiresInMinutes: message.expiresInMinutes,
+        locale: message.locale ?? "th",
+      },
+      sentAt: Date.now(),
+    });
   }
 
   async sendVerificationEmail(

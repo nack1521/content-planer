@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { jsonNoStore } from "@/lib/v1/auth/csrf";
-import { handleV1SignIn } from "@/lib/v1/auth/service";
+import { handleV1SendOtp } from "@/lib/v1/auth/service";
 import { getV1RuntimeBindings } from "@/lib/v1/runtime/cloudflare";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request): Promise<Response> {
+  const requestId = randomUUID();
   const bindingResult = await getV1RuntimeBindings();
   if (!bindingResult.ok) {
     return jsonNoStore(
@@ -13,10 +14,11 @@ export async function POST(request: Request): Promise<Response> {
         ok: false,
         code: bindingResult.code,
         missing: bindingResult.missing,
-        requestId: randomUUID(),
+        requestId,
       },
       { status: 503 }
     );
   }
-  return handleV1SignIn(request, bindingResult.bindings);
+
+  return handleV1SendOtp(request, bindingResult.bindings);
 }
