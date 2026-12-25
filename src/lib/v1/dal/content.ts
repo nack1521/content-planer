@@ -104,6 +104,15 @@ const SECRETARY_APPROVED_LATEST_SUBMISSION_SQL = `EXISTS (
     )
 )`;
 
+// Atomic predicate ensuring at least one published link exists in D1 when Secretary publishes without replacing links (§3.3 #2).
+const HAS_EXISTING_PUBLISHED_LINK_SQL = `EXISTS (
+  SELECT 1
+  FROM content_links cl
+  WHERE cl.workspace_id = content_items.workspace_id
+    AND cl.content_id = content_items.id
+    AND cl.link_type = 'published'
+)`;
+
 export const CONTENT_PLANNER_SORT_ALLOWLIST: Readonly<
   Record<string, SortColumnSpec>
 > = {
@@ -1333,6 +1342,9 @@ export async function updateScopedContentItem(
 
   const replaceLinks = body.links !== undefined;
   const nextLinks = replaceLinks ? validateLinksArray(body.links, scope.requestId) : [];
+  const hasPublishedLinkAfterWrite = replaceLinks
+    ? nextLinks.some((l) => l.linkType === "published")
+    : currentDetail.links.some((l) => l.linkType === "published");
 
   const modifiesReviewedContent =
     nextTitle !== current.title ||
@@ -1397,6 +1409,15 @@ export async function updateScopedContentItem(
     }
   }
 
+  if (scope.role === "secretary" && nextStatus === "published" && !hasPublishedLinkAfterWrite) {
+    throw new DalError(
+      422,
+      "INVALID_INPUT",
+      scope.requestId,
+      "Publishing requires at least one published link"
+    );
+  }
+
   if (nextPillarId && nextPillarId !== current.pillarId) {
     await assertActiveParentInWorkspace(scope, "content_pillars", nextPillarId);
   }
@@ -1428,7 +1449,7 @@ export async function updateScopedContentItem(
     roleAndReviewGuardSql = `${buildActiveMemberWithRolesSql(["kol"])}${kolPredicate}`;
     roleGuardBindings = [scope.workspaceId, scope.userId, scope.userId, scope.userId];
   } else if (nextStatus === "published") {
-    if (modifiesReviewedContent) {
+    if (modifiesReviewedContent || (replaceLinks && !hasPublishedLinkAfterWrite)) {
       roleAndReviewGuardSql = buildActiveMemberWithRolesSql(CONTENT_DIRECT_PUBLISH_ROLES);
       roleGuardBindings = [scope.workspaceId, scope.userId];
     } else {
@@ -1436,7 +1457,10 @@ export async function updateScopedContentItem(
         current.status === "published"
           ? `content_items.status = 'published' OR ${SECRETARY_APPROVED_LATEST_SUBMISSION_SQL}`
           : SECRETARY_APPROVED_LATEST_SUBMISSION_SQL;
-      roleAndReviewGuardSql = `(${buildActiveMemberWithRolesSql(CONTENT_DIRECT_PUBLISH_ROLES)} OR (${buildActiveMemberWithRolesSql(["secretary"])} AND (${secretaryPublishCondition})))`;
+      const secretaryLinkGuard = replaceLinks
+        ? ""
+        : ` AND ${HAS_EXISTING_PUBLISHED_LINK_SQL}`;
+      roleAndReviewGuardSql = `(${buildActiveMemberWithRolesSql(CONTENT_DIRECT_PUBLISH_ROLES)} OR (${buildActiveMemberWithRolesSql(["secretary"])} AND (${secretaryPublishCondition})${secretaryLinkGuard}))`;
       roleGuardBindings = [
         scope.workspaceId,
         scope.userId,
@@ -1515,37 +1539,83 @@ export async function updateScopedContentItem(
   ];
 
   if (replaceLinks) {
-    statements.push(
-      db
-        .prepare(
-          `DELETE FROM content_links WHERE workspace_id = ? AND content_id = ?`
-        )
-        .bind(scope.workspaceId, id)
-    );
-    for (let i = 0; i < nextLinks.length; i += 1) {
-      const link = nextLinks[i];
+    if (nextStatus === "published" && !modifiesReviewedContent) {
+      const existingNonPublished = currentDetail.links.filter(
+        (l) => l.linkType !== "published"
+      );
+      const baseSortOrder =
+        existingNonPublished.reduce(
+          (maxOrder, link) => Math.max(maxOrder, link.sortOrder),
+          -1
+        ) + 1;
+      const nextPublishedLinks = nextLinks.filter(
+        (l) => l.linkType === "published"
+      );
       statements.push(
         db
           .prepare(
-            `INSERT INTO content_links (
-               id, workspace_id, content_id, link_type, platform,
-               url, label, sort_order, created_by, created_at, updated_at, version
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+            `DELETE FROM content_links WHERE workspace_id = ? AND content_id = ? AND link_type = 'published'`
           )
-          .bind(
-            randomUUID(),
-            scope.workspaceId,
-            id,
-            link.linkType,
-            link.platform ?? null,
-            link.url,
-            link.label ?? null,
-            i,
-            scope.userId,
-            nowMs,
-            nowMs
-          )
+          .bind(scope.workspaceId, id)
       );
+      for (let i = 0; i < nextPublishedLinks.length; i += 1) {
+        const link = nextPublishedLinks[i];
+        statements.push(
+          db
+            .prepare(
+              `INSERT INTO content_links (
+                 id, workspace_id, content_id, link_type, platform,
+                 url, label, sort_order, created_by, created_at, updated_at, version
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+            )
+            .bind(
+              randomUUID(),
+              scope.workspaceId,
+              id,
+              link.linkType,
+              link.platform ?? null,
+              link.url,
+              link.label ?? null,
+              baseSortOrder + i,
+              scope.userId,
+              nowMs,
+              nowMs
+            )
+        );
+      }
+    } else {
+      statements.push(
+        db
+          .prepare(
+            `DELETE FROM content_links WHERE workspace_id = ? AND content_id = ?`
+          )
+          .bind(scope.workspaceId, id)
+      );
+      for (let i = 0; i < nextLinks.length; i += 1) {
+        const link = nextLinks[i];
+        statements.push(
+          db
+            .prepare(
+              `INSERT INTO content_links (
+                 id, workspace_id, content_id, link_type, platform,
+                 url, label, sort_order, created_by, created_at, updated_at, version
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+            )
+            .bind(
+              randomUUID(),
+              scope.workspaceId,
+              id,
+              link.linkType,
+              link.platform ?? null,
+              link.url,
+              link.label ?? null,
+              i,
+              scope.userId,
+              nowMs,
+              nowMs
+            )
+        );
+      }
     }
   }
 

@@ -1948,7 +1948,7 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
     );
     assert.equal(secNewerUnapproved.status, 403);
 
-    // Approve latest rev 4 (matching version 2) -> Secretary CAN now publish (200)
+    // Approve latest rev 4 (matching version 2)
     await db
       .prepare(
         `INSERT INTO review_decisions (id, workspace_id, submission_id, decision, reviewer_id, decided_at)
@@ -1957,7 +1957,8 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
       .bind(randomUUID(), teamWsId, sub4Id, owner.userId, now + 7)
       .run();
 
-    const secApprovedPub = await contentItemRoute.PATCH(
+    // Secretary with approved latest review but 0 published links -> 422 INVALID_INPUT, DB unchanged
+    const secNoPubLink = await contentItemRoute.PATCH(
       makeRequest(`/api/v1/workspaces/${teamWsId}/content/${item.id}`, {
         method: "PATCH",
         cookie: secretary.cookie,
@@ -1965,8 +1966,44 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
       }),
       { params: Promise.resolve({ workspaceId: teamWsId, contentId: item.id }) }
     );
+    assert.equal(secNoPubLink.status, 422);
+    assert.equal((await secNoPubLink.json()).code, "INVALID_INPUT");
+    const itemAfterNoPubLink = await db
+      .prepare("SELECT status, version FROM content_items WHERE id = ?")
+      .bind(item.id)
+      .first();
+    assert.equal(itemAfterNoPubLink.status, "reviewing");
+    assert.equal(itemAfterNoPubLink.version, 2);
+
+    // Secretary with approved latest review + published link -> 200 & D1 has >= 1 published link
+    const secApprovedPub = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${item.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: {
+          expectedVersion: 2,
+          status: "published",
+          links: [
+            {
+              linkType: "published",
+              platform: "tiktok",
+              url: "https://example.com/approved-live-v2",
+              label: "Published Post",
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: item.id }) }
+    );
     assert.equal(secApprovedPub.status, 200);
     assert.equal((await secApprovedPub.json()).item.status, "published");
+    const itemPubLinksCnt = await db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM content_links WHERE workspace_id = ? AND content_id = ? AND link_type = 'published'"
+      )
+      .bind(teamWsId, item.id)
+      .first();
+    assert.ok(Number(itemPubLinksCnt.cnt) >= 1);
 
     // 4) Atomic SQL WHERE race guard: new unapproved revision arrives BETWEEN pre-check and batch()
     const raceItemRes = await contentRoute.POST(
@@ -2032,7 +2069,17 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
           updateScopedContentItem(
             secRaceScope,
             raceItem.id,
-            { expectedVersion: 1, status: "published" },
+            {
+              expectedVersion: 1,
+              status: "published",
+              links: [
+                {
+                  linkType: "published",
+                  platform: "tiktok",
+                  url: "https://example.com/race-live-url",
+                },
+              ],
+            },
             { idempotencyKey: raceIdemKey }
           ),
         (err) => err?.status === 409 && err?.code === "VERSION_CONFLICT"
@@ -2048,6 +2095,11 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
       .first();
     assert.equal(raceAfter.status, "reviewing");
     assert.equal(raceAfter.version, 1);
+    const raceLinksAfter = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM content_links WHERE workspace_id = ? AND content_id = ?")
+      .bind(teamWsId, raceItem.id)
+      .first();
+    assert.equal(Number(raceLinksAfter.cnt), 0);
     const raceAudit = await db
       .prepare(
         "SELECT COUNT(*) AS cnt FROM audit_events WHERE entity_id = ? AND action = 'content.update'"
@@ -2412,7 +2464,19 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
     assert.equal(revSepBeforeOk.caption, "Approved Caption");
     assert.equal(revSepBeforeOk.version, 1);
 
-    // (d) Secretary PATCH status='published' with publish-record fields + new published link (keeping existing non-published link intact) -> 200
+    // Snapshot existing non-published asset link row in D1 before Secretary publish
+    const assetLinkBefore = await db
+      .prepare(
+        `SELECT id, link_type, url, sort_order, created_by, created_at, updated_at, version
+         FROM content_links
+         WHERE workspace_id = ? AND content_id = ? AND link_type = 'asset'`
+      )
+      .bind(teamWsId, revSepItem.id)
+      .first();
+    assert.ok(assetLinkBefore, "Expected pre-existing asset link row in D1");
+    assert.equal(assetLinkBefore.created_by, owner.userId);
+
+    // (d) Secretary PATCH status='published' with publish-record fields + new published link (keeping existing non-published link row untouched in D1) -> 200
     const secPubRecordOk = await contentItemRoute.PATCH(
       makeRequest(`/api/v1/workspaces/${teamWsId}/content/${revSepItem.id}`, {
         method: "PATCH",
@@ -2451,6 +2515,68 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
     assert.equal(secPubRecordBody.links.length, 2);
     assert.equal(secPubRecordBody.links[0].linkType, "asset");
     assert.equal(secPubRecordBody.links[1].linkType, "published");
+
+    // Verify D1 preserved original non-published row metadata & created published row under secretary
+    const linksAfterSecPub = (
+      await db
+        .prepare(
+          `SELECT id, link_type, url, sort_order, created_by, created_at, updated_at, version
+           FROM content_links
+           WHERE workspace_id = ? AND content_id = ?
+           ORDER BY sort_order ASC, id ASC`
+        )
+        .bind(teamWsId, revSepItem.id)
+        .all()
+    ).results;
+    assert.equal(linksAfterSecPub.length, 2);
+    const assetLinkAfter = linksAfterSecPub.find((l) => l.link_type === "asset");
+    const publishedLinkAfter = linksAfterSecPub.find((l) => l.link_type === "published");
+    assert.ok(assetLinkAfter);
+    assert.equal(assetLinkAfter.id, assetLinkBefore.id);
+    assert.equal(assetLinkAfter.created_by, owner.userId);
+    assert.equal(assetLinkAfter.created_at, assetLinkBefore.created_at);
+    assert.equal(assetLinkAfter.updated_at, assetLinkBefore.updated_at);
+    assert.equal(assetLinkAfter.version, assetLinkBefore.version);
+    assert.equal(assetLinkAfter.sort_order, assetLinkBefore.sort_order);
+    assert.equal(assetLinkAfter.url, assetLinkBefore.url);
+    assert.ok(publishedLinkAfter);
+    assert.equal(publishedLinkAfter.created_by, secretary.userId);
+    assert.equal(publishedLinkAfter.sort_order, Number(assetLinkBefore.sort_order) + 1);
+
+    // Secretary cannot remove the last published link while item stays published -> 422 INVALID_INPUT
+    const secRemoveLastPubLink = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${revSepItem.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: {
+          expectedVersion: 2,
+          links: [
+            {
+              linkType: "asset",
+              platform: "tiktok",
+              url: "https://example.com/final-asset",
+              label: "Approved Final Cut",
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: revSepItem.id }) }
+    );
+    assert.equal(secRemoveLastPubLink.status, 422);
+    assert.equal((await secRemoveLastPubLink.json()).code, "INVALID_INPUT");
+    const revSepAfterRemoveAttempt = await db
+      .prepare("SELECT status, version FROM content_items WHERE id = ?")
+      .bind(revSepItem.id)
+      .first();
+    assert.equal(revSepAfterRemoveAttempt.status, "published");
+    assert.equal(revSepAfterRemoveAttempt.version, 2);
+    const pubLinksStillPresent = await db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM content_links WHERE workspace_id = ? AND content_id = ? AND link_type = 'published'"
+      )
+      .bind(teamWsId, revSepItem.id)
+      .first();
+    assert.equal(Number(pubLinksStillPresent.cnt), 1);
 
     // Also verify Secretary cannot edit production fields while item stays published -> 403
     const secEditWhilePublished = await contentItemRoute.PATCH(
@@ -2550,6 +2676,126 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
           await db
             .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
             .bind(demoteEditKey)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+
+    // (f) Manager demoted to Secretary before batch() on approved item with 0 published links -> 0-row rollback across both !replaceLinks (HAS_EXISTING_PUBLISHED_LINK_SQL) and replaceLinks=[] (CONTENT_DIRECT_PUBLISH_ROLES)
+    await db
+      .prepare("UPDATE workspace_members SET role = 'manager' WHERE workspace_id = ? AND user_id = ?")
+      .bind(teamWsId, manager.userId)
+      .run();
+
+    const demoteNoLinkKey1 = `t016-f-nolink-keep-${randomUUID()}`;
+    let demoteNoLinkReqId1 = "";
+    await runWithDemotionRace(
+      manager.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE workspace_members SET role = 'secretary' WHERE workspace_id = ? AND user_id = ?")
+          .bind(teamWsId, manager.userId)
+          .run();
+      },
+      async (scope) => {
+        demoteNoLinkReqId1 = scope.requestId;
+        await assert.rejects(
+          () =>
+            updateScopedContentItem(
+              scope,
+              demoteEditItem.id,
+              { expectedVersion: 1, status: "published" },
+              { idempotencyKey: demoteNoLinkKey1 }
+            ),
+          (err) => err?.status === 409 && err?.code === "VERSION_CONFLICT"
+        );
+      }
+    );
+
+    const demoteNoLinkAfter1 = await db
+      .prepare("SELECT status, version FROM content_items WHERE id = ?")
+      .bind(demoteEditItem.id)
+      .first();
+    assert.equal(demoteNoLinkAfter1.status, "reviewing");
+    assert.equal(demoteNoLinkAfter1.version, 1);
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM audit_events WHERE request_id = ?")
+            .bind(demoteNoLinkReqId1)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+            .bind(demoteNoLinkKey1)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+
+    // Also test replaceLinks=[] (0 published links) when Manager is demoted to Secretary before batch()
+    await db
+      .prepare("UPDATE workspace_members SET role = 'manager' WHERE workspace_id = ? AND user_id = ?")
+      .bind(teamWsId, manager.userId)
+      .run();
+
+    const demoteNoLinkKey2 = `t016-f-nolink-replace-${randomUUID()}`;
+    let demoteNoLinkReqId2 = "";
+    await runWithDemotionRace(
+      manager.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE workspace_members SET role = 'secretary' WHERE workspace_id = ? AND user_id = ?")
+          .bind(teamWsId, manager.userId)
+          .run();
+      },
+      async (scope) => {
+        demoteNoLinkReqId2 = scope.requestId;
+        await assert.rejects(
+          () =>
+            updateScopedContentItem(
+              scope,
+              demoteEditItem.id,
+              { expectedVersion: 1, status: "published", links: [] },
+              { idempotencyKey: demoteNoLinkKey2 }
+            ),
+          (err) => err?.status === 409 && err?.code === "VERSION_CONFLICT"
+        );
+      }
+    );
+
+    const demoteNoLinkAfter2 = await db
+      .prepare("SELECT status, version FROM content_items WHERE id = ?")
+      .bind(demoteEditItem.id)
+      .first();
+    assert.equal(demoteNoLinkAfter2.status, "reviewing");
+    assert.equal(demoteNoLinkAfter2.version, 1);
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM audit_events WHERE request_id = ?")
+            .bind(demoteNoLinkReqId2)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+            .bind(demoteNoLinkKey2)
             .first()
         ).cnt
       ),
