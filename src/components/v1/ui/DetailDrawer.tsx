@@ -51,6 +51,7 @@ export function V1DetailDrawer({
   const drawerRef = useRef<HTMLDivElement | null>(null);
   const dirtyDialogRef = useRef<HTMLDivElement | null>(null);
   const previousActiveRef = useRef<HTMLElement | null>(null);
+  const wasOpenRef = useRef(false);
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [viewportBottomInset, setViewportBottomInset] = useState(0);
 
@@ -62,6 +63,13 @@ export function V1DetailDrawer({
       });
     }
   }, [returnFocusToRef]);
+
+  useEffect(() => {
+    if (wasOpenRef.current && !open) {
+      restoreFocus();
+    }
+    wasOpenRef.current = open;
+  }, [open, restoreFocus]);
 
   const requestClose = useCallback(() => {
     if (isDirty) {

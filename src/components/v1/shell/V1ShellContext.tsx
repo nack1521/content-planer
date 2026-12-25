@@ -35,9 +35,33 @@ import {
 
 export interface V1ContentDraft {
   title: string;
+  objective?: string;
+  platforms?: string[];
+  format?: string;
+  goal?: string;
+  contentType?: string;
+  mediaKind?: string;
+  pillarId?: string;
+  progress?: number;
   notes: string;
   status: string;
   publishDate: string;
+  publishTimeKnown?: boolean;
+  publishTime?: string;
+  productReceivedDate?: string;
+  shootDate?: string;
+  editDate?: string;
+  hook?: string;
+  productionDetail?: string;
+  caption?: string;
+  cta?: string;
+  hashtagsText?: string;
+  links?: Array<{
+    linkType: "idea_source" | "asset" | "published" | "note";
+    platform: string;
+    url: string;
+    label: string;
+  }>;
   updatedAt: number;
 }
 

@@ -1,13 +1,20 @@
 import type { Metadata } from "next";
+import { TasksWorkspaceClient } from "@/components/v1/tasks/TasksWorkspaceClient";
 import {
   V1ModuleDisabledCard,
   V1PageErrorCard,
 } from "@/components/v1/ui/ModuleStateCard";
-import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import {
   DalError,
-  listScopedTasks,
-  type ScopedTaskSummaryDto,
+  getTodayBangkokDateOnly,
+  listScopedTasksFiltered,
+  listScopedTemplates,
+  listWorkspaceMembersAndInvites,
+  searchScopedTaskContentOptions,
+  type ScopedTaskDto,
+  type TaskContentOptionDto,
+  type TemplateDto,
+  type WorkspaceMemberItemDto,
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
@@ -60,55 +67,51 @@ export default async function V1TasksPage({
   const messages = getV1Messages(guard.locale);
   const { scope } = guard;
 
-  let tasks: ScopedTaskSummaryDto[];
+  let tasks: ScopedTaskDto[] = [];
+  let totalCount = 0;
+  let contentOptions: TaskContentOptionDto[] = [];
+  let members: WorkspaceMemberItemDto[] = [];
+  let templates: TemplateDto[] = [];
+  let loadError: { code: string; requestId: string } | null = null;
+
   try {
-    tasks = await listScopedTasks(scope, { limit: 25 });
+    const [taskRes, optionsRes, membership, templatesRes] = await Promise.all([
+      listScopedTasksFiltered(scope, { limit: 50, page: 1 }),
+      searchScopedTaskContentOptions(scope, ""),
+      listWorkspaceMembersAndInvites(scope),
+      listScopedTemplates(scope, { moduleKey: "task" }),
+    ]);
+    tasks = taskRes.items;
+    totalCount = taskRes.totalCount;
+    contentOptions = optionsRes;
+    members = membership.members;
+    templates = templatesRes;
   } catch (error) {
-    const code = error instanceof DalError ? error.code : "SERVICE_UNAVAILABLE";
-    const requestId =
-      error instanceof DalError ? error.requestId : scope.requestId;
+    loadError = {
+      code: error instanceof DalError ? error.code : "SERVICE_UNAVAILABLE",
+      requestId: error instanceof DalError ? error.requestId : scope.requestId,
+    };
+  }
+
+  if (loadError) {
     return (
       <V1PageErrorCard
         locale={guard.locale}
         title={messages.pages.tasksTitle}
-        code={code}
-        requestId={requestId}
+        code={loadError.code}
+        requestId={loadError.requestId}
       />
     );
   }
 
   return (
-    <div className="space-y-5" data-v1-page="tasks">
-      <h1 className="text-2xl leading-8 font-semibold tracking-tight text-[var(--v1-text)]">
-        {messages.pages.tasksTitle}
-      </h1>
-
-      {tasks.length === 0 ? (
-        <section className="max-w-2xl rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-6 shadow-[var(--v1-shadow-card)]">
-          <p className="text-sm text-[var(--v1-text-muted)]">
-            {messages.pages.tasksEmpty}
-          </p>
-        </section>
-      ) : (
-        <ul className="divide-y divide-[var(--v1-border)] rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] shadow-[var(--v1-shadow-card)]">
-          {tasks.map((task) => (
-            <li
-              key={task.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-            >
-              <div className="min-w-0">
-                <p className="font-medium text-[var(--v1-text)]">{task.title}</p>
-                {task.dueDate && (
-                  <p className="v1-tabular text-xs text-[var(--v1-text-muted)]">
-                    {task.dueDate}
-                  </p>
-                )}
-              </div>
-              <V1StatusBadge status={task.status} messages={messages} />
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <TasksWorkspaceClient
+      initialTasks={tasks}
+      initialTotalCount={totalCount}
+      initialContentOptions={contentOptions}
+      members={members}
+      templates={templates}
+      todayBangkok={getTodayBangkokDateOnly()}
+    />
   );
 }

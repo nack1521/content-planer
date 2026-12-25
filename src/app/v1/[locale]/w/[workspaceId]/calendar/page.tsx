@@ -1,12 +1,16 @@
 import type { Metadata } from "next";
-import Link from "next/link";
+import { CalendarWorkspaceClient } from "@/components/v1/calendar/CalendarWorkspaceClient";
 import {
   V1ModuleDisabledCard,
   V1PageErrorCard,
 } from "@/components/v1/ui/ModuleStateCard";
-import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
-import { listScopedContentItems } from "@/lib/v1/dal/query";
-import { buildWorkspacePath, getV1Messages, isV1Locale } from "@/lib/v1/i18n";
+import {
+  getBangkokMonthBounds,
+  getTodayBangkokDateOnly,
+  listCalendarContentRange,
+  listScopedPillars,
+} from "@/lib/v1/dal";
+import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
 
 export const dynamic = "force-dynamic";
@@ -54,49 +58,25 @@ export default async function V1CalendarPage({
     );
   }
 
-  const messages = getV1Messages(guard.locale);
-  const { items } = await listScopedContentItems(guard.scope, {
-    sortField: "publish_date",
-    sortDirection: "asc",
-    limit: 25,
-  });
-  const scheduled = items.filter((item) => item.publishDate !== null);
+  const todayBangkok = getTodayBangkokDateOnly();
+  const [year, month] = todayBangkok.split("-").map(Number);
+  const bounds = getBangkokMonthBounds(year, month);
+
+  const [items, pillars] = await Promise.all([
+    listCalendarContentRange(guard.scope, {
+      startDate: bounds.startDate,
+      endDate: bounds.endDate,
+    }),
+    listScopedPillars(guard.scope),
+  ]);
 
   return (
-    <div className="space-y-5" data-v1-page="calendar">
-      <h1 className="text-2xl leading-8 font-semibold tracking-tight text-[var(--v1-text)]">
-        {messages.pages.calendarTitle}
-      </h1>
-
-      {scheduled.length === 0 ? (
-        <section className="max-w-2xl rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-6 shadow-[var(--v1-shadow-card)]">
-          <p className="text-sm text-[var(--v1-text-muted)]">
-            {messages.pages.calendarEmpty}
-          </p>
-        </section>
-      ) : (
-        <ul className="divide-y divide-[var(--v1-border)] rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] shadow-[var(--v1-shadow-card)]">
-          {scheduled.map((item) => (
-            <li
-              key={item.id}
-              className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-            >
-              <div className="min-w-0">
-                <p className="v1-tabular text-xs font-medium text-[var(--v1-text-muted)]">
-                  {item.publishDate}
-                </p>
-                <Link
-                  href={`${buildWorkspacePath(guard.locale, guard.scope.workspaceId, "planner")}?detail=${encodeURIComponent(item.id)}`}
-                  className="font-medium text-[var(--v1-text)] underline-offset-4 hover:underline"
-                >
-                  {item.title}
-                </Link>
-              </div>
-              <V1StatusBadge status={item.status} messages={messages} />
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <CalendarWorkspaceClient
+      initialYear={year}
+      initialMonth={month}
+      todayBangkok={todayBangkok}
+      initialItems={items}
+      pillars={pillars}
+    />
   );
 }

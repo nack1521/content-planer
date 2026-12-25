@@ -3,18 +3,57 @@
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
-import type { V1Theme } from "@/lib/v1/dal/preferences";
+import {
+  V1_PLATFORMS,
+  type V1Platform,
+  type V1Theme,
+} from "@/lib/v1/dal/preferences";
+import { MODULE_KEYS, type ModuleKey } from "@/lib/v1/dal/scope";
+import {
+  PILLAR_COLOR_TOKENS,
+  type PillarColorToken,
+} from "@/lib/v1/dal/validation";
+import {
+  TEMPLATE_AUDIENCES,
+  TEMPLATE_MODULES,
+  type TemplateAudience,
+  type TemplateDto,
+  type TemplateModuleKey,
+} from "@/lib/v1/dal/views-templates";
+import type {
+  ContentPillarDto,
+  PendingInviteItemDto,
+  WorkspaceMemberItemDto,
+} from "@/lib/v1/dal/workspace-settings";
 import type { V1Locale } from "@/lib/v1/i18n";
 
-export function SettingsClient() {
+interface SettingsClientProps {
+  initialDefaultPlatforms: V1Platform[];
+  initialWorkspaceVersion: number;
+  initialPillars: ContentPillarDto[];
+  initialTemplates: TemplateDto[];
+  initialMembers: WorkspaceMemberItemDto[];
+  initialPendingInvites: PendingInviteItemDto[];
+}
+
+export function SettingsClient({
+  initialDefaultPlatforms,
+  initialWorkspaceVersion,
+  initialPillars,
+  initialTemplates,
+  initialMembers,
+  initialPendingInvites,
+}: SettingsClientProps) {
   const router = useRouter();
   const {
     locale,
     messages,
     theme,
+    userId,
     user,
     workspace,
     role,
+    modules,
     sidebarCollapsed,
     setTheme,
     switchLocale,
@@ -22,38 +61,89 @@ export function SettingsClient() {
     clearAllClientSessionState,
   } = useV1Shell();
 
+  const isOwner = role === "owner";
+  const canManageTeamMeta = role === "owner" || role === "manager";
+  const isTeam = workspace.kind === "team";
+
   const localeSelectId = useId();
   const themeSelectId = useId();
   const sidebarCheckboxId = useId();
+  const wsNameId = useId();
 
+  // Personal UI prefs
   const [selectedLocale, setSelectedLocale] = useState<V1Locale>(locale);
   const [selectedTheme, setSelectedTheme] = useState<V1Theme>(theme);
+  const [defaultPlatforms, setDefaultPlatforms] = useState<V1Platform[]>(
+    initialDefaultPlatforms
+  );
   const [selectedCollapsed, setSelectedCollapsed] =
     useState<boolean>(sidebarCollapsed);
-  const [saving, setSaving] = useState(false);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+
+  // Workspace settings (Owner)
+  const [wsName, setWsName] = useState(workspace.name);
+  const [wsVersion, setWsVersion] = useState(initialWorkspaceVersion);
+  const [wsModules, setWsModules] = useState<Record<ModuleKey, boolean>>(modules);
+  const [savingWs, setSavingWs] = useState(false);
+
+  // Content Pillars
+  const [pillars, setPillars] = useState<ContentPillarDto[]>(initialPillars);
+  const [pillarTh, setPillarTh] = useState("");
+  const [pillarEn, setPillarEn] = useState("");
+  const [pillarColor, setPillarColor] = useState<PillarColorToken>("blue");
+
+  // Templates
+  const [templates, setTemplates] = useState<TemplateDto[]>(initialTemplates);
+  const [tplName, setTplName] = useState("");
+  const [tplModule, setTplModule] = useState<TemplateModuleKey>("content");
+  const [tplAudience, setTplAudience] = useState<TemplateAudience>("creator");
+  const [tplPrefix, setTplPrefix] = useState("");
+
+  // Team members & invites
+  const [members, setMembers] = useState<WorkspaceMemberItemDto[]>(initialMembers);
+  const [pendingInvites, setPendingInvites] =
+    useState<PendingInviteItemDto[]>(initialPendingInvites);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState<
+    "manager" | "secretary" | "kol" | "viewer"
+  >("kol");
+
   const [signingOut, setSigningOut] = useState(false);
   const [feedback, setFeedback] = useState<{
     kind: "success" | "error";
     text: string;
   } | null>(null);
 
-  async function handleSave(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (saving) {
-      return;
-    }
-    setSaving(true);
-    setFeedback(null);
+  const toggleDefaultPlatform = (pl: V1Platform) => {
+    setDefaultPlatforms((prev) =>
+      prev.includes(pl) ? prev.filter((p) => p !== pl) : [...prev, pl]
+    );
+  };
 
+  async function handleSavePersonal(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (savingPrefs) return;
+    setSavingPrefs(true);
+    setFeedback(null);
     try {
-      const themeOk = await setTheme(selectedTheme);
+      const prefRes = await fetch("/api/v1/preferences", {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          theme: selectedTheme,
+          locale: selectedLocale,
+          defaultPlatforms,
+        }),
+      });
+      await setTheme(selectedTheme);
       const sidebarOk = await setSidebarCollapsed(selectedCollapsed);
       const localeOk =
         selectedLocale !== locale
           ? await switchLocale(selectedLocale)
           : true;
 
-      if (themeOk && sidebarOk && localeOk) {
+      if (prefRes.ok && sidebarOk && localeOk) {
         setFeedback({ kind: "success", text: messages.settings.saveSuccess });
       } else {
         setFeedback({ kind: "error", text: messages.settings.saveError });
@@ -61,14 +151,252 @@ export function SettingsClient() {
     } catch {
       setFeedback({ kind: "error", text: messages.settings.saveError });
     } finally {
-      setSaving(false);
+      setSavingPrefs(false);
+    }
+  }
+
+  async function handleSaveWorkspace(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!isOwner || savingWs) return;
+    setSavingWs(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/settings`,
+        {
+          method: "PATCH",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: wsName.trim(),
+            expectedVersion: wsVersion,
+            modules: wsModules,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        workspace?: { version: number; name: string };
+        modules?: Record<ModuleKey, boolean>;
+      } | null;
+      if (res.ok && data?.workspace) {
+        setWsVersion(data.workspace.version);
+        if (data.modules) setWsModules(data.modules);
+        setFeedback({ kind: "success", text: messages.settings.saveSuccess });
+        router.refresh();
+      } else {
+        setFeedback({ kind: "error", text: messages.settings.saveError });
+      }
+    } finally {
+      setSavingWs(false);
+    }
+  }
+
+  async function handleAddPillar(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canManageTeamMeta || !pillarTh.trim() || !pillarEn.trim()) return;
+    setFeedback(null);
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/pillars`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nameTh: pillarTh.trim(),
+          nameEn: pillarEn.trim(),
+          colorToken: pillarColor,
+        }),
+      }
+    );
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      pillar?: ContentPillarDto;
+    } | null;
+    if (res.ok && data?.pillar) {
+      setPillars((prev) => [...prev, data.pillar!]);
+      setPillarTh("");
+      setPillarEn("");
+      setFeedback({ kind: "success", text: messages.settings.saveSuccess });
+    } else {
+      setFeedback({ kind: "error", text: messages.settings.saveError });
+    }
+  }
+
+  async function handleArchivePillar(p: ContentPillarDto) {
+    if (!canManageTeamMeta) return;
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/pillars/${encodeURIComponent(p.id)}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedVersion: p.version }),
+      }
+    );
+    if (res.ok) {
+      setPillars((prev) => prev.filter((item) => item.id !== p.id));
+    }
+  }
+
+  async function handleAddTemplate(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canManageTeamMeta || !tplName.trim()) return;
+    setFeedback(null);
+    const defaults: Record<string, unknown> = {};
+    if (tplPrefix.trim()) defaults.titlePrefix = tplPrefix.trim();
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/templates`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          moduleKey: tplModule,
+          audience: tplAudience,
+          name: tplName.trim(),
+          defaults,
+        }),
+      }
+    );
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      template?: TemplateDto;
+    } | null;
+    if (res.ok && data?.template) {
+      setTemplates((prev) => [...prev, data.template!]);
+      setTplName("");
+      setTplPrefix("");
+      setFeedback({ kind: "success", text: messages.settings.saveSuccess });
+    } else {
+      setFeedback({ kind: "error", text: messages.settings.saveError });
+    }
+  }
+
+  async function handleArchiveTemplate(t: TemplateDto) {
+    if (!canManageTeamMeta) return;
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/templates/${encodeURIComponent(t.id)}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedVersion: t.version }),
+      }
+    );
+    if (res.ok) {
+      setTemplates((prev) => prev.filter((item) => item.id !== t.id));
+    }
+  }
+
+  async function handleSendInvite(event: React.FormEvent) {
+    event.preventDefault();
+    if (!isTeam || !isOwner || !inviteEmail.trim()) return;
+    setFeedback(null);
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/invites`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: inviteEmail.trim(),
+          role: inviteRole,
+        }),
+      }
+    );
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      invite?: PendingInviteItemDto;
+    } | null;
+    if (res.ok && data?.invite) {
+      setPendingInvites((prev) => [data.invite!, ...prev]);
+      setInviteEmail("");
+      setFeedback({ kind: "success", text: messages.settings.saveSuccess });
+    } else {
+      setFeedback({ kind: "error", text: messages.settings.saveError });
+    }
+  }
+
+  async function handleRevokeInvite(inviteId: string) {
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/invites/${encodeURIComponent(inviteId)}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+      }
+    );
+    if (res.ok) {
+      setPendingInvites((prev) => prev.filter((i) => i.id !== inviteId));
+    }
+  }
+
+  async function handleChangeMemberRole(
+    member: WorkspaceMemberItemDto,
+    nextRole: string
+  ) {
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/members/${encodeURIComponent(member.userId)}`,
+      {
+        method: "PATCH",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role: nextRole, expectedVersion: member.version }),
+      }
+    );
+    if (res.ok) {
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.userId === member.userId
+            ? {
+                ...m,
+                role: nextRole as WorkspaceMemberItemDto["role"],
+                version: m.version + 1,
+              }
+            : m
+        )
+      );
+    }
+  }
+
+  async function handleRemoveMember(member: WorkspaceMemberItemDto) {
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/members/${encodeURIComponent(member.userId)}`,
+      {
+        method: "DELETE",
+        credentials: "same-origin",
+      }
+    );
+    if (res.ok) {
+      setMembers((prev) => prev.filter((m) => m.userId !== member.userId));
+    }
+  }
+
+  async function handleTransferOwner(member: WorkspaceMemberItemDto) {
+    if (!isOwner || !isTeam) return;
+    setFeedback(null);
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/transfer-owner`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          newOwnerUserId: member.userId,
+          demotePreviousOwnerTo: "manager",
+        }),
+      }
+    );
+    if (res.ok) {
+      setFeedback({ kind: "success", text: messages.settings.saveSuccess });
+      router.refresh();
+    } else {
+      setFeedback({ kind: "error", text: messages.settings.saveError });
     }
   }
 
   async function handleSignOut() {
-    if (signingOut) {
-      return;
-    }
+    if (signingOut) return;
     setSigningOut(true);
     try {
       clearAllClientSessionState();
@@ -92,159 +420,516 @@ export function SettingsClient() {
     }
   }
 
-  const roleLabel =
-    (messages.roles as Record<string, string>)[role] ?? role;
+  const roleMap = messages.roles as Record<string, string>;
+  const platformMap = messages.platforms as Record<string, string>;
+  const roleLabel = roleMap[role] ?? role;
   const kindLabel =
     workspace.kind === "personal"
       ? messages.nav.personalBadge
       : messages.nav.teamBadge;
 
   return (
-    <div className="max-w-2xl space-y-6" data-v1-page="settings">
+    <div className="max-w-3xl space-y-6" data-v1-page="settings">
       <h1 className="text-2xl leading-8 font-semibold tracking-tight text-[var(--v1-text)]">
         {messages.settings.title}
       </h1>
 
+      {feedback && (
+        <div
+          role={feedback.kind === "error" ? "alert" : "status"}
+          className={
+            feedback.kind === "success"
+              ? "rounded-[var(--v1-radius-control)] border border-[var(--v1-success-border)] bg-[var(--v1-success-bg)] px-4 py-3 text-sm text-[var(--v1-success)]"
+              : "rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] px-4 py-3 text-sm text-[var(--v1-danger)]"
+          }
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* 1. Personal preferences */}
       <form
-        onSubmit={handleSave}
-        className="space-y-6 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6"
+        onSubmit={handleSavePersonal}
+        className="space-y-5 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6"
       >
-        <div className="space-y-4">
-          <h2 className="text-base font-semibold text-[var(--v1-text)]">
-            {messages.settings.preferencesSection}
-          </h2>
+        <h2 className="text-base font-semibold text-[var(--v1-text)]">
+          {messages.settings.preferencesSection}
+        </h2>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label
-                htmlFor={localeSelectId}
-                className="block text-sm font-medium text-[var(--v1-text)]"
-              >
-                {messages.settings.localeLabel}
-              </label>
-              <select
-                id={localeSelectId}
-                value={selectedLocale}
-                onChange={(event) =>
-                  setSelectedLocale(event.target.value as V1Locale)
-                }
-                className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
-              >
-                <option value="th">ไทย (TH)</option>
-                <option value="en">English (EN)</option>
-              </select>
-            </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor={localeSelectId}
+              className="block text-sm font-medium text-[var(--v1-text)]"
+            >
+              {messages.settings.localeLabel}
+            </label>
+            <select
+              id={localeSelectId}
+              value={selectedLocale}
+              onChange={(e) => setSelectedLocale(e.target.value as V1Locale)}
+              className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            >
+              <option value="th">ไทย (TH)</option>
+              <option value="en">English (EN)</option>
+            </select>
+          </div>
 
-            <div>
-              <label
-                htmlFor={themeSelectId}
-                className="block text-sm font-medium text-[var(--v1-text)]"
-              >
-                {messages.settings.themeLabel}
-              </label>
-              <select
-                id={themeSelectId}
-                value={selectedTheme}
-                onChange={(event) =>
-                  setSelectedTheme(event.target.value as V1Theme)
-                }
-                className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
-              >
-                <option value="light">{messages.nav.themeLight}</option>
-                <option value="dark">{messages.nav.themeDark}</option>
-                <option value="system">{messages.nav.themeSystem}</option>
-              </select>
-            </div>
+          <div>
+            <label
+              htmlFor={themeSelectId}
+              className="block text-sm font-medium text-[var(--v1-text)]"
+            >
+              {messages.settings.themeLabel}
+            </label>
+            <select
+              id={themeSelectId}
+              value={selectedTheme}
+              onChange={(e) => setSelectedTheme(e.target.value as V1Theme)}
+              className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            >
+              <option value="light">{messages.nav.themeLight}</option>
+              <option value="dark">{messages.nav.themeDark}</option>
+              <option value="system">{messages.nav.themeSystem}</option>
+            </select>
           </div>
         </div>
-
-        <div className="space-y-3 border-t border-[var(--v1-border)] pt-5">
-          <h2 className="text-base font-semibold text-[var(--v1-text)]">
-            {messages.settings.sidebarSection}
-          </h2>
-          <label
-            htmlFor={sidebarCheckboxId}
-            className="flex min-h-[44px] items-center gap-3 text-sm text-[var(--v1-text)]"
-          >
-            <input
-              id={sidebarCheckboxId}
-              type="checkbox"
-              checked={selectedCollapsed}
-              onChange={(event) => setSelectedCollapsed(event.target.checked)}
-              className="h-5 w-5 rounded border border-[var(--v1-border-control)] accent-[var(--v1-accent)]"
-            />
-            <span>{messages.settings.sidebarCollapsedLabel}</span>
-          </label>
-        </div>
-
-        {feedback && (
-          <div
-            role={feedback.kind === "error" ? "alert" : "status"}
-            className={
-              feedback.kind === "success"
-                ? "rounded-[var(--v1-radius-control)] border border-[var(--v1-success-border)] bg-[var(--v1-success-bg)] px-4 py-3 text-sm text-[var(--v1-success)]"
-                : "rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] px-4 py-3 text-sm text-[var(--v1-danger)]"
-            }
-          >
-            {feedback.text}
-          </div>
-        )}
 
         <div>
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-5 text-sm font-semibold text-[var(--v1-on-accent)] transition-colors hover:bg-[var(--v1-accent-hover)] disabled:opacity-60"
-          >
-            {saving ? messages.app.saving : messages.app.save}
-          </button>
+          <span className="block text-sm font-medium text-[var(--v1-text)]">
+            {messages.settings.defaultPlatformsLabel}
+          </span>
+          <div className="mt-1.5 flex flex-wrap gap-2">
+            {V1_PLATFORMS.map((pl) => {
+              const active = defaultPlatforms.includes(pl);
+              return (
+                <button
+                  key={pl}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleDefaultPlatform(pl)}
+                  className={`inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium ${
+                    active
+                      ? "border-[var(--v1-accent)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
+                      : "border-[var(--v1-border-control)] text-[var(--v1-text-muted)]"
+                  }`}
+                >
+                  {platformMap[pl] ?? pl}
+                </button>
+              );
+            })}
+          </div>
         </div>
+
+        <label
+          htmlFor={sidebarCheckboxId}
+          className="flex min-h-[44px] items-center gap-3 text-sm text-[var(--v1-text)]"
+        >
+          <input
+            id={sidebarCheckboxId}
+            type="checkbox"
+            checked={selectedCollapsed}
+            onChange={(e) => setSelectedCollapsed(e.target.checked)}
+            className="h-5 w-5 accent-[var(--v1-accent)]"
+          />
+          <span>{messages.settings.sidebarCollapsedLabel}</span>
+        </label>
+
+        <button
+          type="submit"
+          disabled={savingPrefs}
+          className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-5 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-60"
+        >
+          {savingPrefs ? messages.app.saving : messages.app.save}
+        </button>
       </form>
 
-      <section className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6">
+      {/* 2. Workspace Settings & Modules */}
+      <form
+        onSubmit={handleSaveWorkspace}
+        className="space-y-5 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6"
+      >
         <h2 className="text-base font-semibold text-[var(--v1-text)]">
           {messages.settings.workspaceSection}
         </h2>
-        <dl className="mt-4 divide-y divide-[var(--v1-border)] text-sm">
-          <div className="flex items-center justify-between gap-4 py-2.5">
-            <dt className="text-[var(--v1-text-muted)]">
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor={wsNameId}
+              className="block text-sm font-medium text-[var(--v1-text)]"
+            >
               {messages.settings.workspaceName}
-            </dt>
-            <dd className="font-medium text-[var(--v1-text)]">
-              {workspace.name}
-            </dd>
+            </label>
+            <input
+              id={wsNameId}
+              type="text"
+              disabled={!isOwner}
+              value={wsName}
+              onChange={(e) => setWsName(e.target.value)}
+              className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+            />
           </div>
-          <div className="flex items-center justify-between gap-4 py-2.5">
-            <dt className="text-[var(--v1-text-muted)]">
-              {messages.settings.workspaceKind}
-            </dt>
-            <dd className="font-medium text-[var(--v1-text)]">{kindLabel}</dd>
+          <dl className="grid grid-cols-2 gap-2 text-sm">
+            <div>
+              <dt className="text-xs text-[var(--v1-text-muted)]">
+                {messages.settings.workspaceKind}
+              </dt>
+              <dd className="font-medium text-[var(--v1-text)]">{kindLabel}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-[var(--v1-text-muted)]">
+                {messages.settings.workspaceRole}
+              </dt>
+              <dd className="font-medium text-[var(--v1-text)]">{roleLabel}</dd>
+            </div>
+            <div>
+              <dt className="text-xs text-[var(--v1-text-muted)]">
+                {messages.settings.workspaceTimezone}
+              </dt>
+              <dd className="v1-tabular font-medium text-[var(--v1-text)]">
+                {workspace.timezone}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-[var(--v1-text-muted)]">
+                {messages.settings.workspaceCurrency}
+              </dt>
+              <dd className="v1-tabular font-medium text-[var(--v1-text)]">
+                {workspace.currency}
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <div className="space-y-2 border-t border-[var(--v1-border)] pt-4">
+          <h3 className="text-sm font-semibold text-[var(--v1-text)]">
+            {messages.settings.modulesSection}
+          </h3>
+          <p className="text-xs text-[var(--v1-text-muted)]">
+            {messages.settings.modulesDependencyNote}
+          </p>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {MODULE_KEYS.map((mk) => (
+              <label
+                key={mk}
+                className="flex min-h-[44px] items-center gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] px-3 text-sm text-[var(--v1-text)]"
+              >
+                <input
+                  type="checkbox"
+                  disabled={!isOwner}
+                  checked={wsModules[mk] === true}
+                  onChange={(e) =>
+                    setWsModules((prev) => ({
+                      ...prev,
+                      [mk]: e.target.checked,
+                    }))
+                  }
+                  className="h-4 w-4 accent-[var(--v1-accent)]"
+                />
+                <span className="capitalize">{mk}</span>
+              </label>
+            ))}
           </div>
-          <div className="flex items-center justify-between gap-4 py-2.5">
-            <dt className="text-[var(--v1-text-muted)]">
-              {messages.settings.workspaceRole}
-            </dt>
-            <dd className="font-medium text-[var(--v1-text)]">{roleLabel}</dd>
-          </div>
-          <div className="flex items-center justify-between gap-4 py-2.5">
-            <dt className="text-[var(--v1-text-muted)]">
-              {messages.settings.workspaceTimezone}
-            </dt>
-            <dd className="v1-tabular font-medium text-[var(--v1-text)]">
-              {workspace.timezone}
-            </dd>
-          </div>
-          <div className="flex items-center justify-between gap-4 py-2.5">
-            <dt className="text-[var(--v1-text-muted)]">
-              {messages.settings.workspaceCurrency}
-            </dt>
-            <dd className="v1-tabular font-medium text-[var(--v1-text)]">
-              {workspace.currency}
-            </dd>
-          </div>
-        </dl>
+        </div>
+
+        {isOwner && (
+          <button
+            type="submit"
+            disabled={savingWs}
+            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-60"
+          >
+            {messages.settings.saveWorkspace}
+          </button>
+        )}
+      </form>
+
+      {/* 3. Content Pillars */}
+      <section className="space-y-4 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6">
+        <h2 className="text-base font-semibold text-[var(--v1-text)]">
+          {messages.settings.pillarsSection}
+        </h2>
+        {pillars.length > 0 && (
+          <ul className="divide-y divide-[var(--v1-border)]">
+            {pillars.map((p) => (
+              <li
+                key={p.id}
+                className="flex items-center justify-between gap-2 py-2 text-sm"
+              >
+                <span className="text-[var(--v1-text)]">
+                  {p.nameTh} / {p.nameEn}
+                </span>
+                {canManageTeamMeta && (
+                  <button
+                    type="button"
+                    onClick={() => void handleArchivePillar(p)}
+                    className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
+                  >
+                    {messages.app.archive}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {canManageTeamMeta && (
+          <form onSubmit={handleAddPillar} className="grid gap-2 sm:grid-cols-4">
+            <input
+              type="text"
+              value={pillarTh}
+              onChange={(e) => setPillarTh(e.target.value)}
+              placeholder={messages.settings.pillarNameTh}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            />
+            <input
+              type="text"
+              value={pillarEn}
+              onChange={(e) => setPillarEn(e.target.value)}
+              placeholder={messages.settings.pillarNameEn}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            />
+            <select
+              aria-label={messages.settings.pillarColor}
+              value={pillarColor}
+              onChange={(e) => setPillarColor(e.target.value as PillarColorToken)}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            >
+              {PILLAR_COLOR_TOKENS.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-semibold text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+            >
+              {messages.settings.addPillar}
+            </button>
+          </form>
+        )}
       </section>
 
+      {/* 4. Templates */}
+      <section className="space-y-4 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6">
+        <h2 className="text-base font-semibold text-[var(--v1-text)]">
+          {messages.settings.templatesSection}
+        </h2>
+        {templates.length > 0 && (
+          <ul className="divide-y divide-[var(--v1-border)]">
+            {templates.map((t) => (
+              <li
+                key={t.id}
+                className="flex items-center justify-between gap-2 py-2 text-sm"
+              >
+                <span className="text-[var(--v1-text)]">
+                  {t.name} ({t.moduleKey} · {t.audience})
+                </span>
+                {canManageTeamMeta && (
+                  <button
+                    type="button"
+                    onClick={() => void handleArchiveTemplate(t)}
+                    className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
+                  >
+                    {messages.app.archive}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+        {canManageTeamMeta && (
+          <form onSubmit={handleAddTemplate} className="grid gap-2 sm:grid-cols-5">
+            <input
+              type="text"
+              value={tplName}
+              onChange={(e) => setTplName(e.target.value)}
+              placeholder={messages.settings.templateName}
+              data-v1-template-name="true"
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            />
+            <select
+              aria-label={messages.settings.templateModule}
+              value={tplModule}
+              onChange={(e) => setTplModule(e.target.value as TemplateModuleKey)}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+            >
+              {TEMPLATE_MODULES.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label={messages.settings.templateAudience}
+              value={tplAudience}
+              onChange={(e) => setTplAudience(e.target.value as TemplateAudience)}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+            >
+              {TEMPLATE_AUDIENCES.map((a) => (
+                <option key={a} value={a}>
+                  {a}
+                </option>
+              ))}
+            </select>
+            <input
+              type="text"
+              value={tplPrefix}
+              onChange={(e) => setTplPrefix(e.target.value)}
+              placeholder={messages.settings.templatePrefix}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            />
+            <button
+              type="submit"
+              data-v1-template-add="true"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-semibold text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+            >
+              {messages.settings.addTemplate}
+            </button>
+          </form>
+        )}
+      </section>
+
+      {/* 5. Members & Invites */}
+      <section className="space-y-4 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6">
+        <h2 className="text-base font-semibold text-[var(--v1-text)]">
+          {messages.settings.membersSection}
+        </h2>
+        {!isTeam ? (
+          <p className="text-sm text-[var(--v1-text-muted)]">
+            {messages.settings.personalNoInvite}
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <ul className="divide-y divide-[var(--v1-border)] text-sm">
+              {members.map((m) => (
+                <li
+                  key={m.userId}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="font-medium text-[var(--v1-text)]">
+                      {m.displayName}
+                    </p>
+                    <p className="truncate text-xs text-[var(--v1-text-muted)]">
+                      {m.email}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {isOwner && m.userId !== userId && m.role !== "owner" ? (
+                      <>
+                        <select
+                          aria-label={messages.settings.inviteRole}
+                          value={m.role}
+                          onChange={(e) =>
+                            void handleChangeMemberRole(m, e.target.value)
+                          }
+                          className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2 text-xs text-[var(--v1-text)]"
+                        >
+                          {(["manager", "secretary", "kol", "viewer"] as const).map(
+                            (r) => (
+                              <option key={r} value={r}>
+                                {roleMap[r] ?? r}
+                              </option>
+                            )
+                          )}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => void handleTransferOwner(m)}
+                          className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-text)]"
+                        >
+                          {messages.settings.transferOwner}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveMember(m)}
+                          className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] px-2.5 text-xs text-[var(--v1-danger)]"
+                        >
+                          {messages.settings.removeMember}
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-xs font-medium text-[var(--v1-text-muted)]">
+                        {roleMap[m.role] ?? m.role}
+                      </span>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            {isOwner && (
+              <form
+                onSubmit={handleSendInvite}
+                className="grid gap-2 border-t border-[var(--v1-border)] pt-4 sm:grid-cols-3"
+              >
+                <input
+                  type="email"
+                  required
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  placeholder={messages.settings.inviteEmail}
+                  className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                />
+                <select
+                  aria-label={messages.settings.inviteRole}
+                  value={inviteRole}
+                  onChange={(e) =>
+                    setInviteRole(
+                      e.target.value as "manager" | "secretary" | "kol" | "viewer"
+                    )
+                  }
+                  className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                >
+                  {(["manager", "secretary", "kol", "viewer"] as const).map(
+                    (r) => (
+                      <option key={r} value={r}>
+                        {roleMap[r] ?? r}
+                      </option>
+                    )
+                  )}
+                </select>
+                <button
+                  type="submit"
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)]"
+                >
+                  {messages.settings.sendInvite}
+                </button>
+              </form>
+            )}
+
+            {isOwner && pendingInvites.length > 0 && (
+              <div className="space-y-2 border-t border-[var(--v1-border)] pt-3">
+                <h3 className="text-xs font-semibold text-[var(--v1-text-muted)]">
+                  {messages.settings.pendingInvitesTitle}
+                </h3>
+                <ul className="divide-y divide-[var(--v1-border)] text-sm">
+                  {pendingInvites.map((inv) => (
+                    <li
+                      key={inv.id}
+                      className="flex items-center justify-between gap-2 py-2"
+                    >
+                      <span className="truncate text-[var(--v1-text)]">
+                        {inv.emailNormalized} ({roleMap[inv.role] ?? inv.role})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeInvite(inv.id)}
+                        className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
+                      >
+                        {messages.settings.revokeInvite}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* 6. Account & Sign Out */}
       <section className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6">
         <h2 className="text-base font-semibold text-[var(--v1-text)]">
           {messages.settings.accountSection}

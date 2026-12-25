@@ -1,160 +1,482 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
-import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
+import { V1_PLATFORMS } from "@/lib/v1/dal/preferences";
+import {
+  CONTENT_FORMATS,
+  CONTENT_GOALS,
+  CONTENT_STATUSES,
+  KOL_EDITABLE_CONTENT_STATUSES,
+} from "@/lib/v1/dal/validation";
+import type {
+  SavedViewDto,
+  TemplateDto,
+} from "@/lib/v1/dal/views-templates";
+import type { ContentPillarDto } from "@/lib/v1/dal/workspace-settings";
 
-const CONTENT_STATUS_OPTIONS = [
-  "idea",
-  "researching",
-  "scripting",
-  "recording",
-  "editing",
-  "reviewing",
-  "scheduled",
-  "published",
-] as const;
+type PlannerViewMode = "table" | "card" | "kanban";
 
 interface PlannerShellClientProps {
-  items: ContentItemDto[];
+  initialItems: ContentItemDto[];
+  initialTotalCount: number;
+  initialPage: number;
+  initialTotalPages: number;
+  pillars: ContentPillarDto[];
+  initialSavedViews: SavedViewDto[];
+  initialTemplates: TemplateDto[];
   loadError: { code: string; requestId: string } | null;
 }
 
 export function PlannerShellClient({
-  items,
+  initialItems,
+  initialTotalCount,
+  initialPage,
+  initialTotalPages,
+  pillars,
+  initialSavedViews,
+  initialTemplates,
   loadError,
 }: PlannerShellClientProps) {
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { messages, role, getDraft, setDraft, clearDraft } = useV1Shell();
-
-  const titleInputId = useId();
-  const statusSelectId = useId();
-  const publishDateInputId = useId();
-  const notesTextareaId = useId();
+  const { locale, messages, workspace, role, favourites } = useV1Shell();
 
   const isReadOnly = role === "viewer";
-  const canCreateDraft = role !== "viewer" && role !== "kol";
+  const isKol = role === "kol";
+  const canCreate = role === "owner" || role === "manager" || role === "secretary";
+  const canManageShared = role === "owner" || role === "manager";
+
+  const [items, setItems] = useState<ContentItemDto[]>(initialItems);
+  const [totalCount, setTotalCount] = useState(initialTotalCount);
+  const [page, setPage] = useState(initialPage);
+  const [totalPages, setTotalPages] = useState(initialTotalPages);
+  const [loading, setLoading] = useState(false);
+  const [fetchError, setFetchError] = useState<{
+    code: string;
+    requestId: string;
+  } | null>(loadError);
+
+  const [viewMode, setViewMode] = useState<PlannerViewMode>(() => {
+    const raw = searchParams?.get("view");
+    return raw === "card" || raw === "kanban" || raw === "table" ? raw : "table";
+  });
+  const [search, setSearch] = useState(searchParams?.get("q") ?? "");
+  const [statusFilter, setStatusFilter] = useState(searchParams?.get("status") ?? "");
+  const [platformFilter, setPlatformFilter] = useState(
+    searchParams?.get("platform") ?? ""
+  );
+  const [pillarFilter, setPillarFilter] = useState(searchParams?.get("pillarId") ?? "");
+  const [formatFilter, setFormatFilter] = useState(searchParams?.get("format") ?? "");
+  const [goalFilter, setGoalFilter] = useState(searchParams?.get("goal") ?? "");
+  const [archivedFilter, setArchivedFilter] = useState<"active" | "archived" | "all">(
+    (searchParams?.get("archived") as "active" | "archived" | "all") || "active"
+  );
+  const [sortKey, setSortKey] = useState(
+    searchParams?.get("sort") || "created_at:desc"
+  );
+
+  const [savedViews, setSavedViews] = useState<SavedViewDto[]>(initialSavedViews);
+  const [activeViewId, setActiveViewId] = useState<string>("");
+  const [saveViewOpen, setSaveViewOpen] = useState(false);
+  const [newViewName, setNewViewName] = useState("");
+  const [newViewVisibility, setNewViewVisibility] = useState<"private" | "workspace">(
+    "private"
+  );
+  const [applyingTemplate, setApplyingTemplate] = useState(false);
+
+  const [favContentIds, setFavContentIds] = useState<Set<string>>(
+    () =>
+      new Set(
+        favourites
+          .filter((f) => f.targetType === "content")
+          .map((f) => f.targetId)
+      )
+  );
 
   const detailParam = searchParams?.get("detail") ?? null;
-  const [keyOverride, setKeyOverride] = useState<{
-    base: string | null;
-    value: string | null;
-  } | null>(null);
-  const activeKey =
-    keyOverride && keyOverride.base === detailParam
-      ? keyOverride.value
-      : detailParam;
+  const [activeDetailKey, setActiveDetailKey] = useState<string | null>(
+    detailParam
+  );
   const returnFocusElRef = useRef<HTMLElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const didMountRef = useRef(false);
+
+  const pillarNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of pillars) {
+      map.set(p.id, locale === "th" ? p.nameTh : p.nameEn);
+    }
+    return map;
+  }, [pillars, locale]);
+
+  const fetchItems = useCallback(
+    async (opts?: { targetPage?: number; silent?: boolean }) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const targetPage = opts?.targetPage ?? page;
+      const [sortField, sortDirection] = sortKey.split(":");
+      const qs = new URLSearchParams();
+      if (search.trim()) qs.set("q", search.trim());
+      if (statusFilter) qs.set("status", statusFilter);
+      if (platformFilter) qs.set("platform", platformFilter);
+      if (pillarFilter) qs.set("pillarId", pillarFilter);
+      if (formatFilter) qs.set("format", formatFilter);
+      if (goalFilter) qs.set("goal", goalFilter);
+      if (archivedFilter !== "active") qs.set("archived", archivedFilter);
+      if (sortField) qs.set("sortField", sortField);
+      if (sortDirection) qs.set("sortDirection", sortDirection);
+      qs.set("page", String(targetPage));
+      qs.set("limit", "25");
+
+      if (!opts?.silent) {
+        setLoading(true);
+      }
+      setFetchError(null);
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content?${qs.toString()}`,
+          {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: controller.signal,
+          }
+        );
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          items?: ContentItemDto[];
+          totalCount?: number;
+          page?: number;
+          totalPages?: number;
+          code?: string;
+          requestId?: string;
+        } | null;
+
+        if (!res.ok || !data?.ok) {
+          setFetchError({
+            code: data?.code ?? "SERVICE_UNAVAILABLE",
+            requestId: data?.requestId ?? "-",
+          });
+          return;
+        }
+
+        setItems(data.items ?? []);
+        setTotalCount(data.totalCount ?? 0);
+        setPage(data.page ?? 1);
+        setTotalPages(data.totalPages ?? 1);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        setFetchError({ code: "SERVICE_UNAVAILABLE", requestId: "-" });
+      } finally {
+        setLoading(false);
+      }
+    },
+    [
+      workspace.id,
+      page,
+      sortKey,
+      search,
+      statusFilter,
+      platformFilter,
+      pillarFilter,
+      formatFilter,
+      goalFilter,
+      archivedFilter,
+    ]
+  );
+
+  // Sync URL query params and fetch when filters/sort/page change.
+  useEffect(() => {
+    if (!didMountRef.current) {
+      didMountRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const nextParams = new URLSearchParams();
+      if (viewMode !== "table") nextParams.set("view", viewMode);
+      if (search.trim()) nextParams.set("q", search.trim());
+      if (statusFilter) nextParams.set("status", statusFilter);
+      if (platformFilter) nextParams.set("platform", platformFilter);
+      if (pillarFilter) nextParams.set("pillarId", pillarFilter);
+      if (formatFilter) nextParams.set("format", formatFilter);
+      if (goalFilter) nextParams.set("goal", goalFilter);
+      if (archivedFilter !== "active") nextParams.set("archived", archivedFilter);
+      if (sortKey !== "created_at:desc") nextParams.set("sort", sortKey);
+      if (page > 1) nextParams.set("page", String(page));
+      if (activeDetailKey) nextParams.set("detail", activeDetailKey);
+      const qStr = nextParams.toString();
+      router.replace(qStr ? `${pathname}?${qStr}` : pathname, { scroll: false });
+      void fetchItems();
+    }, 150);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    viewMode,
+    search,
+    statusFilter,
+    platformFilter,
+    pillarFilter,
+    formatFilter,
+    goalFilter,
+    archivedFilter,
+    sortKey,
+    page,
+    activeDetailKey,
+    pathname,
+    router,
+    fetchItems,
+  ]);
+
+  const openDrawer = (key: string, triggerEl?: HTMLElement | null) => {
+    if (triggerEl) {
+      returnFocusElRef.current = triggerEl;
+    }
+    setActiveDetailKey(key);
+  };
+
+  const closeDrawer = () => {
+    setActiveDetailKey(null);
+  };
 
   const activeItem = useMemo(
     () =>
-      activeKey && activeKey !== "new"
-        ? items.find((item) => item.id === activeKey) ?? null
+      activeDetailKey && activeDetailKey !== "new"
+        ? items.find((i) => i.id === activeDetailKey) ?? null
         : null,
-    [activeKey, items]
+    [activeDetailKey, items]
   );
 
-  const baseline = useMemo(
-    () => ({
-      title: activeItem?.title ?? "",
-      status: activeItem?.status ?? "idea",
-      publishDate: activeItem?.publishDate ?? "",
-      notes: activeItem?.notes ?? "",
-    }),
-    [activeItem]
+  const hasFilters = Boolean(
+    search.trim() ||
+      statusFilter ||
+      platformFilter ||
+      pillarFilter ||
+      formatFilter ||
+      goalFilter ||
+      archivedFilter !== "active"
   );
 
-  const storedDraft = activeKey ? getDraft(activeKey) : null;
-  const formValues = storedDraft ?? baseline;
-
-  const isDirty = useMemo(() => {
-    if (!activeKey || isReadOnly) {
-      return false;
-    }
-    return (
-      formValues.title !== baseline.title ||
-      formValues.status !== baseline.status ||
-      formValues.publishDate !== baseline.publishDate ||
-      formValues.notes !== baseline.notes
-    );
-  }, [activeKey, baseline, formValues, isReadOnly]);
-
-  const syncDetailQuery = useCallback(
-    (nextKey: string | null) => {
-      const params = new URLSearchParams(searchParams?.toString() ?? "");
-      if (nextKey) {
-        params.set("detail", nextKey);
-      } else {
-        params.delete("detail");
-      }
-      const queryStr = params.toString();
-      router.replace(queryStr ? `${pathname}?${queryStr}` : pathname, {
-        scroll: false,
-      });
-    },
-    [pathname, router, searchParams]
-  );
-
-  const openDrawer = useCallback(
-    (key: string, triggerEl?: HTMLElement | null) => {
-      if (triggerEl) {
-        returnFocusElRef.current = triggerEl;
-      }
-      setKeyOverride({ base: detailParam, value: key });
-      syncDetailQuery(key);
-    },
-    [detailParam, syncDetailQuery]
-  );
-
-  const closeDrawer = useCallback(() => {
-    setKeyOverride({ base: detailParam, value: null });
-    syncDetailQuery(null);
-  }, [detailParam, syncDetailQuery]);
-
-  const discardAndCloseDrawer = useCallback(() => {
-    if (activeKey) {
-      clearDraft(activeKey);
-    }
-    setKeyOverride({ base: detailParam, value: null });
-    syncDetailQuery(null);
-  }, [activeKey, clearDraft, detailParam, syncDetailQuery]);
-
-  const updateField = (
-    field: "title" | "status" | "publishDate" | "notes",
-    value: string
-  ) => {
-    if (!activeKey || isReadOnly) {
-      return;
-    }
-    setDraft(activeKey, {
-      title: field === "title" ? value : formValues.title,
-      status: field === "status" ? value : formValues.status,
-      publishDate: field === "publishDate" ? value : formValues.publishDate,
-      notes: field === "notes" ? value : formValues.notes,
-      updatedAt: Date.now(),
-    });
+  const clearAllFilters = () => {
+    setSearch("");
+    setStatusFilter("");
+    setPlatformFilter("");
+    setPillarFilter("");
+    setFormatFilter("");
+    setGoalFilter("");
+    setArchivedFilter("active");
+    setSortKey("created_at:desc");
+    setActiveViewId("");
+    setPage(1);
   };
 
-  const drawerOpen = activeKey !== null && (activeKey === "new" || activeItem !== null);
-  const drawerTitle =
-    activeKey === "new"
-      ? messages.drawer.newDraftTitle
-      : activeItem?.title ?? messages.drawer.detailTitle;
+  // Optimistic Kanban stage move with rollback + refetch on 409/403 (§7.2).
+  const handleStageMove = async (item: ContentItemDto, nextStatus: string) => {
+    if (isReadOnly || item.status === nextStatus) {
+      return;
+    }
+    const prevItems = items;
+    setItems((curr) =>
+      curr.map((it) => (it.id === item.id ? { ...it, status: nextStatus } : it))
+    );
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content/${encodeURIComponent(item.id)}`,
+        {
+          method: "PATCH",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": crypto.randomUUID(),
+          },
+          body: JSON.stringify({
+            expectedVersion: item.version,
+            status: nextStatus,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        item?: ContentItemDto;
+        code?: string;
+        requestId?: string;
+      } | null;
+      if (!res.ok || !data?.item) {
+        setItems(prevItems);
+        setFetchError({
+          code: data?.code ?? "CONFLICT",
+          requestId: data?.requestId ?? "-",
+        });
+        void fetchItems({ silent: true });
+        return;
+      }
+      setItems((curr) =>
+        curr.map((it) => (it.id === item.id ? data.item! : it))
+      );
+    } catch {
+      setItems(prevItems);
+      void fetchItems({ silent: true });
+    }
+  };
+
+  const applySavedView = (viewId: string) => {
+    setActiveViewId(viewId);
+    if (!viewId) {
+      clearAllFilters();
+      return;
+    }
+    const view = savedViews.find((v) => v.id === viewId);
+    if (!view) {
+      return;
+    }
+    if (
+      view.viewType === "table" ||
+      view.viewType === "card" ||
+      view.viewType === "kanban"
+    ) {
+      setViewMode(view.viewType);
+    }
+    setSearch(view.config.search ?? "");
+    setStatusFilter(view.config.status ?? "");
+    setPlatformFilter(view.config.platform ?? "");
+    setPillarFilter(view.config.pillarId ?? "");
+    setFormatFilter(view.config.format ?? "");
+    setGoalFilter(view.config.goal ?? "");
+    setArchivedFilter(view.config.archived ?? "active");
+    if (view.config.sortField) {
+      setSortKey(
+        `${view.config.sortField}:${view.config.sortDirection ?? "desc"}`
+      );
+    }
+    setPage(1);
+  };
+
+  const handleSaveCurrentView = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = newViewName.trim();
+    if (!name) {
+      return;
+    }
+    const [sortField, sortDirection] = sortKey.split(":");
+    const config: Record<string, unknown> = {};
+    if (search.trim()) config.search = search.trim();
+    if (statusFilter) config.status = statusFilter;
+    if (platformFilter) config.platform = platformFilter;
+    if (pillarFilter) config.pillarId = pillarFilter;
+    if (formatFilter) config.format = formatFilter;
+    if (goalFilter) config.goal = goalFilter;
+    if (archivedFilter !== "active") config.archived = archivedFilter;
+    if (sortField) config.sortField = sortField;
+    if (sortDirection) config.sortDirection = sortDirection;
+
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/saved-views`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          moduleKey: "planner",
+          visibility: canManageShared ? newViewVisibility : "private",
+          name,
+          viewType: viewMode,
+          config,
+        }),
+      }
+    );
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      view?: SavedViewDto;
+    } | null;
+    if (res.ok && data?.view) {
+      setSavedViews((prev) => [...prev, data.view!]);
+      setActiveViewId(data.view.id);
+      setNewViewName("");
+      setSaveViewOpen(false);
+    }
+  };
+
+  const handleApplyTemplate = async (templateId: string) => {
+    if (!templateId || applyingTemplate || !canCreate) {
+      return;
+    }
+    setApplyingTemplate(true);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/templates/${encodeURIComponent(templateId)}/apply`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": crypto.randomUUID(),
+          },
+          body: "{}",
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        item?: ContentItemDto;
+      } | null;
+      if (res.ok && data?.item) {
+        await fetchItems({ targetPage: 1 });
+        setActiveDetailKey(data.item.id);
+      }
+    } finally {
+      setApplyingTemplate(false);
+    }
+  };
+
+  const handleToggleFavourite = async (contentId: string) => {
+    const pinned = favContentIds.has(contentId);
+    const res = await fetch(
+      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/favourites`,
+      {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: pinned ? "remove" : "add",
+          targetType: "content",
+          targetId: contentId,
+        }),
+      }
+    );
+    if (res.ok) {
+      setFavContentIds((prev) => {
+        const next = new Set(prev);
+        if (pinned) next.delete(contentId);
+        else next.add(contentId);
+        return next;
+      });
+      router.refresh();
+    }
+  };
+
+  const statusMap = messages.status as Record<string, string>;
+  const platformMap = messages.platforms as Record<string, string>;
+  const formatMap = messages.formats as Record<string, string>;
+  const goalMap = messages.goals as Record<string, string>;
+  const moveStages = isKol ? KOL_EDITABLE_CONTENT_STATUSES : CONTENT_STATUSES;
 
   return (
-    <div className="space-y-5" data-v1-page="planner">
+    <div className="space-y-4" data-v1-page="planner">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-baseline gap-3">
           <h1 className="text-2xl leading-8 font-semibold tracking-tight text-[var(--v1-text)]">
             {messages.planner.title}
           </h1>
           <span className="v1-tabular text-sm text-[var(--v1-text-muted)]">
-            {items.length} {messages.planner.countLabel}
+            {totalCount} {messages.planner.countLabel}
           </span>
         </div>
 
@@ -164,12 +486,54 @@ export function PlannerShellClient({
               {messages.app.readOnly}
             </span>
           )}
-          {canCreateDraft && (
+
+          <div
+            role="group"
+            aria-label={messages.views.savedViews}
+            className="inline-flex rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] p-0.5"
+          >
+            {(["table", "card", "kanban"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={viewMode === mode}
+                data-v1-view-mode={mode}
+                onClick={() => setViewMode(mode)}
+                className={`inline-flex min-h-[40px] items-center rounded-[6px] px-3 text-xs font-medium transition-colors ${
+                  viewMode === mode
+                    ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
+                    : "text-[var(--v1-text-muted)] hover:text-[var(--v1-text)]"
+                }`}
+              >
+                {messages.views[mode]}
+              </button>
+            ))}
+          </div>
+
+          {canCreate && initialTemplates.length > 0 && (
+            <select
+              aria-label={messages.views.applyTemplate}
+              disabled={applyingTemplate}
+              value=""
+              data-v1-apply-template-select="true"
+              onChange={(e) => void handleApplyTemplate(e.target.value)}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            >
+              <option value="">{messages.views.applyTemplate}</option>
+              {initialTemplates.map((tpl) => (
+                <option key={tpl.id} value={tpl.id}>
+                  {tpl.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {canCreate && (
             <button
               type="button"
               data-v1-open-draft-button="true"
-              onClick={(event) => openDrawer("new", event.currentTarget)}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] transition-colors hover:bg-[var(--v1-accent-hover)] active:bg-[var(--v1-accent-active)]"
+              onClick={(e) => openDrawer("new", e.currentTarget)}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] transition-colors hover:bg-[var(--v1-accent-hover)]"
             >
               {messages.planner.openDraftButton}
             </button>
@@ -177,110 +541,424 @@ export function PlannerShellClient({
         </div>
       </div>
 
-      {loadError ? (
+      {/* Filters, Sort, and Saved Views bar */}
+      <div className="space-y-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3 shadow-[var(--v1-shadow-card)]">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder={messages.planner.searchPlaceholder}
+            aria-label={messages.app.search}
+            data-v1-planner-search="true"
+            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] sm:col-span-2"
+          />
+
+          <select
+            aria-label={messages.planner.filterStatus}
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+          >
+            <option value="">
+              {messages.planner.filterStatus}: {messages.app.all}
+            </option>
+            {CONTENT_STATUSES.map((st) => (
+              <option key={st} value={st}>
+                {statusMap[st] ?? st}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={messages.planner.filterPlatform}
+            value={platformFilter}
+            onChange={(e) => {
+              setPlatformFilter(e.target.value);
+              setPage(1);
+            }}
+            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+          >
+            <option value="">
+              {messages.planner.filterPlatform}: {messages.app.all}
+            </option>
+            {V1_PLATFORMS.map((pl) => (
+              <option key={pl} value={pl}>
+                {platformMap[pl] ?? pl}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={messages.planner.filterPillar}
+            value={pillarFilter}
+            onChange={(e) => {
+              setPillarFilter(e.target.value);
+              setPage(1);
+            }}
+            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+          >
+            <option value="">
+              {messages.planner.filterPillar}: {messages.app.all}
+            </option>
+            {pillars.map((p) => (
+              <option key={p.id} value={p.id}>
+                {locale === "th" ? p.nameTh : p.nameEn}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={messages.planner.sortBy}
+            value={sortKey}
+            onChange={(e) => {
+              setSortKey(e.target.value);
+              setPage(1);
+            }}
+            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+          >
+            <option value="created_at:desc">{messages.planner.sortCreatedDesc}</option>
+            <option value="publish_date:asc">{messages.planner.sortPublishAsc}</option>
+            <option value="title:asc">{messages.planner.sortTitleAsc}</option>
+            <option value="code:desc">{messages.planner.sortCodeDesc}</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label={messages.planner.filterFormat}
+            value={formatFilter}
+            onChange={(e) => {
+              setFormatFilter(e.target.value);
+              setPage(1);
+            }}
+            className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+          >
+            <option value="">
+              {messages.planner.filterFormat}: {messages.app.all}
+            </option>
+            {CONTENT_FORMATS.map((f) => (
+              <option key={f} value={f}>
+                {formatMap[f] ?? f}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={messages.planner.filterGoal}
+            value={goalFilter}
+            onChange={(e) => {
+              setGoalFilter(e.target.value);
+              setPage(1);
+            }}
+            className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+          >
+            <option value="">
+              {messages.planner.filterGoal}: {messages.app.all}
+            </option>
+            {CONTENT_GOALS.map((g) => (
+              <option key={g} value={g}>
+                {goalMap[g] ?? g}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={messages.planner.filterArchived}
+            value={archivedFilter}
+            onChange={(e) => {
+              setArchivedFilter(
+                e.target.value as "active" | "archived" | "all"
+              );
+              setPage(1);
+            }}
+            className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+          >
+            <option value="active">{messages.planner.archivedActive}</option>
+            <option value="archived">{messages.planner.archivedOnly}</option>
+            <option value="all">{messages.planner.archivedAll}</option>
+          </select>
+
+          <select
+            aria-label={messages.views.savedViews}
+            value={activeViewId}
+            data-v1-saved-view-select="true"
+            onChange={(e) => applySavedView(e.target.value)}
+            className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+          >
+            <option value="">{messages.views.defaultView}</option>
+            {savedViews.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.name} (
+                {v.visibility === "workspace"
+                  ? messages.views.workspaceView
+                  : messages.views.privateView}
+                )
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            data-v1-save-view-trigger="true"
+            onClick={() => setSaveViewOpen((prev) => !prev)}
+            className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+          >
+            {messages.views.saveView}
+          </button>
+
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={clearAllFilters}
+              className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs font-medium text-[var(--v1-text-muted)] hover:text-[var(--v1-text)]"
+            >
+              {messages.app.clearFilters}
+            </button>
+          )}
+        </div>
+
+        {saveViewOpen && (
+          <form
+            onSubmit={handleSaveCurrentView}
+            className="flex flex-wrap items-center gap-2 border-t border-[var(--v1-border)] pt-2"
+          >
+            <input
+              type="text"
+              required
+              value={newViewName}
+              onChange={(e) => setNewViewName(e.target.value)}
+              placeholder={messages.views.viewNamePlaceholder}
+              data-v1-save-view-name="true"
+              className="min-h-[40px] min-w-[180px] flex-1 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            />
+            {canManageShared && (
+              <select
+                value={newViewVisibility}
+                onChange={(e) =>
+                  setNewViewVisibility(
+                    e.target.value as "private" | "workspace"
+                  )
+                }
+                className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+              >
+                <option value="private">{messages.views.privateView}</option>
+                <option value="workspace">{messages.views.workspaceView}</option>
+              </select>
+            )}
+            <button
+              type="submit"
+              data-v1-save-view-submit="true"
+              className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-3 text-xs font-semibold text-[var(--v1-on-accent)]"
+            >
+              {messages.app.save}
+            </button>
+          </form>
+        )}
+      </div>
+
+      {fetchError && (
         <section
           role="alert"
-          className="rounded-[var(--v1-radius-card)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] p-5 text-[var(--v1-danger)]"
+          className="rounded-[var(--v1-radius-card)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] p-4 text-[var(--v1-danger)]"
         >
           <p className="text-sm font-semibold">{messages.planner.loadError}</p>
-          <p className="mt-1 text-xs">
-            {messages.app.requestRef}:{" "}
-            <span className="font-mono">{loadError.requestId}</span> (
-            {loadError.code})
+          <p className="mt-1 font-mono text-xs">
+            {messages.app.requestRef}: {fetchError.requestId} ({fetchError.code})
           </p>
           <button
             type="button"
-            onClick={() => router.refresh()}
-            className="mt-3 inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-surface)] px-4 text-sm font-semibold text-[var(--v1-text)]"
+            onClick={() => void fetchItems()}
+            className="mt-3 inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-surface)] px-4 text-sm font-semibold text-[var(--v1-text)]"
           >
             {messages.app.retry}
           </button>
         </section>
-      ) : items.length === 0 ? (
+      )}
+
+      {loading && (
+        <p className="text-sm text-[var(--v1-text-muted)]">
+          {messages.app.loading}
+        </p>
+      )}
+
+      {!loading && items.length === 0 ? (
         <section
           data-v1-planner-empty="true"
           className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-6 shadow-[var(--v1-shadow-card)]"
         >
           <p className="text-base font-medium text-[var(--v1-text)]">
-            {messages.planner.emptyTitle}
+            {hasFilters
+              ? messages.planner.emptyFiltered
+              : messages.planner.emptyTitle}
           </p>
-          <p className="mt-1 text-sm text-[var(--v1-text-muted)]">
-            {isReadOnly
-              ? messages.planner.emptyReadOnly
-              : messages.drawer.draftSavedNote}
-          </p>
-          {canCreateDraft && (
-            <button
-              type="button"
-              onClick={(event) => openDrawer("new", event.currentTarget)}
-              className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-semibold text-[var(--v1-text)] transition-colors hover:bg-[var(--v1-hover-surface)]"
-            >
-              {messages.planner.emptyAction}
-            </button>
-          )}
+          <div className="mt-4 flex flex-wrap gap-2">
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={clearAllFilters}
+                className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-4 text-sm font-semibold text-[var(--v1-text)]"
+              >
+                {messages.app.clearFilters}
+              </button>
+            )}
+            {canCreate && !hasFilters && (
+              <button
+                type="button"
+                onClick={(e) => openDrawer("new", e.currentTarget)}
+                className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)]"
+              >
+                {messages.planner.emptyAction}
+              </button>
+            )}
+          </div>
         </section>
-      ) : (
-        <>
-          {/* Desktop / Tablet A2 list table */}
-          <div className="hidden overflow-x-auto rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] shadow-[var(--v1-shadow-card)] md:block">
-            <table className="w-full border-collapse text-left text-sm leading-5">
-              <thead className="sticky top-0 z-10 border-b border-[var(--v1-border)] bg-[var(--v1-surface)] text-[var(--v1-text-muted)]">
-                <tr className="h-11">
-                  <th scope="col" className="px-4 font-semibold">
-                    {messages.planner.colCode}
-                  </th>
-                  <th scope="col" className="px-4 font-semibold">
-                    {messages.planner.colTitle}
-                  </th>
-                  <th scope="col" className="px-4 font-semibold">
-                    {messages.planner.colStatus}
-                  </th>
-                  <th scope="col" className="px-4 font-semibold">
-                    {messages.planner.colPublishDate}
-                  </th>
-                  <th scope="col" className="px-4 text-right font-semibold">
-                    {messages.planner.colAction}
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--v1-border)]">
-                {items.map((item) => (
-                  <tr
-                    key={item.id}
-                    className="min-h-[44px] transition-colors hover:bg-[var(--v1-hover-surface)]"
-                  >
-                    <td className="v1-tabular px-4 py-3 font-mono text-xs text-[var(--v1-text-muted)]">
-                      {item.code}
-                    </td>
-                    <td className="px-4 py-3 font-medium text-[var(--v1-text)]">
-                      {item.title}
-                    </td>
-                    <td className="px-4 py-3">
-                      <V1StatusBadge status={item.status} messages={messages} />
-                    </td>
-                    <td className="v1-tabular px-4 py-3 text-[var(--v1-text-muted)]">
-                      {item.publishDate ?? "-"}
-                    </td>
-                    <td className="px-4 py-2 text-right">
+      ) : viewMode === "kanban" ? (
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          {CONTENT_STATUSES.map((colStatus) => {
+            const colItems = items.filter((it) => it.status === colStatus);
+            return (
+              <section
+                key={colStatus}
+                className="flex flex-col gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <V1StatusBadge status={colStatus} messages={messages} />
+                  <span className="v1-tabular text-xs text-[var(--v1-text-muted)]">
+                    {colItems.length}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {colItems.map((item) => (
+                    <article
+                      key={item.id}
+                      className="rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-bg)] p-3"
+                    >
+                      <p className="v1-tabular font-mono text-xs text-[var(--v1-text-muted)]">
+                        {item.code}
+                      </p>
                       <button
                         type="button"
-                        data-v1-row-open={item.id}
-                        onClick={(event) =>
-                          openDrawer(item.id, event.currentTarget)
-                        }
-                        className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-active-pill)]"
+                        onClick={(e) => openDrawer(item.id, e.currentTarget)}
+                        className="mt-1 block w-full text-left text-sm font-semibold text-[var(--v1-text)] underline-offset-4 hover:underline"
                       >
-                        {messages.planner.viewAction}
+                        {item.title}
                       </button>
-                    </td>
+                      {item.publishDate && (
+                        <p className="v1-tabular mt-1 text-xs text-[var(--v1-text-muted)]">
+                          {item.publishDate}
+                        </p>
+                      )}
+                      {!isReadOnly && (
+                        <select
+                          aria-label={`${messages.planner.moveStageLabel}: ${item.title}`}
+                          value={item.status}
+                          onChange={(e) =>
+                            void handleStageMove(item, e.target.value)
+                          }
+                          className="mt-2 min-h-[40px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2 text-xs text-[var(--v1-text)]"
+                        >
+                          {moveStages.map((st) => (
+                            <option key={st} value={st}>
+                              {statusMap[st] ?? st}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      ) : (
+        <>
+          {viewMode === "table" && (
+            <div className="hidden overflow-x-auto rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] shadow-[var(--v1-shadow-card)] md:block">
+              <table className="w-full border-collapse text-left text-sm leading-5">
+                <thead className="sticky top-0 z-10 border-b border-[var(--v1-border)] bg-[var(--v1-surface)] text-[var(--v1-text-muted)]">
+                  <tr className="h-11">
+                    <th scope="col" className="px-4 font-semibold">
+                      {messages.planner.colCode}
+                    </th>
+                    <th scope="col" className="px-4 font-semibold">
+                      {messages.planner.colTitle}
+                    </th>
+                    <th scope="col" className="px-4 font-semibold">
+                      {messages.planner.colStatus}
+                    </th>
+                    <th scope="col" className="px-4 font-semibold">
+                      {messages.planner.colPlatforms}
+                    </th>
+                    <th scope="col" className="px-4 font-semibold">
+                      {messages.planner.colPillar}
+                    </th>
+                    <th scope="col" className="px-4 font-semibold">
+                      {messages.planner.colPublishDate}
+                    </th>
+                    <th scope="col" className="px-4 text-right font-semibold">
+                      {messages.planner.colAction}
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-[var(--v1-border)]">
+                  {items.map((item) => (
+                    <tr
+                      key={item.id}
+                      className="min-h-[44px] transition-colors hover:bg-[var(--v1-hover-surface)]"
+                    >
+                      <td className="v1-tabular px-4 py-3 font-mono text-xs text-[var(--v1-text-muted)]">
+                        {item.code}
+                      </td>
+                      <td className="px-4 py-3 font-medium text-[var(--v1-text)]">
+                        {item.title}
+                      </td>
+                      <td className="px-4 py-3">
+                        <V1StatusBadge status={item.status} messages={messages} />
+                      </td>
+                      <td className="px-4 py-3 text-xs text-[var(--v1-text-muted)]">
+                        {item.platforms
+                          .map((p) => platformMap[p] ?? p)
+                          .join(", ") || "-"}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-[var(--v1-text-muted)]">
+                        {(item.pillarId && pillarNameMap.get(item.pillarId)) || "-"}
+                      </td>
+                      <td className="v1-tabular px-4 py-3 text-[var(--v1-text-muted)]">
+                        {item.publishDate ?? "-"}
+                      </td>
+                      <td className="px-4 py-2 text-right">
+                        <button
+                          type="button"
+                          data-v1-row-open={item.id}
+                          onClick={(e) => openDrawer(item.id, e.currentTarget)}
+                          className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-active-pill)]"
+                        >
+                          {messages.planner.viewAction}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
-          {/* Mobile cards (<768px) */}
-          <div className="space-y-3 md:hidden">
+          {/* Card view (always on <768px mobile, and on desktop when Card mode selected) */}
+          <div
+            className={
+              viewMode === "card"
+                ? "grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
+                : "space-y-3 md:hidden"
+            }
+          >
             {items.map((item) => (
               <article
                 key={item.id}
@@ -304,9 +982,7 @@ export function PlannerShellClient({
                   <button
                     type="button"
                     data-v1-card-open={item.id}
-                    onClick={(event) =>
-                      openDrawer(item.id, event.currentTarget)
-                    }
+                    onClick={(e) => openDrawer(item.id, e.currentTarget)}
                     className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)]"
                   >
                     {messages.planner.viewAction}
@@ -318,147 +994,56 @@ export function PlannerShellClient({
         </>
       )}
 
-      <V1DetailDrawer
-        open={drawerOpen}
-        title={drawerTitle}
-        subtitle={activeItem?.code ?? undefined}
-        isDirty={isDirty}
-        onClose={closeDrawer}
-        onDiscardAndClose={discardAndCloseDrawer}
-        returnFocusToRef={returnFocusElRef}
-        messages={messages}
-        footer={
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {isDirty ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (activeKey) {
-                    clearDraft(activeKey);
-                  }
-                }}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
-              >
-                {messages.drawer.clearDraft}
-              </button>
-            ) : (
-              <span />
-            )}
-            <button
-              type="button"
-              onClick={closeDrawer}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] hover:bg-[var(--v1-accent-hover)]"
-            >
-              {messages.drawer.done}
-            </button>
-          </div>
-        }
-      >
-        <div className="space-y-4">
-          {isReadOnly && (
-            <p className="rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-bg)] px-3 py-2 text-sm text-[var(--v1-text-muted)]">
-              {messages.drawer.readOnlyHint}
-            </p>
-          )}
-
-          {isDirty && (
-            <p
-              role="status"
-              data-v1-draft-status="dirty"
-              className="rounded-[var(--v1-radius-control)] border border-[var(--v1-warning-border)] bg-[var(--v1-warning-bg)] px-3 py-2 text-sm text-[var(--v1-warning)]"
-            >
-              {messages.drawer.draftBadge}
-            </p>
-          )}
-
-          <div>
-            <label
-              htmlFor={titleInputId}
-              className="block text-sm font-medium text-[var(--v1-text)]"
-            >
-              {messages.drawer.titleLabel}
-            </label>
-            <input
-              id={titleInputId}
-              type="text"
-              disabled={isReadOnly}
-              value={formValues.title}
-              onChange={(event) => updateField("title", event.target.value)}
-              placeholder={messages.drawer.titlePlaceholder}
-              className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3.5 py-2 text-base text-[var(--v1-text)] placeholder:text-[var(--v1-text-muted)] disabled:opacity-60"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor={statusSelectId}
-              className="block text-sm font-medium text-[var(--v1-text)]"
-            >
-              {messages.drawer.statusLabel}
-            </label>
-            <div className="mt-1.5 flex flex-wrap items-center gap-3">
-              <select
-                id={statusSelectId}
-                disabled={isReadOnly}
-                value={formValues.status}
-                onChange={(event) => updateField("status", event.target.value)}
-                className="min-h-[44px] min-w-[180px] flex-1 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
-              >
-                {CONTENT_STATUS_OPTIONS.map((statusOpt) => (
-                  <option key={statusOpt} value={statusOpt}>
-                    {(messages.status as Record<string, string>)[statusOpt] ??
-                      statusOpt}
-                  </option>
-                ))}
-              </select>
-              <V1StatusBadge status={formValues.status} messages={messages} />
-            </div>
-          </div>
-
-          <div>
-            <label
-              htmlFor={publishDateInputId}
-              className="block text-sm font-medium text-[var(--v1-text)]"
-            >
-              {messages.drawer.publishDateLabel}
-            </label>
-            <input
-              id={publishDateInputId}
-              type="date"
-              disabled={isReadOnly}
-              value={formValues.publishDate}
-              onChange={(event) =>
-                updateField("publishDate", event.target.value)
-              }
-              className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3.5 py-2 text-sm text-[var(--v1-text)] disabled:opacity-60"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor={notesTextareaId}
-              className="block text-sm font-medium text-[var(--v1-text)]"
-            >
-              {messages.drawer.notesLabel}
-            </label>
-            <textarea
-              id={notesTextareaId}
-              rows={4}
-              disabled={isReadOnly}
-              value={formValues.notes}
-              onChange={(event) => updateField("notes", event.target.value)}
-              placeholder={messages.drawer.notesPlaceholder}
-              className="mt-1.5 block w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3.5 py-2.5 text-base text-[var(--v1-text)] placeholder:text-[var(--v1-text-muted)] disabled:opacity-60"
-            />
-          </div>
-
-          {!isReadOnly && (
-            <p className="text-sm text-[var(--v1-text-muted)]">
-              {messages.drawer.draftSavedNote}
-            </p>
-          )}
+      {/* Server pagination bar (25/page) */}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-between gap-3 pt-2">
+          <button
+            type="button"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
+          >
+            {messages.app.prev}
+          </button>
+          <span className="v1-tabular text-sm text-[var(--v1-text-muted)]">
+            {messages.app.pageOf} {page} / {totalPages}
+          </span>
+          <button
+            type="button"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
+          >
+            {messages.app.next}
+          </button>
         </div>
-      </V1DetailDrawer>
+      )}
+
+      <ContentDetailDrawer
+        open={
+          activeDetailKey !== null &&
+          (activeDetailKey === "new" || activeItem !== null)
+        }
+        draftKey={activeDetailKey}
+        item={activeItem}
+        pillars={pillars}
+        isFavourited={activeItem ? favContentIds.has(activeItem.id) : false}
+        onToggleFavourite={handleToggleFavourite}
+        onClose={closeDrawer}
+        onSaved={(saved, mode) => {
+          if (mode === "archived") {
+            setActiveDetailKey(null);
+            void fetchItems();
+          } else if (mode === "duplicated" || mode === "created") {
+            setActiveDetailKey(saved.id);
+            void fetchItems({ targetPage: 1 });
+          } else {
+            setActiveDetailKey(null);
+            void fetchItems();
+          }
+        }}
+        returnFocusToRef={returnFocusElRef}
+      />
     </div>
   );
 }

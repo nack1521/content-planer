@@ -5,9 +5,17 @@ import {
   V1ModuleDisabledCard,
   V1PageErrorCard,
 } from "@/components/v1/ui/ModuleStateCard";
-import type { ContentItemDto } from "@/lib/v1/dal/dto";
-import { DalError } from "@/lib/v1/dal/errors";
-import { listScopedContentItems } from "@/lib/v1/dal/query";
+import {
+  DalError,
+  listContentItemsFiltered,
+  listScopedPillars,
+  listScopedSavedViews,
+  listScopedTemplates,
+  type ContentItemDto,
+  type ContentPillarDto,
+  type SavedViewDto,
+  type TemplateDto,
+} from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
 
@@ -57,10 +65,28 @@ export default async function V1PlannerPage({
   }
 
   let items: ContentItemDto[] = [];
+  let totalCount = 0;
+  let page = 1;
+  let totalPages = 1;
+  let pillars: ContentPillarDto[] = [];
+  let savedViews: SavedViewDto[] = [];
+  let templates: TemplateDto[] = [];
   let loadError: { code: string; requestId: string } | null = null;
+
   try {
-    const result = await listScopedContentItems(guard.scope, { limit: 25 });
-    items = result.items;
+    const [listRes, pillarsRes, viewsRes, tplRes] = await Promise.all([
+      listContentItemsFiltered(guard.scope, { limit: 25, page: 1 }),
+      listScopedPillars(guard.scope),
+      listScopedSavedViews(guard.scope, { moduleKey: "planner" }),
+      listScopedTemplates(guard.scope, { moduleKey: "content" }),
+    ]);
+    items = listRes.items;
+    totalCount = listRes.totalCount;
+    page = listRes.page;
+    totalPages = listRes.totalPages;
+    pillars = pillarsRes;
+    savedViews = viewsRes;
+    templates = tplRes;
   } catch (error) {
     if (error instanceof DalError) {
       loadError = { code: error.code, requestId: error.requestId };
@@ -74,7 +100,16 @@ export default async function V1PlannerPage({
 
   return (
     <Suspense fallback={null}>
-      <PlannerShellClient items={items} loadError={loadError} />
+      <PlannerShellClient
+        initialItems={items}
+        initialTotalCount={totalCount}
+        initialPage={page}
+        initialTotalPages={totalPages}
+        pillars={pillars}
+        initialSavedViews={savedViews}
+        initialTemplates={templates}
+        loadError={loadError}
+      />
     </Suspense>
   );
 }
