@@ -518,6 +518,123 @@ describe("U02a: Full P1 D1 Schema & Scoped DAL Contract/Security Harness (Real L
         db.prepare("DELETE FROM jobs WHERE id = ?").bind(fixtures.j1).run(),
       /FOREIGN KEY constraint failed/
     );
+
+    // Verify child FK indexes added for saved_views and feature_flag_changes (QA non-blockers)
+    const idxRes = await db
+      .prepare(
+        `SELECT name FROM sqlite_master
+         WHERE type = 'index'
+           AND name IN (
+             'idx_saved_views_ws_owner',
+             'idx_saved_views_created_by',
+             'idx_feature_flag_changes_actor',
+             'idx_feature_flag_changes_ws'
+           )
+         ORDER BY name ASC`
+      )
+      .all();
+    assert.deepEqual(
+      (idxRes.results ?? []).map((r) => r.name),
+      [
+        "idx_feature_flag_changes_actor",
+        "idx_feature_flag_changes_ws",
+        "idx_saved_views_created_by",
+        "idx_saved_views_ws_owner",
+      ]
+    );
+
+    // Blocker 2: D1 must reject fractional REAL values (e.g. 12.5) in satang and integer columns
+    await assert.rejects(
+      () =>
+        db
+          .prepare(
+            `INSERT INTO jobs (
+               id, workspace_id, code, title, mode, budget_satang,
+               created_by, created_at, updated_at, version
+             ) VALUES (?, ?, 'J26-REAL', 'Fractional Budget', 'online', 12.5, ?, ?, ?, 1)`
+          )
+          .bind(randomUUID(), fixtures.team1, fixtures.A.domainUserId, now, now)
+          .run(),
+      /CHECK constraint failed/
+    );
+
+    await assert.rejects(
+      () =>
+        db
+          .prepare(
+            `INSERT INTO job_assignments (
+               id, workspace_id, job_id, user_id, fee_satang, state,
+               assigned_by, created_at, updated_at, version
+             ) VALUES (?, ?, ?, ?, 12.5, 'active', ?, ?, ?, 1)`
+          )
+          .bind(
+            randomUUID(),
+            fixtures.team1,
+            fixtures.j2,
+            fixtures.K1.domainUserId,
+            fixtures.A.domainUserId,
+            now,
+            now
+          )
+          .run(),
+      /CHECK constraint failed/
+    );
+
+    await assert.rejects(
+      () =>
+        db
+          .prepare(
+            `INSERT INTO expenses (
+               id, workspace_id, category, requester_id, amount_satang,
+               currency, payee, status, revision, created_by, created_at, updated_at, version
+             ) VALUES (?, ?, 'other', ?, 12.5, 'THB', 'Decimal Payee', 'draft', 1, ?, ?, ?, 1)`
+          )
+          .bind(
+            randomUUID(),
+            fixtures.team1,
+            fixtures.M.domainUserId,
+            fixtures.M.domainUserId,
+            now,
+            now
+          )
+          .run(),
+      /CHECK constraint failed/
+    );
+
+    await assert.rejects(
+      () =>
+        db
+          .prepare(
+            `INSERT INTO finances (
+               id, workspace_id, content_id, fee_satang, commission_income_satang,
+               withholding_bps, created_by, created_at, updated_at, version
+             ) VALUES (?, ?, ?, 12.5, 0, 300, ?, ?, ?, 1)`
+          )
+          .bind(
+            randomUUID(),
+            fixtures.team1,
+            fixtures.c1,
+            fixtures.A.domainUserId,
+            now,
+            now
+          )
+          .run(),
+      /CHECK constraint failed/
+    );
+
+    await assert.rejects(
+      () =>
+        db
+          .prepare(
+            `INSERT INTO jobs (
+               id, workspace_id, code, title, mode, clip_count,
+               created_by, created_at, updated_at, version
+             ) VALUES (?, ?, 'J26-REAL2', 'Fractional Clips', 'online', 1.5, ?, ?, ?, 1)`
+          )
+          .bind(randomUUID(), fixtures.team1, fixtures.A.domainUserId, now, now)
+          .run(),
+      /CHECK constraint failed/
+    );
   });
 
   it("2. SEC01: Separates D1 outage (503) from unauthenticated (401) and enforces active non-null domainUserId", async () => {
@@ -1141,5 +1258,266 @@ describe("U02a: Full P1 D1 Schema & Scoped DAL Contract/Security Harness (Real L
     assert.equal(redacted.signedUrl, "[REDACTED]");
     assert.equal(redacted.briefUrl, "https://docs.example.com/brief");
     assert.equal(redacted.safeField, "keep-me");
+  });
+
+  it("13. Blocker 3 (SEC28): Keyset pagination on nullable publish_date covers all non-NULL and NULL rows across pages in both ASC and DESC with zero skips or duplicates", async () => {
+    const paginationWs = await seedWorkspace({
+      kind: "team",
+      name: "Pagination Matrix Team",
+      ownerUserId: fixtures.A.domainUserId,
+    });
+    const scope = await resolveScope(fixtures.A.headers(), paginationWs, { bindings });
+    const now = Date.now();
+
+    // Seed 9 items: 5 non-NULL publish_dates (including duplicate date) + 4 NULL publish_dates
+    const seeded = [
+      { id: "01-null-a", code: "PG01", date: null },
+      { id: "02-date-1", code: "PG02", date: "2026-12-01" },
+      { id: "03-null-b", code: "PG03", date: null },
+      { id: "04-date-2a", code: "PG04", date: "2026-12-05" },
+      { id: "05-date-2b", code: "PG05", date: "2026-12-05" },
+      { id: "06-null-c", code: "PG06", date: null },
+      { id: "07-date-3", code: "PG07", date: "2026-12-10" },
+      { id: "08-date-4", code: "PG08", date: "2026-12-20" },
+      { id: "09-null-d", code: "PG09", date: null },
+    ];
+
+    await db.batch(
+      seeded.map((item, idx) =>
+        db
+          .prepare(
+            `INSERT INTO content_items (
+               id, workspace_id, code, title, status, publish_date,
+               created_by, created_at, updated_at, version
+             ) VALUES (?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, 1)`
+          )
+          .bind(
+            item.id,
+            paginationWs,
+            item.code,
+            `Item ${item.code}`,
+            item.date,
+            fixtures.A.domainUserId,
+            now + idx,
+            now + idx
+          )
+      )
+    );
+
+    const expectedAsc = [
+      "02-date-1",
+      "04-date-2a",
+      "05-date-2b",
+      "07-date-3",
+      "08-date-4",
+      "01-null-a",
+      "03-null-b",
+      "06-null-c",
+      "09-null-d",
+    ];
+    const expectedDesc = [
+      "08-date-4",
+      "07-date-3",
+      "05-date-2b",
+      "04-date-2a",
+      "02-date-1",
+      "09-null-d",
+      "06-null-c",
+      "03-null-b",
+      "01-null-a",
+    ];
+
+    for (const [direction, expectedOrder] of [
+      ["asc", expectedAsc],
+      ["desc", expectedDesc],
+    ]) {
+      for (const pageSize of [1, 2, 3, 5]) {
+        const collected = [];
+        let cursor = undefined;
+        let guard = 0;
+        while (guard < 20) {
+          guard++;
+          const page = await listScopedContentItems(scope, {
+            sortField: "publish_date",
+            sortDirection: direction,
+            limit: pageSize,
+            cursor,
+          });
+          collected.push(...page.items.map((item) => item.id));
+          if (!page.nextCursor) {
+            break;
+          }
+          cursor = page.nextCursor;
+        }
+        assert.deepEqual(
+          collected,
+          expectedOrder,
+          `Pagination mismatch for publish_date ${direction} limit=${pageSize}`
+        );
+      }
+    }
+  });
+
+  it("14. Blocker 7 (SEC15): Concurrent same-key idempotency resolves cleanly with 1 side effect and enforces resource-level replay access", async () => {
+    const managerScope = await resolveScope(fixtures.M.headers(), fixtures.team1, {
+      bindings,
+    });
+    const concurrentCreateKey = `idem-race-create-${randomUUID()}`;
+    const createPayload = {
+      code: "CT26-RACE-IDEM",
+      title: "Concurrent Idempotent Content",
+    };
+
+    // (a) Concurrent Promise.all with same key + same payload -> both succeed, 0 409 errors, strictly 1 DB row
+    const [createA, createB] = await Promise.all([
+      createContentItemGuarded(managerScope, createPayload, {
+        idempotencyKey: concurrentCreateKey,
+      }),
+      createContentItemGuarded(managerScope, createPayload, {
+        idempotencyKey: concurrentCreateKey,
+      }),
+    ]);
+
+    assert.equal(createA.id, createB.id);
+    assert.equal(createA.title, createB.title);
+    assert.deepEqual([createA.replayed, createB.replayed].sort(), [false, true]);
+
+    const createdCount = await db
+      .prepare(
+        "SELECT count(*) AS c FROM content_items WHERE workspace_id = ? AND code = 'CT26-RACE-IDEM'"
+      )
+      .bind(fixtures.team1)
+      .first();
+    assert.equal(createdCount.c, 1);
+
+    const createdAuditCount = await db
+      .prepare(
+        "SELECT count(*) AS c FROM audit_events WHERE entity_id = ? AND action = 'content.create'"
+      )
+      .bind(createA.id)
+      .first();
+    assert.equal(createdAuditCount.c, 1);
+
+    // Concurrent update with same key + same payload -> both succeed with version=2, strictly 1 update
+    const concurrentUpdateKey = `idem-race-upd-${randomUUID()}`;
+    const [updA, updB] = await Promise.all([
+      updateContentItemGuarded(
+        managerScope,
+        createA.id,
+        { title: "Concurrent Update Once" },
+        { expectedVersion: 1, idempotencyKey: concurrentUpdateKey }
+      ),
+      updateContentItemGuarded(
+        managerScope,
+        createA.id,
+        { title: "Concurrent Update Once" },
+        { expectedVersion: 1, idempotencyKey: concurrentUpdateKey }
+      ),
+    ]);
+    assert.equal(updA.version, 2);
+    assert.equal(updB.version, 2);
+    assert.deepEqual([updA.replayed, updB.replayed].sort(), [false, true]);
+
+    const updAuditCount = await db
+      .prepare(
+        "SELECT count(*) AS c FROM audit_events WHERE entity_id = ? AND action = 'content.update'"
+      )
+      .bind(createA.id)
+      .first();
+    assert.equal(updAuditCount.c, 1);
+
+    // (b) Resource-level replay access check: KOL updates assigned item, then loses assignment -> replay denied 404
+    const kolScope = await resolveScope(fixtures.K1.headers(), fixtures.team1, {
+      bindings,
+    });
+    const kolKey = `idem-kol-revoke-${randomUUID()}`;
+    const kolUpdate = await updateContentItemGuarded(
+      kolScope,
+      fixtures.c1,
+      { title: "K1 Updated Before Unassign" },
+      { expectedVersion: 1, idempotencyKey: kolKey }
+    );
+    assert.equal(kolUpdate.replayed, false);
+    assert.equal(kolUpdate.version, 2);
+
+    // Unassign K1 from c1 while K1 remains an active KOL member of team1
+    await db
+      .prepare("UPDATE content_items SET assigned_to = ? WHERE workspace_id = ? AND id = ?")
+      .bind(fixtures.K2.domainUserId, fixtures.team1, fixtures.c1)
+      .run();
+
+    const freshKolScope = await resolveScope(fixtures.K1.headers(), fixtures.team1, {
+      bindings,
+    });
+    await assert.rejects(
+      () =>
+        updateContentItemGuarded(
+          freshKolScope,
+          fixtures.c1,
+          { title: "K1 Updated Before Unassign" },
+          { expectedVersion: 1, idempotencyKey: kolKey }
+        ),
+      (err) =>
+        err instanceof DalError &&
+        (err.status === 403 || err.status === 404)
+    );
+
+    // Restore c1 assignment
+    await db
+      .prepare("UPDATE content_items SET assigned_to = ? WHERE workspace_id = ? AND id = ?")
+      .bind(fixtures.K1.domainUserId, fixtures.team1, fixtures.c1)
+      .run();
+  });
+
+  it("15. Blocker 6 (SEC01): Suspended user with an in-flight pre-suspend Scope commits 0 mutations", async () => {
+    const tempUser = await createAuthenticatedSession(
+      "inflight-suspend@team1.test",
+      "Inflight Suspend Manager"
+    );
+    await addMember(fixtures.team1, tempUser.domainUserId, "manager");
+
+    // Acquire valid Scope BEFORE suspension
+    const preSuspendScope = await resolveScope(tempUser.headers(), fixtures.team1, {
+      bindings,
+    });
+
+    // Suspend user directly in D1 (simulating concurrent admin suspension mid-request)
+    await db
+      .prepare(
+        "UPDATE users SET state = 'suspended', session_epoch = session_epoch + 1 WHERE id = ?"
+      )
+      .bind(tempUser.domainUserId)
+      .run();
+
+    await assert.rejects(
+      () =>
+        createContentItemGuarded(
+          preSuspendScope,
+          { code: "CT26-SUSP-INFLIGHT", title: "Must Not Commit While Suspended" },
+          { idempotencyKey: `susp-create-${randomUUID()}` }
+        ),
+      (err) => err instanceof DalError && (err.status === 403 || err.status === 409)
+    );
+
+    await assert.rejects(
+      () =>
+        updateContentItemGuarded(
+          preSuspendScope,
+          fixtures.c1,
+          { title: "Must Not Update While Suspended" },
+          { expectedVersion: 2, idempotencyKey: `susp-upd-${randomUUID()}` }
+        ),
+      (err) => err instanceof DalError && (err.status === 403 || err.status === 409)
+    );
+
+    const leaked = await db
+      .prepare("SELECT count(*) AS c FROM content_items WHERE code = 'CT26-SUSP-INFLIGHT'")
+      .first();
+    const audits = await db
+      .prepare("SELECT count(*) AS c FROM audit_events WHERE actor_user_id = ?")
+      .bind(tempUser.domainUserId)
+      .first();
+    assert.equal(leaked.c, 0);
+    assert.equal(audits.c, 0);
   });
 });

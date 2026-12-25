@@ -20,6 +20,7 @@ import * as workspaceInvitesRoute from "@/app/api/v1/workspaces/[workspaceId]/in
 import * as workspaceMemberRoute from "@/app/api/v1/workspaces/[workspaceId]/members/[userId]/route";
 import * as workspaceTransferRoute from "@/app/api/v1/workspaces/[workspaceId]/transfer-owner/route";
 import * as workspacesRoute from "@/app/api/v1/workspaces/route";
+import { createV1Auth } from "@/lib/v1/auth/better-auth";
 import { provisionVerifiedUserAtomic } from "@/lib/v1/auth/provisioning";
 import { enforceRateLimit } from "@/lib/v1/auth/rate-limit";
 import { suspendUserAtomic, unsuspendUserAtomic } from "@/lib/v1/auth/suspension";
@@ -44,6 +45,12 @@ import {
   readLocalMockEmailsForRecipient,
   ResendEmailAdapter,
 } from "@/lib/v1/email/index";
+import {
+  createWorkspaceInvite,
+  removeWorkspaceMember,
+  transferWorkspaceOwner,
+  updateWorkspaceMemberRole,
+} from "@/lib/v1/services/tenancy";
 import { validateRuntimeBindings } from "@/lib/v1/runtime/cloudflare";
 
 const CF_CONTEXT_SYMBOL = Symbol.for("__cloudflare-context__");
@@ -136,10 +143,17 @@ async function signupVerifyAndSignIn({
   const emails = await readLocalMockEmailsForRecipient(db, normalized);
   assert.ok(emails.length >= 1, `Expected verification email for ${normalized}`);
   const latestEmail = emails[emails.length - 1];
+  assert.ok(
+    latestEmail.url.startsWith(`${BASE_URL}/v1/auth/verify-email?token=`),
+    `Expected verification email URL to target /v1/auth/verify-email, got: ${latestEmail.url}`
+  );
   const verifyToken = extractTokenFromUrl(latestEmail.url);
 
-  const verifyRes = await authVerifyRoute.GET(
-    makeRequest(`/api/v1/auth/verify-email?token=${encodeURIComponent(verifyToken)}`)
+  const verifyRes = await authVerifyRoute.POST(
+    makeRequest("/api/v1/auth/verify-email", {
+      method: "POST",
+      json: { token: verifyToken },
+    })
   );
   assert.equal(verifyRes.status, 200, `Verify failed for ${email}`);
   assertPrivateNoStore(verifyRes, "verify-email");
@@ -531,8 +545,11 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
       ttlMs: 1000,
       nowMs: Date.now() - 5000,
     });
-    const expiredRes = await authVerifyRoute.GET(
-      makeRequest(`/api/v1/auth/verify-email?token=${encodeURIComponent(expiredIssued.token)}`)
+    const expiredRes = await authVerifyRoute.POST(
+      makeRequest("/api/v1/auth/verify-email", {
+        method: "POST",
+        json: { token: expiredIssued.token },
+      })
     );
     assert.equal(expiredRes.status, 401);
     assert.equal((await expiredRes.json()).code, "TOKEN_EXPIRED");
@@ -543,13 +560,22 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
       .first();
     assert.equal(stillZeroUsers.cnt, 0);
 
-    // Valid verification token -> 200 + atomic domain provisioning
+    // Valid verification token: GET on API route must return 405 without consuming token (scanner-safe)
     const delivered = await readLocalMockEmailsForRecipient(db, normalizedEmail);
     assert.ok(delivered.length >= 2);
-    const validToken = extractTokenFromUrl(delivered[delivered.length - 1].url);
+    const verifyEmailUrl = delivered[delivered.length - 1].url;
+    assert.ok(verifyEmailUrl.startsWith(`${BASE_URL}/v1/auth/verify-email?token=`));
+    const validToken = extractTokenFromUrl(verifyEmailUrl);
 
-    const verifyOk = await authVerifyRoute.GET(
-      makeRequest(`/api/v1/auth/verify-email?token=${encodeURIComponent(validToken)}`)
+    const getAttemptRes = await authVerifyRoute.GET();
+    assert.equal(getAttemptRes.status, 405);
+    assertPrivateNoStore(getAttemptRes, "GET verify-email 405");
+
+    const verifyOk = await authVerifyRoute.POST(
+      makeRequest("/api/v1/auth/verify-email", {
+        method: "POST",
+        json: { token: validToken },
+      })
     );
     assert.equal(verifyOk.status, 200);
     assertPrivateNoStore(verifyOk, "verify-email ok");
@@ -586,14 +612,20 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
     assert.equal(prefRow.theme, "light");
 
     // Replay same token on BOTH /api/v1/auth/verify-email and /api/auth/verify-email -> 409 TOKEN_ALREADY_USED
-    const replayV1 = await authVerifyRoute.GET(
-      makeRequest(`/api/v1/auth/verify-email?token=${encodeURIComponent(validToken)}`)
+    const replayV1 = await authVerifyRoute.POST(
+      makeRequest("/api/v1/auth/verify-email", {
+        method: "POST",
+        json: { token: validToken },
+      })
     );
     assert.equal(replayV1.status, 409);
     assert.equal((await replayV1.json()).code, "TOKEN_ALREADY_USED");
 
-    const replayCatchAll = await authCatchAllRoute.GET(
-      makeRequest(`/api/auth/verify-email?token=${encodeURIComponent(validToken)}`)
+    const replayCatchAll = await authCatchAllRoute.POST(
+      makeRequest("/api/auth/verify-email", {
+        method: "POST",
+        json: { token: validToken },
+      })
     );
     assert.equal(replayCatchAll.status, 409);
     assert.equal((await replayCatchAll.json()).code, "TOKEN_ALREADY_USED");
@@ -756,40 +788,47 @@ describe("U02b — Turnstile, Rate Limiting, Email Adapter & Verified Provisioni
     assert.equal(linkedNewSubject.cnt, 0);
   });
 
-  it("enforces per-IP and per-email rate limiting with 429 RATE_LIMITED", async () => {
+  it("enforces atomic per-IP and per-email rate limiting under concurrent Promise.all bursts with zero lost updates (Blocker 5)", async () => {
     const policy = {
-      perIp: { maxRequests: 3, windowMs: 60000 },
-      perSubject: { maxRequests: 2, windowMs: 60000 },
+      perIp: { maxRequests: 100, windowMs: 60000 },
+      perSubject: { maxRequests: 3, windowMs: 60000 },
     };
     const nowMs = Date.now();
-    await enforceRateLimit({
-      db,
-      action: "signin",
-      clientIp: "198.51.100.200",
-      subjectKey: "throttled@example.test",
-      nowMs,
-      policyOverride: policy,
-    });
-    await enforceRateLimit({
-      db,
-      action: "signin",
-      clientIp: "198.51.100.201",
-      subjectKey: "throttled@example.test",
-      nowMs: nowMs + 10,
-      policyOverride: policy,
-    });
-    await assert.rejects(
-      () =>
+    const subject = `concurrent-rl-${randomUUID()}@example.test`;
+
+    // Fire 10 concurrent requests against a limit of 3 -> strictly 3 allowed, 7 rejected 429
+    const burst = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, idx) =>
         enforceRateLimit({
           db,
           action: "signin",
-          clientIp: "198.51.100.202",
-          subjectKey: "throttled@example.test",
-          nowMs: nowMs + 20,
+          clientIp: `198.51.100.${10 + idx}`,
+          subjectKey: subject,
+          nowMs: nowMs + idx,
           policyOverride: policy,
-        }),
-      (err) => err instanceof DalError && err.status === 429 && err.code === "RATE_LIMITED"
+        })
+      )
     );
+
+    const allowedCount = burst.filter((r) => r.status === "fulfilled").length;
+    const rejected = burst.filter((r) => r.status === "rejected");
+    assert.equal(allowedCount, 3, `Expected strictly 3 allowed, got ${allowedCount}`);
+    assert.equal(rejected.length, 7);
+    for (const r of rejected) {
+      assert.ok(r.reason instanceof DalError);
+      assert.equal(r.reason.status, 429);
+      assert.equal(r.reason.code, "RATE_LIMITED");
+    }
+
+    // Window expiry resets the counter cleanly in a single atomic SQL statement
+    await enforceRateLimit({
+      db,
+      action: "signin",
+      clientIp: "198.51.100.250",
+      subjectKey: subject,
+      nowMs: nowMs + 61000,
+      policyOverride: policy,
+    });
   });
 });
 
@@ -909,6 +948,252 @@ describe("U02b — SEC01 Multi-Session Suspend & Unsuspend Re-Login Required", (
       makeRequest("/api/v1/auth/me", { cookie: freshCookie })
     );
     assert.equal(meAfterSignOut.status, 401);
+  });
+
+  it("closes login-vs-suspend and suspend+unsuspend ABA session races via monotonic session_epoch and blocks suspended in-flight tenancy writes (Blocker 6)", async () => {
+    const racer = await signupVerifyAndSignIn({
+      email: "session-epoch-racer@example.test",
+      name: "Session Epoch Racer",
+      ip: "203.0.113.180",
+    });
+
+    const userMeta = await db
+      .prepare("SELECT auth_subject, session_epoch FROM users WHERE id = ?")
+      .bind(racer.userId)
+      .first();
+    assert.ok(userMeta && userMeta.session_epoch >= 1);
+
+    // Clear existing session first
+    await db
+      .prepare("DELETE FROM auth_session WHERE userId = ?")
+      .bind(userMeta.auth_subject)
+      .run();
+
+    // (a1) Deterministic race: intercept INSERT INTO auth_session so suspendUserAtomic fires
+    // AFTER session.create.before() checked active state and BEFORE session.create.after() completes.
+    let raceTriggered = false;
+    const racingDb = {
+      prepare(sql) {
+        const stmt = db.prepare(sql);
+        if (/INSERT\s+INTO\s+["'`]?auth_session["'`]?/i.test(sql)) {
+          const wrapStmt = (targetStmt) => ({
+            bind(...args) {
+              return wrapStmt(targetStmt.bind(...args));
+            },
+            async run() {
+              if (!raceTriggered) {
+                raceTriggered = true;
+                await suspendUserAtomic(db, {
+                  userId: racer.userId,
+                  reason: "deterministic session-create race",
+                });
+              }
+              return targetStmt.run();
+            },
+            async first(col) {
+              if (!raceTriggered) {
+                raceTriggered = true;
+                await suspendUserAtomic(db, {
+                  userId: racer.userId,
+                  reason: "deterministic session-create race",
+                });
+              }
+              return targetStmt.first(col);
+            },
+            async all() {
+              if (!raceTriggered) {
+                raceTriggered = true;
+                await suspendUserAtomic(db, {
+                  userId: racer.userId,
+                  reason: "deterministic session-create race",
+                });
+              }
+              return targetStmt.all();
+            },
+            raw: (...args) => targetStmt.raw(...args),
+          });
+          return wrapStmt(stmt);
+        }
+        return stmt;
+      },
+      batch: (stmts) => db.batch(stmts),
+      exec: (sql) => db.exec(sql),
+    };
+
+    const racingAuth = createV1Auth({ ...bindings, db: racingDb });
+    const raceSigninRes = await racingAuth.handler(
+      makeRequest("/api/auth/sign-in/email", {
+        method: "POST",
+        json: { email: racer.email, password: racer.password },
+      })
+    );
+    assert.equal(raceTriggered, true, "Expected suspend race to fire during session INSERT");
+    assert.equal(raceSigninRes.status, 403);
+    assert.equal((await raceSigninRes.json()).code, "USER_SUSPENDED");
+
+    const lingeringAfterSuspendRace = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM auth_session WHERE userId = ?")
+      .bind(userMeta.auth_subject)
+      .first();
+    assert.equal(
+      lingeringAfterSuspendRace.cnt,
+      0,
+      "Zero auth_session rows may survive login-vs-suspend race"
+    );
+
+    // (a2) ABA race: suspend + unsuspend between before() and INSERT -> session_epoch moved,
+    // so after() STILL deletes the stale session and rejects with 403 USER_SUSPENDED!
+    await unsuspendUserAtomic(db, { userId: racer.userId, reason: "reset for ABA test" });
+    let abaTriggered = false;
+    const abaDb = {
+      prepare(sql) {
+        const stmt = db.prepare(sql);
+        if (/INSERT\s+INTO\s+["'`]?auth_session["'`]?/i.test(sql)) {
+          const wrapStmt = (targetStmt) => ({
+            bind(...args) {
+              return wrapStmt(targetStmt.bind(...args));
+            },
+            async run() {
+              if (!abaTriggered) {
+                abaTriggered = true;
+                await suspendUserAtomic(db, { userId: racer.userId, reason: "ABA suspend" });
+                await unsuspendUserAtomic(db, { userId: racer.userId, reason: "ABA unsuspend" });
+              }
+              return targetStmt.run();
+            },
+            async first(col) {
+              if (!abaTriggered) {
+                abaTriggered = true;
+                await suspendUserAtomic(db, { userId: racer.userId, reason: "ABA suspend" });
+                await unsuspendUserAtomic(db, { userId: racer.userId, reason: "ABA unsuspend" });
+              }
+              return targetStmt.first(col);
+            },
+            async all() {
+              if (!abaTriggered) {
+                abaTriggered = true;
+                await suspendUserAtomic(db, { userId: racer.userId, reason: "ABA suspend" });
+                await unsuspendUserAtomic(db, { userId: racer.userId, reason: "ABA unsuspend" });
+              }
+              return targetStmt.all();
+            },
+            raw: (...args) => targetStmt.raw(...args),
+          });
+          return wrapStmt(stmt);
+        }
+        return stmt;
+      },
+      batch: (stmts) => db.batch(stmts),
+      exec: (sql) => db.exec(sql),
+    };
+
+    const abaAuth = createV1Auth({ ...bindings, db: abaDb });
+    const abaRes = await abaAuth.handler(
+      makeRequest("/api/auth/sign-in/email", {
+        method: "POST",
+        json: { email: racer.email, password: racer.password },
+      })
+    );
+    assert.equal(abaTriggered, true);
+    assert.equal(abaRes.status, 403);
+    assert.equal((await abaRes.json()).code, "USER_SUSPENDED");
+
+    const lingeringAfterAba = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM auth_session WHERE userId = ?")
+      .bind(userMeta.auth_subject)
+      .first();
+    assert.equal(lingeringAfterAba.cnt, 0);
+
+    // (b) In-flight tenancy guarded writes by a suspended owner must commit 0 mutations
+    const freshOwnerLogin = await authSignInRoute.POST(
+      makeRequest("/api/v1/auth/sign-in", {
+        method: "POST",
+        ip: "203.0.113.181",
+        json: { email: racer.email, password: racer.password },
+      })
+    );
+    assert.equal(freshOwnerLogin.status, 200);
+    const ownerCookie = extractCookieHeader(freshOwnerLogin);
+
+    const peer = await signupVerifyAndSignIn({
+      email: "tenancy-guard-peer@example.test",
+      name: "Tenancy Guard Peer",
+      ip: "203.0.113.182",
+    });
+
+    const teamRes = await workspacesRoute.POST(
+      makeRequest("/api/v1/workspaces", {
+        method: "POST",
+        cookie: ownerCookie,
+        json: { name: "Suspend Guard Team" },
+      })
+    );
+    assert.equal(teamRes.status, 201);
+    const wsId = (await teamRes.json()).workspace.id;
+
+    // Add peer as active manager
+    const nowMs = Date.now();
+    await db
+      .prepare(
+        `INSERT INTO workspace_members (workspace_id, user_id, role, state, joined_at, created_at, updated_at, version)
+         VALUES (?, ?, 'manager', 'active', ?, ?, ?, 1)`
+      )
+      .bind(wsId, peer.userId, nowMs, nowMs, nowMs)
+      .run();
+
+    // Acquire valid owner Scope BEFORE suspending owner
+    const preSuspendOwnerScope = await resolveScope(
+      new Headers({ Cookie: ownerCookie }),
+      wsId,
+      { bindings }
+    );
+
+    await suspendUserAtomic(db, { userId: racer.userId, reason: "suspend before write" });
+
+    // Every guarded write in tenancy.ts must reject with 0 DB mutations
+    await assert.rejects(
+      () =>
+        createWorkspaceInvite(preSuspendOwnerScope, {
+          body: { email: "blocked-invite@example.test", role: "viewer" },
+        }),
+      (err) =>
+        err instanceof DalError &&
+        (err.status === 403 || err.status === 404 || err.status === 409)
+    );
+    await assert.rejects(
+      () =>
+        updateWorkspaceMemberRole(preSuspendOwnerScope, {
+          targetUserId: peer.userId,
+          body: { role: "viewer" },
+        }),
+      (err) => err instanceof DalError && (err.status === 403 || err.status === 409)
+    );
+    await assert.rejects(
+      () =>
+        removeWorkspaceMember(preSuspendOwnerScope, {
+          targetUserId: peer.userId,
+        }),
+      (err) => err instanceof DalError && (err.status === 403 || err.status === 409)
+    );
+    await assert.rejects(
+      () =>
+        transferWorkspaceOwner(preSuspendOwnerScope, {
+          body: { newOwnerUserId: peer.userId, demotePreviousOwnerTo: "manager" },
+        }),
+      (err) => err instanceof DalError && (err.status === 403 || err.status === 409)
+    );
+
+    const inviteCount = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM workspace_invites WHERE workspace_id = ?")
+      .bind(wsId)
+      .first();
+    const peerMember = await db
+      .prepare("SELECT role, state FROM workspace_members WHERE workspace_id = ? AND user_id = ?")
+      .bind(wsId, peer.userId)
+      .first();
+    assert.equal(inviteCount.cnt, 0);
+    assert.equal(peerMember.role, "manager");
+    assert.equal(peerMember.state, "active");
   });
 });
 

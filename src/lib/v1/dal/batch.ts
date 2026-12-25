@@ -7,11 +7,14 @@ import {
   type WorkspaceRole,
 } from "@/lib/v1/dal/scope";
 
+export const ACTIVE_USER_EXISTS_SQL =
+  "EXISTS (SELECT 1 FROM users WHERE id = ? AND state = 'active')";
+
 export const ACTIVE_WORKSPACE_EXISTS_SQL =
   "EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND state = 'active')";
 
 export const ACTIVE_MEMBER_EXISTS_SQL =
-  "EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND state = 'active')";
+  "EXISTS (SELECT 1 FROM workspace_members wm INNER JOIN users u ON u.id = wm.user_id WHERE wm.workspace_id = ? AND wm.user_id = ? AND wm.state = 'active' AND u.state = 'active')";
 
 export function buildActiveMemberWithRolesSql(
   allowedRoles: readonly WorkspaceRole[]
@@ -26,7 +29,7 @@ export function buildActiveMemberWithRolesSql(
     }
     return `'${role}'`;
   });
-  return `EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND state = 'active' AND role IN (${literals.join(", ")}))`;
+  return `EXISTS (SELECT 1 FROM workspace_members wm INNER JOIN users u ON u.id = wm.user_id WHERE wm.workspace_id = ? AND wm.user_id = ? AND wm.state = 'active' AND u.state = 'active' AND wm.role IN (${literals.join(", ")}))`;
 }
 
 export interface BatchGuardOptions {
@@ -129,9 +132,15 @@ function extractErrorMessage(error: unknown): string {
   return `${msg} ${causeMsg}`;
 }
 
+export function isBatchGuardFailureMessage(message: string): boolean {
+  return /CHECK constraint failed:.*["']?success["']?\s*=\s*1/i.test(message);
+}
+
 /**
  * Executes an ordered atomic D1.batch() inside a verified Scope and translates
  * SQLite constraint failures into safe DalErrors without leaking SQL details.
+ * Always appends a write-time active-user invariant guard so a suspended user
+ * cannot commit any mutation even on an in-flight pre-suspend Scope (SEC01).
  */
 export async function executeGuardedBatch<T = unknown>(
   scope: Scope,
@@ -144,12 +153,19 @@ export async function executeGuardedBatch<T = unknown>(
     return [];
   }
 
+  const activeUserGuard = buildInvariantGuardStatement(scope.bindings.db, {
+    workspaceId: scope.workspaceId,
+    requestId: scope.requestId,
+    conditionSql: ACTIVE_USER_EXISTS_SQL,
+    conditionBindings: [scope.userId],
+  });
+
   try {
-    return await scope.bindings.db.batch<T>([...statements]);
+    return await scope.bindings.db.batch<T>([...statements, activeUserGuard]);
   } catch (error) {
     const message = extractErrorMessage(error);
 
-    if (/CHECK constraint failed:\s*success/i.test(message)) {
+    if (isBatchGuardFailureMessage(message)) {
       throw new DalError(
         options?.onGuardFailStatus ?? 409,
         options?.onGuardFailCode ?? "VERSION_CONFLICT",

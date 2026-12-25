@@ -560,6 +560,209 @@ async function main() {
     assert.equal(activeBody.identity.domainUserId, domainUserId);
     console.log("PASS Case (e): Suspended user blocked (403 USER_SUSPENDED) across API, SSR, and Server Action; active user resolved.");
 
+    // Case (f): Blocker 1 — Real email verification & invite App Router pages on wrangler dev
+    // Verify scanner-safe GET returns 200 (not 404) with Cache-Control: private, no-store
+    // without consuming the token, and POST completes both flows end-to-end.
+    console.log("=== Case (f): Email verify & invite landing pages on local wrangler dev (scanner-safe GET 200 + POST flow) ===");
+    const ownerEmail = "smoke-owner@example.test";
+    const inviteeEmail = "smoke-invitee@example.test";
+    const flowPassword = "StrongFlowPassword!2026";
+
+    const readLatestMockEmailUrl = (recipient, kind) => {
+      const sql = `SELECT value FROM auth_verification WHERE identifier = 'v1:local-mock-email:${recipient}' ORDER BY createdAt ASC;`;
+      const rawOut = runWranglerSync([
+        "d1",
+        "execute",
+        "DB",
+        "--local",
+        "--persist-to",
+        tempPersistDir,
+        "--json",
+        "--command",
+        sql,
+      ]);
+      const parsed = JSON.parse(rawOut);
+      const rows = parsed?.[0]?.results ?? [];
+      const matches = rows
+        .map((r) => {
+          try {
+            return JSON.parse(r.value);
+          } catch {
+            return null;
+          }
+        })
+        .filter((e) => e && e.to === recipient && e.kind === kind);
+      assert.ok(matches.length > 0, `Expected mock email (${kind}) for ${recipient}`);
+      return matches[matches.length - 1].url;
+    };
+
+    // 1) Sign up owner & invitee via /api/v1/auth/signup
+    for (const [email, name] of [
+      [ownerEmail, "Smoke Owner"],
+      [inviteeEmail, "Smoke Invitee"],
+    ]) {
+      const su = await fetch(`${baseUrlB}/api/v1/auth/signup`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: baseUrlB,
+        },
+        body: JSON.stringify({
+          email,
+          name,
+          password: flowPassword,
+          turnstileToken: `mock-turnstile-ok-${randomUUID()}`,
+        }),
+      });
+      assert.equal(su.status, 200, `v1 signup failed for ${email}`);
+    }
+
+    // 2) Verify email URL from mock email opens App Router page with 200 & private, no-store,
+    // does NOT consume token on GET, and completes via POST /api/v1/auth/verify-email
+    const ownerVerifyUrl = readLatestMockEmailUrl(ownerEmail, "verification");
+    assert.ok(
+      ownerVerifyUrl.startsWith(`${baseUrlB}/v1/auth/verify-email?token=`),
+      `Unexpected verify URL: ${ownerVerifyUrl}`
+    );
+    const ownerVerifyToken = new URL(ownerVerifyUrl).searchParams.get("token");
+    assert.ok(ownerVerifyToken);
+
+    const getVerifyPage = await fetch(ownerVerifyUrl);
+    assert.equal(getVerifyPage.status, 200, "GET verification email URL must return 200 (not 404)");
+    assert.equal(
+      getVerifyPage.headers.get("cache-control"),
+      "private, no-store",
+      "Verification page must return Cache-Control: private, no-store"
+    );
+    const verifyHtml = await getVerifyPage.text();
+    assert.match(verifyHtml, /data-v1-page="verify-email"/);
+    assert.match(verifyHtml, /data-v1-has-token="true"/);
+
+    // Scanner-safe guarantee: GET did NOT consume the token (sign-in still blocked 403)
+    const ownerPreVerifySignin = await fetch(`${baseUrlB}/api/v1/auth/sign-in`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrlB },
+      body: JSON.stringify({ email: ownerEmail, password: flowPassword }),
+    });
+    assert.equal(ownerPreVerifySignin.status, 403);
+
+    // GET on /api/v1/auth/verify-email must also reject with 405 without consuming
+    const apiGetVerify = await fetch(
+      `${baseUrlB}/api/v1/auth/verify-email?token=${encodeURIComponent(ownerVerifyToken)}`
+    );
+    assert.equal(apiGetVerify.status, 405);
+
+    // POST completes verification for owner & invitee
+    const postOwnerVerify = await fetch(`${baseUrlB}/api/v1/auth/verify-email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrlB },
+      body: JSON.stringify({ token: ownerVerifyToken }),
+    });
+    assert.equal(postOwnerVerify.status, 200);
+    assert.equal((await postOwnerVerify.json()).verified, true);
+
+    const inviteeVerifyUrl = readLatestMockEmailUrl(inviteeEmail, "verification");
+    const inviteeVerifyToken = new URL(inviteeVerifyUrl).searchParams.get("token");
+    const postInviteeVerify = await fetch(`${baseUrlB}/api/v1/auth/verify-email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrlB },
+      body: JSON.stringify({ token: inviteeVerifyToken }),
+    });
+    assert.equal(postInviteeVerify.status, 200);
+
+    // 3) Owner signs in, creates Team workspace, and invites invitee
+    const ownerSignin = await fetch(`${baseUrlB}/api/v1/auth/sign-in`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrlB },
+      body: JSON.stringify({ email: ownerEmail, password: flowPassword }),
+    });
+    assert.equal(ownerSignin.status, 200);
+    const ownerCookie = extractCookieHeader(ownerSignin);
+
+    const inviteeSignin = await fetch(`${baseUrlB}/api/v1/auth/sign-in`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: baseUrlB },
+      body: JSON.stringify({ email: inviteeEmail, password: flowPassword }),
+    });
+    assert.equal(inviteeSignin.status, 200);
+    const inviteeCookie = extractCookieHeader(inviteeSignin);
+
+    const createTeamRes = await fetch(`${baseUrlB}/api/v1/workspaces`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+        Cookie: ownerCookie,
+      },
+      body: JSON.stringify({ name: "Smoke Team Agency" }),
+    });
+    assert.equal(createTeamRes.status, 201);
+    const smokeTeamId = (await createTeamRes.json()).workspace.id;
+
+    const createInviteRes = await fetch(
+      `${baseUrlB}/api/v1/workspaces/${smokeTeamId}/invites`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: baseUrlB,
+          Cookie: ownerCookie,
+        },
+        body: JSON.stringify({ email: inviteeEmail, role: "kol" }),
+      }
+    );
+    assert.equal(createInviteRes.status, 201);
+
+    // 4) GET the exact invite URL from email -> 200 (not 404), private/no-store, non-consuming
+    const inviteUrl = readLatestMockEmailUrl(inviteeEmail, "workspace_invite");
+    assert.ok(
+      inviteUrl.startsWith(`${baseUrlB}/v1/invites/accept?token=`),
+      `Unexpected invite URL: ${inviteUrl}`
+    );
+    const inviteToken = new URL(inviteUrl).searchParams.get("token");
+    assert.ok(inviteToken);
+
+    const getInvitePage = await fetch(inviteUrl, {
+      headers: { Cookie: inviteeCookie },
+    });
+    assert.equal(getInvitePage.status, 200, "GET invite email URL must return 200 (not 404)");
+    assert.equal(
+      getInvitePage.headers.get("cache-control"),
+      "private, no-store",
+      "Invite page must return Cache-Control: private, no-store"
+    );
+    const inviteHtml = await getInvitePage.text();
+    assert.match(inviteHtml, /data-v1-page="accept-invite"/);
+    assert.match(inviteHtml, /data-v1-has-token="true"/);
+
+    // Scanner-safe guarantee: GET did NOT accept the invite (context still 404)
+    const preAcceptCtx = await fetch(
+      `${baseUrlB}/api/v1/workspaces/${smokeTeamId}/context`,
+      { headers: { Cookie: inviteeCookie } }
+    );
+    assert.equal(preAcceptCtx.status, 404);
+
+    // POST /api/v1/invites/accept finishes the flow
+    const postAccept = await fetch(`${baseUrlB}/api/v1/invites/accept`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+        Cookie: inviteeCookie,
+      },
+      body: JSON.stringify({ token: inviteToken }),
+    });
+    assert.equal(postAccept.status, 200);
+    assert.equal((await postAccept.json()).workspaceId, smokeTeamId);
+
+    const postAcceptCtx = await fetch(
+      `${baseUrlB}/api/v1/workspaces/${smokeTeamId}/context`,
+      { headers: { Cookie: inviteeCookie } }
+    );
+    assert.equal(postAcceptCtx.status, 200);
+    assert.equal((await postAcceptCtx.json()).role, "kol");
+    console.log("PASS Case (f): Verify-email and invite App Router pages returned 200 (scanner-safe) and completed POST flows.");
+
     // Bonus: Verify v0 route boots cleanly without touching v0 external services
     const legacyLogin = await fetch(`${baseUrlB}/th/login`, { redirect: "manual" });
     assert.equal(legacyLogin.status, 200);

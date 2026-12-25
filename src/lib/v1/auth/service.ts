@@ -148,7 +148,7 @@ export async function handleV1Signup(
         requestId,
       });
 
-      const verifyUrl = `${baseOrigin}/api/v1/auth/verify-email?token=${encodeURIComponent(issued.token)}`;
+      const verifyUrl = `${baseOrigin}/v1/auth/verify-email?token=${encodeURIComponent(issued.token)}`;
       const emailAdapter = options?.emailAdapter ?? createEmailAdapter(bindings);
       const sendResult = await emailAdapter.sendVerificationEmail({
         to: emailNormalized,
@@ -207,17 +207,18 @@ export async function handleV1VerifyEmail(
   const nowMs = options?.nowMs ?? Date.now();
 
   try {
-    let token: string | null = null;
-
-    if (request.method.toUpperCase() === "GET") {
-      const url = new URL(request.url);
-      token = url.searchParams.get("token");
-    } else {
-      assertTrustedOrigin(request, bindings, requestId);
-      const body = await readJsonObjectBody(request, requestId);
-      assertNoForbiddenFields(body, requestId);
-      token = typeof body.token === "string" ? body.token : null;
+    // Never consume single-use verification tokens on GET (protects against email link scanners).
+    if (request.method.toUpperCase() !== "POST") {
+      return jsonNoStore(
+        { ok: false, code: "INVALID_INPUT", requestId },
+        { status: 405, headers: { Allow: "POST" } }
+      );
     }
+
+    assertTrustedOrigin(request, bindings, requestId);
+    const body = await readJsonObjectBody(request, requestId);
+    assertNoForbiddenFields(body, requestId);
+    const token = typeof body.token === "string" ? body.token : null;
 
     if (!token || token.trim().length === 0) {
       throw new DalError(401, "INVALID_TOKEN", requestId);
@@ -285,7 +286,7 @@ export async function handleV1ResendVerification(
       });
 
       const baseOrigin = new URL(bindings.betterAuthUrl).origin;
-      const verifyUrl = `${baseOrigin}/api/v1/auth/verify-email?token=${encodeURIComponent(issued.token)}`;
+      const verifyUrl = `${baseOrigin}/v1/auth/verify-email?token=${encodeURIComponent(issued.token)}`;
       const emailAdapter = options?.emailAdapter ?? createEmailAdapter(bindings);
       const sendResult = await emailAdapter.sendVerificationEmail({
         to: emailNormalized,

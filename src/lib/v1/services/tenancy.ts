@@ -3,11 +3,13 @@ import type { StrictVerifiedIdentity } from "@/lib/v1/auth/identity-adapter";
 import { isValidNormalizedEmail, normalizeEmail } from "@/lib/v1/auth/normalize";
 import { buildAuditEventStatement } from "@/lib/v1/dal/audit";
 import {
+  ACTIVE_USER_EXISTS_SQL,
   ACTIVE_WORKSPACE_EXISTS_SQL,
   buildActiveMemberWithRolesSql,
   buildBatchGuardStatement,
   buildInvariantGuardStatement,
   executeGuardedBatch,
+  isBatchGuardFailureMessage,
 } from "@/lib/v1/dal/batch";
 import { assertNoForbiddenFields, DalError } from "@/lib/v1/dal/errors";
 import {
@@ -145,8 +147,40 @@ interface PersonalWorkspaceIdRow {
 
 interface MutationReplayRow {
   payload_hash: string;
+  resource_id: string | null;
   result_json: string | null;
   expires_at: number;
+}
+
+async function assertWorkspaceReplayAccess(
+  db: D1Database,
+  workspaceId: string,
+  userId: string,
+  requestId: string
+): Promise<void> {
+  let row: { user_state: string; workspace_state: string; member_state: string } | null;
+  try {
+    row = await db
+      .prepare(
+        `SELECT u.state AS user_state, w.state AS workspace_state, m.state AS member_state
+         FROM users u
+         INNER JOIN workspaces w ON w.id = ?
+         INNER JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = u.id
+         WHERE u.id = ?
+         LIMIT 1`
+      )
+      .bind(workspaceId, userId)
+      .first<{ user_state: string; workspace_state: string; member_state: string }>();
+  } catch {
+    throw new DalError(503, "SERVICE_UNAVAILABLE", requestId);
+  }
+
+  if (!row || row.user_state !== "active") {
+    throw new DalError(403, "USER_SUSPENDED", requestId);
+  }
+  if (row.workspace_state !== "active" || row.member_state !== "active") {
+    throw new DalError(404, "NOT_FOUND", requestId);
+  }
 }
 
 /**
@@ -222,7 +256,7 @@ export async function createTeamWorkspace(
     try {
       existing = await bindings.db
         .prepare(
-          `SELECT payload_hash, result_json, expires_at
+          `SELECT payload_hash, resource_id, result_json, expires_at
            FROM mutation_requests
            WHERE workspace_id = ? AND user_id = ? AND operation = ? AND request_key = ?
            LIMIT 1`
@@ -236,6 +270,14 @@ export async function createTeamWorkspace(
     if (existing && existing.expires_at > nowMs) {
       if (existing.payload_hash !== payloadHash) {
         throw new DalError(409, "IDEMPOTENCY_PAYLOAD_MISMATCH", requestId);
+      }
+      if (existing.resource_id) {
+        await assertWorkspaceReplayAccess(
+          bindings.db,
+          existing.resource_id,
+          identity.domainUserId,
+          requestId
+        );
       }
       if (existing.result_json) {
         const saved = JSON.parse(existing.result_json) as WorkspaceSummaryDto;
@@ -349,16 +391,24 @@ export async function createTeamWorkspace(
     if (/UNIQUE constraint failed/i.test(msg) && requestKey && personalWs) {
       const winner = await bindings.db
         .prepare(
-          `SELECT payload_hash, result_json
+          `SELECT payload_hash, resource_id, result_json
            FROM mutation_requests
            WHERE workspace_id = ? AND user_id = ? AND operation = ? AND request_key = ?
            LIMIT 1`
         )
         .bind(personalWs.id, identity.domainUserId, operation, requestKey)
-        .first<{ payload_hash: string; result_json: string | null }>();
+        .first<{ payload_hash: string; resource_id: string | null; result_json: string | null }>();
       if (winner) {
         if (winner.payload_hash !== payloadHash) {
           throw new DalError(409, "IDEMPOTENCY_PAYLOAD_MISMATCH", requestId);
+        }
+        if (winner.resource_id) {
+          await assertWorkspaceReplayAccess(
+            bindings.db,
+            winner.resource_id,
+            identity.domainUserId,
+            requestId
+          );
         }
         if (winner.result_json) {
           return {
@@ -369,7 +419,7 @@ export async function createTeamWorkspace(
       }
       throw new DalError(409, "CONFLICT", requestId);
     }
-    if (/CHECK constraint failed:\s*success/i.test(msg)) {
+    if (isBatchGuardFailureMessage(msg)) {
       throw new DalError(403, "USER_SUSPENDED", requestId);
     }
     throw new DalError(503, "SERVICE_UNAVAILABLE", requestId);
@@ -915,7 +965,7 @@ export async function acceptWorkspaceInvite(
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    if (/CHECK constraint failed:\s*success/i.test(msg)) {
+    if (isBatchGuardFailureMessage(msg)) {
       throw new DalError(409, "INVITE_ALREADY_USED", requestId);
     }
     throw new DalError(503, "SERVICE_UNAVAILABLE", requestId);
@@ -1210,7 +1260,7 @@ export async function transferWorkspaceOwner(
   await executeGuardedBatch(
     scope,
     [
-      // Step 1: Demote current owner ONLY IF workspace is active team and target is active non-owner.
+      // Step 1: Demote current owner ONLY IF actor & target users are active, workspace is active team, and target is active non-owner.
       scope.bindings.db
         .prepare(
           `UPDATE workspace_members
@@ -1219,6 +1269,8 @@ export async function transferWorkspaceOwner(
              AND user_id = ?
              AND role = 'owner'
              AND state = 'active'
+             AND ${ACTIVE_USER_EXISTS_SQL}
+             AND ${ACTIVE_USER_EXISTS_SQL}
              AND EXISTS (SELECT 1 FROM workspaces WHERE id = ? AND kind = 'team' AND state = 'active')
              AND EXISTS (
                SELECT 1 FROM workspace_members
@@ -1230,6 +1282,8 @@ export async function transferWorkspaceOwner(
           nowMs,
           scope.workspaceId,
           scope.userId,
+          scope.userId,
+          newOwnerUserId,
           scope.workspaceId,
           scope.workspaceId,
           newOwnerUserId
@@ -1240,7 +1294,7 @@ export async function transferWorkspaceOwner(
         expectedChanges: 1,
         nowMs,
       }),
-      // Step 2: Promote target active member to owner.
+      // Step 2: Promote target active member to owner (only while target user is active).
       scope.bindings.db
         .prepare(
           `UPDATE workspace_members
@@ -1248,9 +1302,10 @@ export async function transferWorkspaceOwner(
            WHERE workspace_id = ?
              AND user_id = ?
              AND state = 'active'
-             AND role != 'owner'`
+             AND role != 'owner'
+             AND ${ACTIVE_USER_EXISTS_SQL}`
         )
-        .bind(nowMs, scope.workspaceId, newOwnerUserId),
+        .bind(nowMs, scope.workspaceId, newOwnerUserId, newOwnerUserId),
       buildBatchGuardStatement(scope.bindings.db, {
         workspaceId: scope.workspaceId,
         requestId: scope.requestId,

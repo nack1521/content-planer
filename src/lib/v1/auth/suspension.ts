@@ -54,7 +54,10 @@ export async function suspendUserAtomic(
       db
         .prepare(
           `UPDATE users
-           SET state = 'suspended', updated_at = ?, version = version + 1
+           SET state = 'suspended',
+               session_epoch = session_epoch + 1,
+               updated_at = ?,
+               version = version + 1
            WHERE id = ?`
         )
         .bind(nowMs, target.id),
@@ -137,7 +140,10 @@ export async function unsuspendUserAtomic(
       db
         .prepare(
           `UPDATE users
-           SET state = 'active', updated_at = ?, version = version + 1
+           SET state = 'active',
+               session_epoch = session_epoch + 1,
+               updated_at = ?,
+               version = version + 1
            WHERE id = ?`
         )
         .bind(nowMs, target.id),

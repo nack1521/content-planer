@@ -42,10 +42,9 @@ function hashKey(raw: string): string {
   return createHash("sha256").update(raw).digest("hex").slice(0, 32);
 }
 
-interface BucketPayload {
+interface AtomicRateLimitRow {
+  allowed: number;
   count: number;
-  windowStartMs: number;
-  lastAttemptMs: number;
 }
 
 async function consumeBucket(
@@ -58,75 +57,83 @@ async function consumeBucket(
 ): Promise<void> {
   const nowIso = new Date(nowMs).toISOString();
   const expiresIso = new Date(nowMs + rule.windowMs).toISOString();
+  const effectiveCooldownMs = cooldownMs ?? 0;
 
-  let row: { id: string; value: string } | null;
+  // Single atomic SQLite UPSERT + RETURNING eliminates read-modify-write lost updates
+  // under concurrent Promise.all requests against D1.
+  let row: AtomicRateLimitRow | null;
   try {
     row = await db
-      .prepare("SELECT id, value FROM auth_verification WHERE identifier = ? LIMIT 1")
-      .bind(identifier)
-      .first<{ id: string; value: string }>();
-  } catch {
-    throw new DalError(503, "SERVICE_UNAVAILABLE", requestId);
-  }
-
-  let payload: BucketPayload | null = null;
-  if (row) {
-    try {
-      payload = JSON.parse(row.value) as BucketPayload;
-    } catch {
-      payload = null;
-    }
-  }
-
-  if (payload && nowMs - payload.windowStartMs < rule.windowMs) {
-    if (cooldownMs && nowMs - payload.lastAttemptMs < cooldownMs) {
-      throw new DalError(429, "RATE_LIMITED", requestId);
-    }
-    if (payload.count >= rule.maxRequests) {
-      throw new DalError(429, "RATE_LIMITED", requestId);
-    }
-
-    const updated: BucketPayload = {
-      count: payload.count + 1,
-      windowStartMs: payload.windowStartMs,
-      lastAttemptMs: nowMs,
-    };
-
-    try {
-      await db
-        .prepare(
-          `UPDATE auth_verification
-           SET value = ?, expiresAt = ?, updatedAt = ?
-           WHERE id = ?`
-        )
-        .bind(JSON.stringify(updated), expiresIso, nowIso, row!.id)
-        .run();
-    } catch {
-      throw new DalError(503, "SERVICE_UNAVAILABLE", requestId);
-    }
-    return;
-  }
-
-  const fresh: BucketPayload = {
-    count: 1,
-    windowStartMs: nowMs,
-    lastAttemptMs: nowMs,
-  };
-
-  try {
-    await db
       .prepare(
         `INSERT INTO auth_verification (id, identifier, value, expiresAt, createdAt, updatedAt)
-         VALUES (?, ?, ?, ?, ?, ?)
+         VALUES (
+           ?,
+           ?,
+           json_object('count', 1, 'windowStartMs', ?, 'lastAttemptMs', ?, 'allowed', 1),
+           ?,
+           ?,
+           ?
+         )
          ON CONFLICT(id) DO UPDATE SET
-           value = excluded.value,
-           expiresAt = excluded.expiresAt,
-           updatedAt = excluded.updatedAt`
+           expiresAt = CASE
+             WHEN json_valid(auth_verification.value) = 1
+              AND (? - CAST(COALESCE(json_extract(auth_verification.value, '$.windowStartMs'), 0) AS INTEGER)) < ?
+             THEN auth_verification.expiresAt
+             ELSE excluded.expiresAt
+           END,
+           value = CASE
+             WHEN json_valid(auth_verification.value) = 1
+              AND (? - CAST(COALESCE(json_extract(auth_verification.value, '$.windowStartMs'), 0) AS INTEGER)) < ?
+             THEN CASE
+               WHEN (? > 0 AND (? - CAST(COALESCE(json_extract(auth_verification.value, '$.lastAttemptMs'), 0) AS INTEGER)) < ?)
+                 OR CAST(COALESCE(json_extract(auth_verification.value, '$.count'), 0) AS INTEGER) >= ?
+               THEN json_object(
+                 'count', CAST(COALESCE(json_extract(auth_verification.value, '$.count'), 0) AS INTEGER),
+                 'windowStartMs', CAST(COALESCE(json_extract(auth_verification.value, '$.windowStartMs'), 0) AS INTEGER),
+                 'lastAttemptMs', CAST(COALESCE(json_extract(auth_verification.value, '$.lastAttemptMs'), 0) AS INTEGER),
+                 'allowed', 0
+               )
+               ELSE json_object(
+                 'count', CAST(COALESCE(json_extract(auth_verification.value, '$.count'), 0) AS INTEGER) + 1,
+                 'windowStartMs', CAST(COALESCE(json_extract(auth_verification.value, '$.windowStartMs'), 0) AS INTEGER),
+                 'lastAttemptMs', ?,
+                 'allowed', 1
+               )
+             END
+             ELSE json_object('count', 1, 'windowStartMs', ?, 'lastAttemptMs', ?, 'allowed', 1)
+           END,
+           updatedAt = excluded.updatedAt
+         RETURNING
+           CAST(json_extract(value, '$.allowed') AS INTEGER) AS allowed,
+           CAST(json_extract(value, '$.count') AS INTEGER) AS count`
       )
-      .bind(identifier, identifier, JSON.stringify(fresh), expiresIso, nowIso, nowIso)
-      .run();
+      .bind(
+        identifier,
+        identifier,
+        nowMs,
+        nowMs,
+        expiresIso,
+        nowIso,
+        nowIso,
+        nowMs,
+        rule.windowMs,
+        nowMs,
+        rule.windowMs,
+        effectiveCooldownMs,
+        nowMs,
+        effectiveCooldownMs,
+        rule.maxRequests,
+        nowMs,
+        nowMs,
+        nowMs
+      )
+      .first<AtomicRateLimitRow>();
   } catch {
     throw new DalError(503, "SERVICE_UNAVAILABLE", requestId);
+  }
+
+  if (!row || row.allowed !== 1) {
+    throw new DalError(429, "RATE_LIMITED", requestId);
   }
 }
 

@@ -8,6 +8,11 @@
 -- 1. Identity, Workspace, Membership, Preferences, Modules, Approval Slots (§4.2)
 -- =============================================================================
 
+-- Monotonic session epoch on domain users closes login-vs-suspend races (SEC01).
+ALTER TABLE "users"
+  ADD COLUMN "session_epoch" INTEGER NOT NULL DEFAULT 1
+  CHECK (typeof("session_epoch") = 'integer' AND "session_epoch" > 0);
+
 CREATE TABLE "workspaces" (
   "id" TEXT NOT NULL PRIMARY KEY,
   "kind" TEXT NOT NULL CHECK ("kind" IN ('personal', 'team')),
@@ -18,7 +23,7 @@ CREATE TABLE "workspaces" (
   "currency" TEXT NOT NULL DEFAULT 'THB' CHECK ("currency" = 'THB'),
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   CHECK (
     ("kind" = 'personal' AND "personal_user_id" IS NOT NULL)
     OR ("kind" = 'team' AND "personal_user_id" IS NULL)
@@ -33,7 +38,7 @@ CREATE TABLE "workspace_members" (
   "joined_at" INTEGER NOT NULL,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   PRIMARY KEY ("workspace_id", "user_id")
 );
 
@@ -73,16 +78,16 @@ CREATE TABLE "user_preferences" (
   "default_platforms_json" TEXT NOT NULL DEFAULT '[]' CHECK (json_valid("default_platforms_json")),
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0)
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0)
 );
 
 CREATE TABLE "member_preferences" (
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "user_id" TEXT NOT NULL,
-  "sidebar_collapsed" INTEGER NOT NULL DEFAULT 0 CHECK ("sidebar_collapsed" IN (0, 1)),
+  "sidebar_collapsed" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("sidebar_collapsed") = 'integer' AND "sidebar_collapsed" IN (0, 1)),
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   PRIMARY KEY ("workspace_id", "user_id"),
   FOREIGN KEY ("workspace_id", "user_id") REFERENCES "workspace_members" ("workspace_id", "user_id") ON DELETE RESTRICT
 );
@@ -90,11 +95,11 @@ CREATE TABLE "member_preferences" (
 CREATE TABLE "workspace_modules" (
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "module_key" TEXT NOT NULL CHECK ("module_key" IN ('summary', 'planner', 'tasks', 'calendar', 'ideas', 'jobs', 'items', 'expenses', 'finance')),
-  "enabled" INTEGER NOT NULL DEFAULT 1 CHECK ("enabled" IN (0, 1)),
+  "enabled" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("enabled") = 'integer' AND "enabled" IN (0, 1)),
   "updated_by" TEXT NOT NULL REFERENCES "users" ("id") ON DELETE RESTRICT,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   PRIMARY KEY ("workspace_id", "module_key")
 );
 
@@ -103,12 +108,12 @@ CREATE INDEX "idx_workspace_modules_updated_by"
 
 CREATE TABLE "approval_slots" (
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
-  "slot" INTEGER NOT NULL CHECK ("slot" IN (1, 2)),
+  "slot" INTEGER NOT NULL CHECK (typeof("slot") = 'integer' AND "slot" IN (1, 2)),
   "primary_user_id" TEXT NOT NULL,
   "backup_user_id" TEXT,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   PRIMARY KEY ("workspace_id", "slot"),
   CHECK ("backup_user_id" IS NULL OR "primary_user_id" != "backup_user_id"),
   FOREIGN KEY ("workspace_id", "primary_user_id") REFERENCES "workspace_members" ("workspace_id", "user_id") ON DELETE RESTRICT,
@@ -138,7 +143,7 @@ CREATE TABLE "files" (
   "purpose" TEXT NOT NULL CHECK ("purpose" IN ('item_image', 'expense_slip', 'invoice', 'receive')),
   "original_name" TEXT NOT NULL,
   "mime" TEXT NOT NULL,
-  "size_bytes" INTEGER NOT NULL CHECK ("size_bytes" > 0 AND "size_bytes" <= 104857600),
+  "size_bytes" INTEGER NOT NULL CHECK (typeof("size_bytes") = 'integer' AND "size_bytes" > 0 AND "size_bytes" <= 104857600),
   "source_sha256" TEXT NOT NULL,
   "object_key" TEXT NOT NULL UNIQUE,
   "state" TEXT NOT NULL DEFAULT 'quarantined' CHECK ("state" IN ('quarantined', 'processing', 'ready', 'rejected', 'deleted')),
@@ -162,8 +167,8 @@ CREATE INDEX "idx_files_uploader"
 CREATE TABLE "number_counters" (
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "kind" TEXT NOT NULL CHECK ("kind" IN ('job', 'content', 'item')),
-  "year" INTEGER NOT NULL CHECK ("year" >= 0),
-  "next_value" INTEGER NOT NULL CHECK ("next_value" > 0),
+  "year" INTEGER NOT NULL CHECK (typeof("year") = 'integer' AND "year" >= 0),
+  "next_value" INTEGER NOT NULL CHECK (typeof("next_value") = 'integer' AND "next_value" > 0),
   PRIMARY KEY ("workspace_id", "kind", "year")
 );
 
@@ -173,12 +178,12 @@ CREATE TABLE "content_pillars" (
   "name_th" TEXT NOT NULL CHECK (length(trim("name_th")) > 0),
   "name_en" TEXT NOT NULL CHECK (length(trim("name_en")) > 0),
   "color_token" TEXT NOT NULL,
-  "sort_order" INTEGER NOT NULL DEFAULT 0,
+  "sort_order" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("sort_order") = 'integer'),
   "created_by" TEXT NOT NULL REFERENCES "users" ("id") ON DELETE RESTRICT,
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id"),
   UNIQUE ("workspace_id", "name_th"),
   UNIQUE ("workspace_id", "name_en")
@@ -196,12 +201,12 @@ CREATE TABLE "jobs" (
   "title" TEXT NOT NULL CHECK (length(trim("title")) > 0),
   "brand" TEXT,
   "mode" TEXT NOT NULL DEFAULT 'online' CHECK ("mode" IN ('online', 'offline')),
-  "clip_count" INTEGER NOT NULL DEFAULT 0 CHECK ("clip_count" >= 0),
-  "post_count" INTEGER NOT NULL DEFAULT 0 CHECK ("post_count" >= 0),
+  "clip_count" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("clip_count") = 'integer' AND "clip_count" >= 0),
+  "post_count" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("post_count") = 'integer' AND "post_count" >= 0),
   "description" TEXT,
   "brief_url" TEXT,
   "location" TEXT,
-  "budget_satang" INTEGER NOT NULL DEFAULT 0 CHECK ("budget_satang" >= 0 AND "budget_satang" <= 9000000000000),
+  "budget_satang" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("budget_satang") = 'integer' AND "budget_satang" >= 0 AND "budget_satang" <= 9000000000000),
   "terms" TEXT,
   "private_notes" TEXT,
   "status" TEXT NOT NULL DEFAULT 'new' CHECK ("status" IN ('new', 'needs_info', 'accepted', 'declined', 'completed', 'cancelled')),
@@ -215,7 +220,7 @@ CREATE TABLE "jobs" (
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id"),
   UNIQUE ("workspace_id", "code")
 );
@@ -232,12 +237,12 @@ CREATE TABLE "job_assignments" (
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "job_id" TEXT NOT NULL,
   "user_id" TEXT NOT NULL,
-  "fee_satang" INTEGER NOT NULL DEFAULT 0 CHECK ("fee_satang" >= 0 AND "fee_satang" <= 9000000000000),
+  "fee_satang" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("fee_satang") = 'integer' AND "fee_satang" >= 0 AND "fee_satang" <= 9000000000000),
   "state" TEXT NOT NULL DEFAULT 'active' CHECK ("state" IN ('active', 'removed')),
   "assigned_by" TEXT NOT NULL REFERENCES "users" ("id") ON DELETE RESTRICT,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id"),
   UNIQUE ("workspace_id", "job_id", "user_id"),
   FOREIGN KEY ("workspace_id", "job_id") REFERENCES "jobs" ("workspace_id", "id") ON DELETE RESTRICT,
@@ -264,10 +269,10 @@ CREATE TABLE "content_items" (
   "content_type" TEXT NOT NULL DEFAULT 'other' CHECK ("content_type" IN ('ootd', 'review', 'grwm', 'event', 'other')),
   "media_kind" TEXT NOT NULL DEFAULT 'video' CHECK ("media_kind" IN ('video', 'photo', 'mixed')),
   "status" TEXT NOT NULL DEFAULT 'idea' CHECK ("status" IN ('idea', 'researching', 'scripting', 'recording', 'editing', 'reviewing', 'scheduled', 'published')),
-  "progress" INTEGER NOT NULL DEFAULT 0 CHECK ("progress" >= 0 AND "progress" <= 100),
+  "progress" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("progress") = 'integer' AND "progress" >= 0 AND "progress" <= 100),
   "publish_date" TEXT,
   "publish_at" INTEGER,
-  "publish_time_known" INTEGER NOT NULL DEFAULT 0 CHECK ("publish_time_known" IN (0, 1)),
+  "publish_time_known" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("publish_time_known") = 'integer' AND "publish_time_known" IN (0, 1)),
   "product_received_date" TEXT,
   "shoot_date" TEXT,
   "edit_date" TEXT,
@@ -281,7 +286,7 @@ CREATE TABLE "content_items" (
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   CHECK (
     ("publish_time_known" = 0 AND "publish_at" IS NULL)
     OR ("publish_time_known" = 1 AND "publish_date" IS NOT NULL AND "publish_at" IS NOT NULL)
@@ -314,11 +319,11 @@ CREATE TABLE "content_links" (
   "platform" TEXT CHECK ("platform" IS NULL OR "platform" IN ('tiktok', 'instagram', 'youtube', 'facebook', 'x')),
   "url" TEXT NOT NULL,
   "label" TEXT,
-  "sort_order" INTEGER NOT NULL DEFAULT 0 CHECK ("sort_order" >= 0 AND "sort_order" <= 10000),
+  "sort_order" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("sort_order") = 'integer' AND "sort_order" >= 0 AND "sort_order" <= 10000),
   "created_by" TEXT NOT NULL REFERENCES "users" ("id") ON DELETE RESTRICT,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id"),
   FOREIGN KEY ("workspace_id", "content_id") REFERENCES "content_items" ("workspace_id", "id") ON DELETE RESTRICT
 );
@@ -343,7 +348,7 @@ CREATE TABLE "production_tasks" (
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id"),
   FOREIGN KEY ("workspace_id", "content_id") REFERENCES "content_items" ("workspace_id", "id") ON DELETE RESTRICT,
   FOREIGN KEY ("workspace_id", "assigned_to") REFERENCES "workspace_members" ("workspace_id", "user_id") ON DELETE RESTRICT
@@ -367,7 +372,7 @@ CREATE TABLE "reference_accounts" (
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id")
 );
 
@@ -391,7 +396,7 @@ CREATE TABLE "items" (
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id"),
   UNIQUE ("workspace_id", "code"),
   FOREIGN KEY ("workspace_id", "owner_user_id") REFERENCES "workspace_members" ("workspace_id", "user_id") ON DELETE RESTRICT,
@@ -411,7 +416,7 @@ CREATE TABLE "content_items_items" (
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "content_id" TEXT NOT NULL,
   "item_id" TEXT NOT NULL,
-  "quantity" INTEGER NOT NULL DEFAULT 1 CHECK ("quantity" > 0),
+  "quantity" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("quantity") = 'integer' AND "quantity" > 0),
   PRIMARY KEY ("workspace_id", "content_id", "item_id"),
   FOREIGN KEY ("workspace_id", "content_id") REFERENCES "content_items" ("workspace_id", "id") ON DELETE RESTRICT,
   FOREIGN KEY ("workspace_id", "item_id") REFERENCES "items" ("workspace_id", "id") ON DELETE RESTRICT
@@ -424,8 +429,8 @@ CREATE TABLE "submissions" (
   "id" TEXT NOT NULL PRIMARY KEY,
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "content_id" TEXT NOT NULL,
-  "revision" INTEGER NOT NULL CHECK ("revision" > 0),
-  "content_version" INTEGER NOT NULL CHECK ("content_version" > 0),
+  "revision" INTEGER NOT NULL CHECK (typeof("revision") = 'integer' AND "revision" > 0),
+  "content_version" INTEGER NOT NULL CHECK (typeof("content_version") = 'integer' AND "content_version" > 0),
   "url" TEXT NOT NULL,
   "note" TEXT,
   "submitted_by" TEXT NOT NULL REFERENCES "users" ("id") ON DELETE RESTRICT,
@@ -467,12 +472,12 @@ CREATE TABLE "expenses" (
   "content_id" TEXT,
   "category" TEXT NOT NULL CHECK ("category" IN ('management', 'item', 'commission', 'other')),
   "requester_id" TEXT NOT NULL,
-  "amount_satang" INTEGER NOT NULL CHECK ("amount_satang" > 0 AND "amount_satang" <= 9000000000000),
+  "amount_satang" INTEGER NOT NULL CHECK (typeof("amount_satang") = 'integer' AND "amount_satang" > 0 AND "amount_satang" <= 9000000000000),
   "currency" TEXT NOT NULL DEFAULT 'THB' CHECK ("currency" = 'THB'),
   "payee" TEXT NOT NULL CHECK (length(trim("payee")) > 0),
   "description" TEXT,
   "status" TEXT NOT NULL DEFAULT 'draft' CHECK ("status" IN ('draft', 'pending', 'approved', 'rejected', 'paid', 'void')),
-  "revision" INTEGER NOT NULL DEFAULT 1 CHECK ("revision" > 0),
+  "revision" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("revision") = 'integer' AND "revision" > 0),
   "slip_file_id" TEXT,
   "paid_at" INTEGER,
   "void_reason" TEXT,
@@ -481,7 +486,7 @@ CREATE TABLE "expenses" (
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id"),
   FOREIGN KEY ("workspace_id", "content_id") REFERENCES "content_items" ("workspace_id", "id") ON DELETE RESTRICT,
   FOREIGN KEY ("workspace_id", "requester_id") REFERENCES "workspace_members" ("workspace_id", "user_id") ON DELETE RESTRICT,
@@ -506,8 +511,8 @@ CREATE TABLE "expense_revision_slots" (
   "id" TEXT NOT NULL PRIMARY KEY,
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "expense_id" TEXT NOT NULL,
-  "revision" INTEGER NOT NULL CHECK ("revision" > 0),
-  "slot" INTEGER NOT NULL CHECK ("slot" IN (1, 2)),
+  "revision" INTEGER NOT NULL CHECK (typeof("revision") = 'integer' AND "revision" > 0),
+  "slot" INTEGER NOT NULL CHECK (typeof("slot") = 'integer' AND "slot" IN (1, 2)),
   "primary_user_id" TEXT NOT NULL,
   "backup_user_id" TEXT,
   "created_at" INTEGER NOT NULL,
@@ -528,8 +533,8 @@ CREATE TABLE "expense_approvals" (
   "id" TEXT NOT NULL PRIMARY KEY,
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "expense_id" TEXT NOT NULL,
-  "revision" INTEGER NOT NULL CHECK ("revision" > 0),
-  "slot" INTEGER NOT NULL CHECK ("slot" IN (1, 2)),
+  "revision" INTEGER NOT NULL CHECK (typeof("revision") = 'integer' AND "revision" > 0),
+  "slot" INTEGER NOT NULL CHECK (typeof("slot") = 'integer' AND "slot" IN (1, 2)),
   "approver_id" TEXT NOT NULL,
   "decision" TEXT NOT NULL CHECK ("decision" IN ('approved', 'rejected')),
   "comment" TEXT,
@@ -549,9 +554,9 @@ CREATE TABLE "finances" (
   "id" TEXT NOT NULL PRIMARY KEY,
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "content_id" TEXT NOT NULL,
-  "fee_satang" INTEGER NOT NULL DEFAULT 0 CHECK ("fee_satang" >= 0 AND "fee_satang" <= 9000000000000),
-  "commission_income_satang" INTEGER NOT NULL DEFAULT 0 CHECK ("commission_income_satang" >= 0 AND "commission_income_satang" <= 9000000000000),
-  "withholding_bps" INTEGER NOT NULL DEFAULT 300 CHECK ("withholding_bps" IN (0, 300)),
+  "fee_satang" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("fee_satang") = 'integer' AND "fee_satang" >= 0 AND "fee_satang" <= 9000000000000),
+  "commission_income_satang" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("commission_income_satang") = 'integer' AND "commission_income_satang" >= 0 AND "commission_income_satang" <= 9000000000000),
+  "withholding_bps" INTEGER NOT NULL DEFAULT 300 CHECK (typeof("withholding_bps") = 'integer' AND "withholding_bps" IN (0, 300)),
   "withholding_base" TEXT NOT NULL DEFAULT 'fee' CHECK ("withholding_base" IN ('fee', 'fee_and_commission')),
   "due_date" TEXT,
   "invoice_file_id" TEXT,
@@ -559,7 +564,7 @@ CREATE TABLE "finances" (
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id"),
   UNIQUE ("workspace_id", "content_id"),
   FOREIGN KEY ("workspace_id", "content_id") REFERENCES "content_items" ("workspace_id", "id") ON DELETE RESTRICT,
@@ -577,7 +582,7 @@ CREATE TABLE "finance_receipts" (
   "id" TEXT NOT NULL PRIMARY KEY,
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "finance_id" TEXT NOT NULL,
-  "amount_satang" INTEGER NOT NULL CHECK ("amount_satang" > 0 AND "amount_satang" <= 9000000000000),
+  "amount_satang" INTEGER NOT NULL CHECK (typeof("amount_satang") = 'integer' AND "amount_satang" > 0 AND "amount_satang" <= 9000000000000),
   "received_date" TEXT NOT NULL,
   "receive_file_id" TEXT,
   "recorded_by" TEXT NOT NULL REFERENCES "users" ("id") ON DELETE RESTRICT,
@@ -629,7 +634,7 @@ CREATE TABLE "saved_views" (
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   CHECK (("visibility" = 'private' AND "owner_user_id" IS NOT NULL) OR "visibility" = 'workspace'),
   UNIQUE ("workspace_id", "id"),
   FOREIGN KEY ("workspace_id", "owner_user_id") REFERENCES "workspace_members" ("workspace_id", "user_id") ON DELETE RESTRICT
@@ -645,6 +650,8 @@ CREATE UNIQUE INDEX "uq_saved_views_workspace"
 
 CREATE INDEX "idx_saved_views_ws_module_vis_id"
   ON "saved_views" ("workspace_id", "module_key", "visibility", "id");
+CREATE INDEX "idx_saved_views_ws_owner"
+  ON "saved_views" ("workspace_id", "owner_user_id");
 CREATE INDEX "idx_saved_views_created_by"
   ON "saved_views" ("created_by");
 
@@ -653,7 +660,7 @@ CREATE TABLE "favourites" (
   "user_id" TEXT NOT NULL,
   "target_type" TEXT NOT NULL CHECK ("target_type" IN ('view', 'job', 'content')),
   "target_id" TEXT NOT NULL,
-  "sort_order" INTEGER NOT NULL DEFAULT 0,
+  "sort_order" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("sort_order") = 'integer'),
   PRIMARY KEY ("workspace_id", "user_id", "target_type", "target_id"),
   FOREIGN KEY ("workspace_id", "user_id") REFERENCES "workspace_members" ("workspace_id", "user_id") ON DELETE RESTRICT
 );
@@ -672,7 +679,7 @@ CREATE TABLE "templates" (
   "archived_at" INTEGER,
   "created_at" INTEGER NOT NULL,
   "updated_at" INTEGER NOT NULL,
-  "version" INTEGER NOT NULL DEFAULT 1 CHECK ("version" > 0),
+  "version" INTEGER NOT NULL DEFAULT 1 CHECK (typeof("version") = 'integer' AND "version" > 0),
   UNIQUE ("workspace_id", "id")
 );
 
@@ -725,7 +732,7 @@ CREATE TABLE "outbox_events" (
   "recipient_user_id" TEXT REFERENCES "users" ("id") ON DELETE RESTRICT,
   "payload_json" TEXT NOT NULL DEFAULT '{}' CHECK (json_valid("payload_json")),
   "state" TEXT NOT NULL DEFAULT 'pending' CHECK ("state" IN ('pending', 'delivered', 'failed')),
-  "attempts" INTEGER NOT NULL DEFAULT 0 CHECK ("attempts" >= 0),
+  "attempts" INTEGER NOT NULL DEFAULT 0 CHECK (typeof("attempts") = 'integer' AND "attempts" >= 0),
   "next_attempt_at" INTEGER NOT NULL,
   "created_at" INTEGER NOT NULL,
   UNIQUE ("workspace_id", "id"),
@@ -744,8 +751,8 @@ CREATE TABLE "feature_flag_changes" (
   "environment" TEXT NOT NULL CHECK ("environment" IN ('preview', 'production')),
   "workspace_id" TEXT REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "flag_key" TEXT NOT NULL,
-  "enabled" INTEGER NOT NULL CHECK ("enabled" IN (0, 1)),
-  "revision" INTEGER NOT NULL CHECK ("revision" > 0),
+  "enabled" INTEGER NOT NULL CHECK (typeof("enabled") = 'integer' AND "enabled" IN (0, 1)),
+  "revision" INTEGER NOT NULL CHECK (typeof("revision") = 'integer' AND "revision" > 0),
   "actor_user_id" TEXT NOT NULL REFERENCES "users" ("id") ON DELETE RESTRICT,
   "applied_at" INTEGER,
   "created_at" INTEGER NOT NULL,
@@ -756,6 +763,8 @@ CREATE INDEX "idx_feature_flag_changes_env_ws_key_rev"
   ON "feature_flag_changes" ("environment", "workspace_id", "flag_key", "revision");
 CREATE INDEX "idx_feature_flag_changes_actor"
   ON "feature_flag_changes" ("actor_user_id");
+CREATE INDEX "idx_feature_flag_changes_ws"
+  ON "feature_flag_changes" ("workspace_id");
 
 CREATE TABLE "ops_commands" (
   "id" TEXT NOT NULL PRIMARY KEY,
@@ -792,7 +801,7 @@ CREATE TABLE "batch_command_guards" (
   "guard_key" TEXT NOT NULL PRIMARY KEY,
   "workspace_id" TEXT NOT NULL REFERENCES "workspaces" ("id") ON DELETE RESTRICT,
   "request_id" TEXT NOT NULL,
-  "success" INTEGER NOT NULL CHECK ("success" = 1),
+  "success" INTEGER NOT NULL CHECK (typeof("success") = 'integer' AND "success" = 1),
   "created_at" INTEGER NOT NULL
 );
 

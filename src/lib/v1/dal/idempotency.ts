@@ -35,6 +35,8 @@ function assertValidRequestKey(requestKey: string, requestId: string): string {
   return trimmed;
 }
 
+export type VerifyReplayAccessFn = (resourceId: string) => Promise<void> | void;
+
 export type IdempotencyCheckResult<T> =
   | {
       replayed: true;
@@ -57,7 +59,8 @@ interface MutationRequestRow {
 /**
  * Checks 24-hour workspace+user+operation+key idempotency window (SEC15).
  * Must always be called AFTER resolveScope() so revoked/unauthorized callers
- * never receive a replayed response.
+ * never receive a replayed response. When `verifyReplayAccess` is provided and
+ * `resource_id` is present, re-verifies resource-level access before replaying.
  */
 export async function checkIdempotencyReplay<T>(
   scope: Scope,
@@ -66,6 +69,7 @@ export async function checkIdempotencyReplay<T>(
     requestKey: string;
     payload: unknown;
     nowMs?: number;
+    verifyReplayAccess?: VerifyReplayAccessFn;
   }
 ): Promise<IdempotencyCheckResult<T>> {
   assertValidScope(scope);
@@ -103,6 +107,10 @@ export async function checkIdempotencyReplay<T>(
     throw new DalError(409, "IDEMPOTENCY_PAYLOAD_MISMATCH", scope.requestId);
   }
 
+  if (params.verifyReplayAccess && row.resource_id !== null) {
+    await params.verifyReplayAccess(row.resource_id);
+  }
+
   const parsedResult =
     row.result_json !== null ? (JSON.parse(row.result_json) as T) : (null as T);
 
@@ -111,6 +119,45 @@ export async function checkIdempotencyReplay<T>(
     resourceId: row.resource_id,
     result: parsedResult,
   };
+}
+
+/**
+ * Recovers cleanly from a concurrent idempotency race where two requests with the
+ * same (workspace_id, user_id, operation, request_key) both passed the initial
+ * pre-check and the loser hit a UNIQUE / 409 conflict during commit.
+ * Re-queries mutation_requests, enforces payload_hash equality (409 mismatch if
+ * different) and resource-level verifyReplayAccess, and returns the winner's stored
+ * actor-safe result with strictly 1 side effect.
+ */
+export async function resolveIdempotencyConflict<T>(
+  scope: Scope,
+  error: unknown,
+  params: {
+    operation: string;
+    requestKey: string;
+    payload: unknown;
+    nowMs?: number;
+    verifyReplayAccess?: VerifyReplayAccessFn;
+  }
+): Promise<{ resourceId: string | null; result: T }> {
+  const isConflict =
+    error instanceof DalError &&
+    (error.status === 409 &&
+      (error.code === "CONFLICT" || error.code === "VERSION_CONFLICT"));
+
+  if (!isConflict) {
+    throw error;
+  }
+
+  const replay = await checkIdempotencyReplay<T>(scope, params);
+  if (replay.replayed) {
+    return {
+      resourceId: replay.resourceId,
+      result: replay.result,
+    };
+  }
+
+  throw error;
 }
 
 /**

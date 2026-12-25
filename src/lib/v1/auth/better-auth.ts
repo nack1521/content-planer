@@ -53,17 +53,21 @@ async function verifyPassword(data: { hash: string; password: string }): Promise
   return timingSafeEqual(derivedKey, storedKey);
 }
 
-async function isDomainUserSuspended(
+interface DomainUserEpochRow {
+  state: string;
+  session_epoch: number;
+}
+
+async function readDomainUserStateAndEpoch(
   db: D1Database,
   authSubject: string
-): Promise<boolean> {
-  const row = await db
+): Promise<DomainUserEpochRow | null> {
+  return db
     .prepare(
-      "SELECT state FROM users WHERE auth_issuer = 'better-auth' AND auth_subject = ? LIMIT 1"
+      "SELECT state, session_epoch FROM users WHERE auth_issuer = 'better-auth' AND auth_subject = ? LIMIT 1"
     )
     .bind(authSubject)
-    .first<{ state: string }>();
-  return row !== null && row.state !== "active";
+    .first<DomainUserEpochRow>();
 }
 
 /**
@@ -77,6 +81,7 @@ export function createV1Auth(bindings: V1RuntimeBindings) {
       ? bindings.trustedOrigins
       : [baseOrigin];
   const useSecureCookies = bindings.betterAuthUrl.startsWith("https://");
+  const observedEpochByToken = new Map<string, number | null>();
 
   return betterAuth({
     // Better Auth 1.7.32 auto-detects Cloudflare D1Database via prepare/batch/exec
@@ -116,21 +121,99 @@ export function createV1Auth(bindings: V1RuntimeBindings) {
       session: {
         create: {
           before: async (session) => {
-            if (await isDomainUserSuspended(bindings.db, session.userId)) {
+            const userRow = await readDomainUserStateAndEpoch(
+              bindings.db,
+              session.userId
+            );
+            if (userRow !== null && userRow.state !== "active") {
               throw APIError.from("FORBIDDEN", {
                 code: "USER_SUSPENDED",
                 message: "User account is suspended",
               });
             }
+            if (typeof session.token === "string" && session.token.length > 0) {
+              observedEpochByToken.set(
+                session.token,
+                userRow ? userRow.session_epoch : null
+              );
+            }
           },
           after: async (session) => {
-            // Close create-vs-suspend race window: if user became suspended during creation,
-            // immediately purge all sessions for this auth_subject and reject.
-            if (await isDomainUserSuspended(bindings.db, session.userId)) {
-              await bindings.db
-                .prepare("DELETE FROM auth_session WHERE userId = ?")
-                .bind(session.userId)
-                .run();
+            // Close create-vs-suspend (and suspend+unsuspend ABA) races using monotonic
+            // users.session_epoch inside an atomic D1.batch(): if state != 'active' or
+            // session_epoch moved since before(), purge the newly created session and reject.
+            const tokenKey =
+              typeof session.token === "string" ? session.token : "";
+            const hadObserved =
+              tokenKey.length > 0 && observedEpochByToken.has(tokenKey);
+            const epochBefore = hadObserved
+              ? observedEpochByToken.get(tokenKey)!
+              : undefined;
+            if (tokenKey.length > 0) {
+              observedEpochByToken.delete(tokenKey);
+            }
+
+            const deleteIfStaleStmt =
+              typeof epochBefore === "number"
+                ? bindings.db
+                    .prepare(
+                      `DELETE FROM auth_session
+                       WHERE id = ?
+                         AND EXISTS (
+                           SELECT 1 FROM users
+                           WHERE auth_issuer = 'better-auth'
+                             AND auth_subject = ?
+                             AND (state != 'active' OR session_epoch != ?)
+                         )`
+                    )
+                    .bind(session.id, session.userId, epochBefore)
+                : bindings.db
+                    .prepare(
+                      `DELETE FROM auth_session
+                       WHERE id = ?
+                         AND EXISTS (
+                           SELECT 1 FROM users
+                           WHERE auth_issuer = 'better-auth'
+                             AND auth_subject = ?
+                             AND state != 'active'
+                         )`
+                    )
+                    .bind(session.id, session.userId);
+
+            const batchResults = await bindings.db.batch([
+              deleteIfStaleStmt,
+              bindings.db
+                .prepare(
+                  "SELECT state, session_epoch FROM users WHERE auth_issuer = 'better-auth' AND auth_subject = ? LIMIT 1"
+                )
+                .bind(session.userId),
+            ]);
+
+            const deletedCount = batchResults[0]?.meta?.changes ?? 0;
+            const userAfter =
+              (batchResults[1]?.results?.[0] as DomainUserEpochRow | undefined) ??
+              null;
+
+            const epochChanged =
+              typeof epochBefore === "number" &&
+              (!userAfter || userAfter.session_epoch !== epochBefore);
+            const nowSuspended =
+              userAfter !== null && userAfter.state !== "active";
+
+            if (deletedCount > 0 || nowSuspended || epochChanged) {
+              if (nowSuspended) {
+                await bindings.db
+                  .prepare("DELETE FROM auth_session WHERE userId = ?")
+                  .bind(session.userId)
+                  .run()
+                  .catch(() => {});
+              } else if (epochChanged) {
+                await bindings.db
+                  .prepare("DELETE FROM auth_session WHERE id = ?")
+                  .bind(session.id)
+                  .run()
+                  .catch(() => {});
+              }
               throw APIError.from("FORBIDDEN", {
                 code: "USER_SUSPENDED",
                 message: "User account is suspended",

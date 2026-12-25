@@ -92,6 +92,71 @@ test("validateRuntimeBindings succeeds when all required bindings are valid", ()
     assert.equal(result.bindings.cpEnv, "local");
     assert.equal(result.bindings.betterAuthUrl, "http://127.0.0.1:8787");
   }
+
+  const testEnv = { ...createValidEnv(), CP_ENV: "test" };
+  assert.equal(validateRuntimeBindings(testEnv).ok, true);
+});
+
+test("validateRuntimeBindings fails closed on http:// URLs or TRUSTED_ORIGINS outside local/test (preview, production, unset CP_ENV)", () => {
+  for (const cpEnv of ["preview", "production", undefined, "", "staging"]) {
+    const httpAuthEnv = {
+      ...createValidEnv(),
+      CP_ENV: cpEnv,
+      BETTER_AUTH_URL: "http://preview.example.com",
+    };
+    const res1 = validateRuntimeBindings(httpAuthEnv);
+    assert.equal(
+      res1.ok,
+      false,
+      `Expected http:// BETTER_AUTH_URL to fail for CP_ENV=${String(cpEnv)}`
+    );
+    if (!res1.ok) {
+      assert.equal(res1.code, "RUNTIME_BINDING_MISSING");
+      assert.ok(res1.missing.includes("BETTER_AUTH_URL"));
+    }
+
+    const httpTrustedOriginEnv = {
+      ...createValidEnv(),
+      CP_ENV: cpEnv,
+      BETTER_AUTH_URL: "https://preview.example.com",
+      TRUSTED_ORIGINS: "https://app.example.com,http://insecure.example.com",
+    };
+    const res2 = validateRuntimeBindings(httpTrustedOriginEnv);
+    assert.equal(
+      res2.ok,
+      false,
+      `Expected http:// TRUSTED_ORIGINS to fail for CP_ENV=${String(cpEnv)}`
+    );
+    if (!res2.ok) {
+      assert.equal(res2.code, "RUNTIME_BINDING_MISSING");
+      assert.ok(res2.missing.includes("TRUSTED_ORIGINS"));
+    }
+
+    const wildcardOriginEnv = {
+      ...createValidEnv(),
+      CP_ENV: cpEnv,
+      BETTER_AUTH_URL: "https://preview.example.com",
+      TRUSTED_ORIGINS: "*",
+    };
+    const res3 = validateRuntimeBindings(wildcardOriginEnv);
+    assert.equal(res3.ok, false);
+    if (!res3.ok) {
+      assert.ok(res3.missing.includes("TRUSTED_ORIGINS"));
+    }
+
+    const validHttpsEnv = {
+      ...createValidEnv(),
+      CP_ENV: cpEnv,
+      BETTER_AUTH_URL: "https://preview.example.com",
+      TRUSTED_ORIGINS: "https://app.example.com,https://admin.example.com",
+    };
+    const res4 = validateRuntimeBindings(validHttpsEnv);
+    assert.equal(
+      res4.ok,
+      true,
+      `Expected https:// config to pass for CP_ENV=${String(cpEnv)}`
+    );
+  }
 });
 
 test("v1 proxy bypass isolates /v1, /api/v1, and /api/auth from v0 Supabase proxy", () => {

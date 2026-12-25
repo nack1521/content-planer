@@ -23,6 +23,7 @@ import { assertNoForbiddenFields, DalError } from "@/lib/v1/dal/errors";
 import {
   buildIdempotencyStatements,
   checkIdempotencyReplay,
+  resolveIdempotencyConflict,
 } from "@/lib/v1/dal/idempotency";
 import { buildOutboxEventStatement } from "@/lib/v1/dal/outbox";
 import {
@@ -36,9 +37,17 @@ export const MAX_PAGE_SIZE = 100;
 
 export type SortDirection = "asc" | "desc";
 
+export type SortColumnSpec =
+  | string
+  | {
+      columnSql: string;
+      nullable?: boolean;
+    };
+
 export interface ResolvedSort {
   field: string;
   columnSql: string;
+  nullable: boolean;
   direction: SortDirection;
   orderBySql: string;
 }
@@ -58,12 +67,13 @@ export function normalizePageLimit(
 
 /**
  * Validates requested sort field & direction against a strict static allowlist (SEC28).
- * Always appends deterministic `id` tiebreaker for stable pagination.
+ * Always appends deterministic `id` tiebreaker for stable pagination, and orders
+ * nullable columns with NULLS LAST in both ASC and DESC so keyset cursors never skip rows.
  */
 export function resolveSortSpec(
   rawField: string | undefined,
   rawDirection: string | undefined,
-  allowlist: Readonly<Record<string, string>>,
+  allowlist: Readonly<Record<string, SortColumnSpec>>,
   defaultSpec: { field: string; direction: SortDirection },
   idColumnSql: string,
   requestId: string
@@ -79,14 +89,19 @@ export function resolveSortSpec(
   }
 
   const direction = directionRaw as SortDirection;
-  const columnSql = allowlist[field];
+  const rawSpec = allowlist[field];
+  const columnSql = typeof rawSpec === "string" ? rawSpec : rawSpec.columnSql;
+  const nullable = typeof rawSpec === "string" ? false : rawSpec.nullable === true;
   const dirSql = direction.toUpperCase();
 
   return {
     field,
     columnSql,
+    nullable,
     direction,
-    orderBySql: `${columnSql} ${dirSql}, ${idColumnSql} ${dirSql}`,
+    orderBySql: nullable
+      ? `(${columnSql} IS NULL) ASC, ${columnSql} ${dirSql}, ${idColumnSql} ${dirSql}`
+      : `${columnSql} ${dirSql}, ${idColumnSql} ${dirSql}`,
   };
 }
 
@@ -236,11 +251,11 @@ export async function assertActiveParentInWorkspace(
 // Reference Scoped DAL Operations (reused by U02a harness and U02b–U05 routes)
 // =============================================================================
 
-const CONTENT_SORT_ALLOWLIST: Readonly<Record<string, string>> = {
-  created_at: "c.created_at",
-  publish_date: "c.publish_date",
-  title: "c.title",
-  status: "c.status",
+const CONTENT_SORT_ALLOWLIST: Readonly<Record<string, SortColumnSpec>> = {
+  created_at: { columnSql: "c.created_at", nullable: false },
+  publish_date: { columnSql: "c.publish_date", nullable: true },
+  title: { columnSql: "c.title", nullable: false },
+  status: { columnSql: "c.status", nullable: false },
 };
 
 export interface PaginatedResult<T> {
@@ -299,9 +314,18 @@ export async function listScopedContentItems(
   if (params?.cursor) {
     const decoded = decodeSignedCursor(scope, params.cursor, sort.field, sort.direction);
     const op = sort.direction === "asc" ? ">" : "<";
-    if (decoded.sv === null) {
-      whereParts.push(`(${sort.columnSql} IS NULL AND c.id ${op} ?)`);
-      bindings.push(decoded.id);
+    if (sort.nullable) {
+      if (decoded.sv === null) {
+        whereParts.push(`(${sort.columnSql} IS NULL AND c.id ${op} ?)`);
+        bindings.push(decoded.id);
+      } else {
+        whereParts.push(
+          `((${sort.columnSql} IS NOT NULL AND (${sort.columnSql} ${op} ? OR (${sort.columnSql} = ? AND c.id ${op} ?))) OR ${sort.columnSql} IS NULL)`
+        );
+        bindings.push(decoded.sv, decoded.sv, decoded.id);
+      }
+    } else if (decoded.sv === null) {
+      throw new DalError(422, "INVALID_INPUT", scope.requestId, "Malformed cursor value");
     } else {
       whereParts.push(
         `(${sort.columnSql} ${op} ? OR (${sort.columnSql} = ? AND c.id ${op} ?))`
@@ -356,11 +380,11 @@ export async function listScopedContentItems(
   return { items, nextCursor };
 }
 
-const JOB_SORT_ALLOWLIST: Readonly<Record<string, string>> = {
-  created_at: "j.created_at",
-  deadline_date: "j.deadline_date",
-  status: "j.status",
-  title: "j.title",
+const JOB_SORT_ALLOWLIST: Readonly<Record<string, SortColumnSpec>> = {
+  created_at: { columnSql: "j.created_at", nullable: false },
+  deadline_date: { columnSql: "j.deadline_date", nullable: true },
+  status: { columnSql: "j.status", nullable: false },
+  title: { columnSql: "j.title", nullable: false },
 };
 
 export async function listScopedJobs(
@@ -462,6 +486,81 @@ const CONTENT_CREATE_ROLES: readonly WorkspaceRole[] = [
   "secretary",
 ];
 
+const CONTENT_UPDATE_ALL_ROLES: readonly WorkspaceRole[] = [
+  "owner",
+  "manager",
+  "secretary",
+  "kol",
+];
+
+interface ContentReplayAccessRow {
+  user_state: string;
+  workspace_state: string;
+  member_state: string;
+  member_role: WorkspaceRole;
+  content_id: string | null;
+  content_archived_at: number | null;
+  assigned_to: string | null;
+  kol_job_active: number;
+}
+
+async function verifyContentReplayAccess(
+  scope: Scope,
+  contentId: string,
+  allowedRoles: readonly WorkspaceRole[]
+): Promise<void> {
+  let row: ContentReplayAccessRow | null;
+  try {
+    row = await scope.bindings.db
+      .prepare(
+        `SELECT
+           u.state AS user_state,
+           w.state AS workspace_state,
+           m.state AS member_state,
+           m.role AS member_role,
+           c.id AS content_id,
+           c.archived_at AS content_archived_at,
+           c.assigned_to AS assigned_to,
+           CASE WHEN c.job_id IS NOT NULL AND EXISTS (
+             SELECT 1 FROM job_assignments ja
+             WHERE ja.workspace_id = c.workspace_id
+               AND ja.job_id = c.job_id
+               AND ja.user_id = m.user_id
+               AND ja.state = 'active'
+           ) THEN 1 ELSE 0 END AS kol_job_active
+         FROM users u
+         INNER JOIN workspaces w ON w.id = ?
+         INNER JOIN workspace_members m ON m.workspace_id = w.id AND m.user_id = u.id
+         LEFT JOIN content_items c ON c.workspace_id = w.id AND c.id = ?
+         WHERE u.id = ?
+         LIMIT 1`
+      )
+      .bind(scope.workspaceId, contentId, scope.userId)
+      .first<ContentReplayAccessRow>();
+  } catch {
+    throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
+  }
+
+  if (!row || row.user_state !== "active") {
+    throw new DalError(403, "USER_SUSPENDED", scope.requestId);
+  }
+  if (row.workspace_state !== "active" || row.member_state !== "active") {
+    throw new DalError(404, "NOT_FOUND", scope.requestId);
+  }
+  if (!allowedRoles.includes(row.member_role)) {
+    throw new DalError(403, "FORBIDDEN", scope.requestId);
+  }
+  if (!row.content_id || row.content_archived_at !== null) {
+    throw new DalError(404, "NOT_FOUND", scope.requestId);
+  }
+  if (
+    row.member_role === "kol" &&
+    (row.assigned_to !== scope.userId || row.kol_job_active !== 1)
+  ) {
+    throw new DalError(404, "NOT_FOUND", scope.requestId);
+  }
+}
+
 export async function createContentItemGuarded(
   scope: Scope,
   rawInput: unknown,
@@ -486,6 +585,9 @@ export async function createContentItemGuarded(
   }
 
   const nowMs = meta.nowMs ?? Date.now();
+  const verifyCreateReplay = (resourceId: string) =>
+    verifyContentReplayAccess(scope, resourceId, CONTENT_CREATE_ROLES);
+
   const replay = await checkIdempotencyReplay<Omit<CreateContentItemResult, "replayed">>(
     scope,
     {
@@ -493,6 +595,7 @@ export async function createContentItemGuarded(
       requestKey: meta.idempotencyKey,
       payload: input,
       nowMs,
+      verifyReplayAccess: verifyCreateReplay,
     }
   );
   if (replay.replayed) {
@@ -521,6 +624,14 @@ export async function createContentItemGuarded(
       requestId: scope.requestId,
       conditionSql: `${ACTIVE_WORKSPACE_EXISTS_SQL} AND ${buildActiveMemberWithRolesSql(CONTENT_CREATE_ROLES)}`,
       conditionBindings: [scope.workspaceId, scope.workspaceId, scope.userId],
+      nowMs,
+    }),
+    ...buildIdempotencyStatements(scope, {
+      operation: "content.create",
+      requestKey: replay.requestKey,
+      payloadHash: replay.payloadHash,
+      resourceId: id,
+      result: resultPayload,
       nowMs,
     }),
     db
@@ -584,14 +695,6 @@ export async function createContentItemGuarded(
       entityId: id,
       payload: { code, title },
       nowMs,
-    }),
-    ...buildIdempotencyStatements(scope, {
-      operation: "content.create",
-      requestKey: replay.requestKey,
-      payloadHash: replay.payloadHash,
-      resourceId: id,
-      result: resultPayload,
-      nowMs,
     })
   );
 
@@ -599,10 +702,26 @@ export async function createContentItemGuarded(
     statements.push(...meta.extraBatchStatements);
   }
 
-  await executeGuardedBatch(scope, statements, {
-    onGuardFailStatus: 403,
-    onGuardFailCode: "FORBIDDEN",
-  });
+  try {
+    await executeGuardedBatch(scope, statements, {
+      onGuardFailStatus: 403,
+      onGuardFailCode: "FORBIDDEN",
+    });
+  } catch (error) {
+    const resolved = await resolveIdempotencyConflict<
+      Omit<CreateContentItemResult, "replayed">
+    >(scope, error, {
+      operation: "content.create",
+      requestKey: replay.requestKey,
+      payload: input,
+      nowMs,
+      verifyReplayAccess: verifyCreateReplay,
+    });
+    return {
+      ...resolved.result,
+      replayed: true,
+    };
+  }
 
   return {
     ...resultPayload,
@@ -652,13 +771,18 @@ export async function updateContentItemGuarded(
   }
 
   const nowMs = meta.nowMs ?? Date.now();
+  const updatePayload = { ...input, expectedVersion: meta.expectedVersion };
+  const verifyUpdateReplay = (resourceId: string) =>
+    verifyContentReplayAccess(scope, resourceId, CONTENT_UPDATE_ALL_ROLES);
+
   const replay = await checkIdempotencyReplay<Omit<UpdateContentItemResult, "replayed">>(
     scope,
     {
       operation: `content.update:${contentId}`,
       requestKey: meta.idempotencyKey,
-      payload: { ...input, expectedVersion: meta.expectedVersion },
+      payload: updatePayload,
       nowMs,
+      verifyReplayAccess: verifyUpdateReplay,
     }
   );
   if (replay.replayed) {
@@ -733,44 +857,60 @@ export async function updateContentItemGuarded(
     version: nextVersion,
   };
 
-  await executeGuardedBatch(
-    scope,
-    [
-      updateStmt,
-      buildBatchGuardStatement(db, {
-        workspaceId: scope.workspaceId,
-        requestId: scope.requestId,
-        expectedChanges: 1,
-        nowMs,
-      }),
-      buildAuditEventStatement(scope, {
-        action: "content.update",
-        entityType: "content_item",
-        entityId: contentId,
-        diff: { title, version: nextVersion },
-        occurredAt: nowMs,
-      }),
-      buildOutboxEventStatement(scope, {
-        eventKey: `content.updated:${contentId}:v${nextVersion}`,
-        eventType: "content.updated",
-        entityId: contentId,
-        payload: { title, version: nextVersion },
-        nowMs,
-      }),
-      ...buildIdempotencyStatements(scope, {
-        operation: `content.update:${contentId}`,
-        requestKey: replay.requestKey,
-        payloadHash: replay.payloadHash,
-        resourceId: contentId,
-        result: resultPayload,
-        nowMs,
-      }),
-    ],
-    {
-      onGuardFailStatus: 409,
-      onGuardFailCode: "VERSION_CONFLICT",
-    }
-  );
+  try {
+    await executeGuardedBatch(
+      scope,
+      [
+        updateStmt,
+        buildBatchGuardStatement(db, {
+          workspaceId: scope.workspaceId,
+          requestId: scope.requestId,
+          expectedChanges: 1,
+          nowMs,
+        }),
+        buildAuditEventStatement(scope, {
+          action: "content.update",
+          entityType: "content_item",
+          entityId: contentId,
+          diff: { title, version: nextVersion },
+          occurredAt: nowMs,
+        }),
+        buildOutboxEventStatement(scope, {
+          eventKey: `content.updated:${contentId}:v${nextVersion}`,
+          eventType: "content.updated",
+          entityId: contentId,
+          payload: { title, version: nextVersion },
+          nowMs,
+        }),
+        ...buildIdempotencyStatements(scope, {
+          operation: `content.update:${contentId}`,
+          requestKey: replay.requestKey,
+          payloadHash: replay.payloadHash,
+          resourceId: contentId,
+          result: resultPayload,
+          nowMs,
+        }),
+      ],
+      {
+        onGuardFailStatus: 409,
+        onGuardFailCode: "VERSION_CONFLICT",
+      }
+    );
+  } catch (error) {
+    const resolved = await resolveIdempotencyConflict<
+      Omit<UpdateContentItemResult, "replayed">
+    >(scope, error, {
+      operation: `content.update:${contentId}`,
+      requestKey: replay.requestKey,
+      payload: updatePayload,
+      nowMs,
+      verifyReplayAccess: verifyUpdateReplay,
+    });
+    return {
+      ...resolved.result,
+      replayed: true,
+    };
+  }
 
   return {
     ...resultPayload,

@@ -5,7 +5,10 @@ import {
   buildProvisioningBatchStatements,
   type ProvisionedUserResult,
 } from "@/lib/v1/auth/provisioning";
-import { buildInvariantGuardStatement } from "@/lib/v1/dal/batch";
+import {
+  buildInvariantGuardStatement,
+  isBatchGuardFailureMessage,
+} from "@/lib/v1/dal/batch";
 import { DalError } from "@/lib/v1/dal/errors";
 
 export const VERIFICATION_TOKEN_TTL_MS = 60 * 60 * 1000; // 60 minutes
@@ -225,7 +228,7 @@ export async function verifyEmailTokenAndProvision(
       }),
     ]).catch((error) => {
       const msg = extractErrorMessage(error);
-      if (/CHECK constraint failed:\s*success/i.test(msg)) {
+      if (isBatchGuardFailureMessage(msg)) {
         throw new DalError(409, "TOKEN_ALREADY_USED", requestId);
       }
       throw new DalError(503, "SERVICE_UNAVAILABLE", requestId);
@@ -283,7 +286,7 @@ export async function verifyEmailTokenAndProvision(
   } catch (error) {
     const msg = extractErrorMessage(error);
 
-    if (/CHECK constraint failed:\s*success/i.test(msg)) {
+    if (isBatchGuardFailureMessage(msg)) {
       throw new DalError(409, "TOKEN_ALREADY_USED", requestId);
     }
 
