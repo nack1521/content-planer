@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
@@ -22,9 +23,20 @@ import type { WorkspaceMemberItemDto } from "@/lib/v1/dal/workspace-settings";
 
 type TaskViewMode = "table" | "card" | "kanban" | "calendar";
 
+interface TasksInitialFilters {
+  view: TaskViewMode;
+  q: string;
+  status: string;
+  priority: string;
+  sortKey: string;
+}
+
 interface TasksWorkspaceClientProps {
   initialTasks: ScopedTaskDto[];
   initialTotalCount: number;
+  initialPage: number;
+  initialTotalPages: number;
+  initialFilters?: TasksInitialFilters;
   initialContentOptions: TaskContentOptionDto[];
   members: WorkspaceMemberItemDto[];
   templates: TemplateDto[];
@@ -34,11 +46,17 @@ interface TasksWorkspaceClientProps {
 export function TasksWorkspaceClient({
   initialTasks,
   initialTotalCount,
+  initialPage,
+  initialTotalPages,
+  initialFilters,
   initialContentOptions,
   members,
   templates,
   todayBangkok,
 }: TasksWorkspaceClientProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { messages, workspace, role } = useV1Shell();
   const isReadOnly = role === "viewer";
   const isKol = role === "kol";
@@ -46,10 +64,19 @@ export function TasksWorkspaceClient({
 
   const [tasks, setTasks] = useState<ScopedTaskDto[]>(initialTasks);
   const [totalCount, setTotalCount] = useState(initialTotalCount);
-  const [viewMode, setViewMode] = useState<TaskViewMode>("table");
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
-  const [priorityFilter, setPriorityFilter] = useState("");
+  const [page, setPage] = useState(initialPage);
+  const [totalPages, setTotalPages] = useState(initialTotalPages);
+  const [viewMode, setViewMode] = useState<TaskViewMode>(
+    initialFilters?.view ?? "table"
+  );
+  const [search, setSearch] = useState(initialFilters?.q ?? "");
+  const [statusFilter, setStatusFilter] = useState(
+    initialFilters?.status ?? ""
+  );
+  const [priorityFilter, setPriorityFilter] = useState(
+    initialFilters?.priority ?? ""
+  );
+  const [sortKey] = useState(initialFilters?.sortKey ?? "due_date:asc");
   const [loading, setLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -78,50 +105,131 @@ export function TasksWorkspaceClient({
   const contentSearchId = useId();
   const descriptionId = useId();
   const returnFocusRef = useRef<HTMLElement | null>(null);
-  const didMountRef = useRef(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const didMountFiltersRef = useRef(false);
+  const didMountViewRef = useRef(false);
 
-  const fetchTasks = useCallback(async () => {
-    setLoading(true);
-    setErrorBanner(null);
-    const qs = new URLSearchParams();
-    if (search.trim()) qs.set("q", search.trim());
-    if (statusFilter) qs.set("status", statusFilter);
-    if (priorityFilter) qs.set("priority", priorityFilter);
-    qs.set("limit", "50");
+  const buildTasksUrl = useCallback(
+    (targetPage: number) => {
+      const nextParams = new URLSearchParams();
+      if (viewMode !== "table") nextParams.set("view", viewMode);
+      if (search.trim()) nextParams.set("q", search.trim());
+      if (statusFilter) nextParams.set("status", statusFilter);
+      if (priorityFilter) nextParams.set("priority", priorityFilter);
+      if (sortKey !== "due_date:asc") nextParams.set("sort", sortKey);
+      if (targetPage > 1) nextParams.set("page", String(targetPage));
+      const qStr = nextParams.toString();
+      return qStr ? `${pathname}?${qStr}` : pathname;
+    },
+    [pathname, viewMode, search, statusFilter, priorityFilter, sortKey]
+  );
 
-    try {
-      const res = await fetch(
-        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/tasks?${qs.toString()}`,
-        { method: "GET", cache: "no-store", credentials: "same-origin" }
-      );
-      const data = (await res.json().catch(() => null)) as {
-        ok?: boolean;
-        items?: ScopedTaskDto[];
-        totalCount?: number;
-      } | null;
-      if (res.ok && data?.ok) {
-        setTasks(data.items ?? []);
-        setTotalCount(data.totalCount ?? 0);
-      } else {
-        setErrorBanner(messages.app.genericError);
+  const fetchTasks = useCallback(
+    async (opts?: { targetPage?: number; silent?: boolean }) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const targetPage = opts?.targetPage ?? page;
+      const [sortField, sortDirection] = sortKey.split(":");
+      if (!opts?.silent) {
+        setLoading(true);
       }
-    } catch {
-      setErrorBanner(messages.app.genericError);
-    } finally {
-      setLoading(false);
+      setErrorBanner(null);
+      const qs = new URLSearchParams();
+      if (search.trim()) qs.set("q", search.trim());
+      if (statusFilter) qs.set("status", statusFilter);
+      if (priorityFilter) qs.set("priority", priorityFilter);
+      if (sortField) qs.set("sortField", sortField);
+      if (sortDirection) qs.set("sortDirection", sortDirection);
+      qs.set("page", String(targetPage));
+      qs.set("limit", "25");
+
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/tasks?${qs.toString()}`,
+          {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: controller.signal,
+          }
+        );
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          items?: ScopedTaskDto[];
+          totalCount?: number;
+          page?: number;
+          totalPages?: number;
+        } | null;
+        if (res.ok && data?.ok) {
+          const resolvedPage = data.page ?? 1;
+          setTasks(data.items ?? []);
+          setTotalCount(data.totalCount ?? 0);
+          setTotalPages(data.totalPages ?? 1);
+          if (resolvedPage !== page) {
+            setPage(resolvedPage);
+          }
+          router.replace(buildTasksUrl(resolvedPage), { scroll: false });
+        } else {
+          setErrorBanner(messages.app.genericError);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        setErrorBanner(messages.app.genericError);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [
+      workspace.id,
+      page,
+      sortKey,
+      search,
+      statusFilter,
+      priorityFilter,
+      buildTasksUrl,
+      router,
+      messages.app.genericError,
+    ]
+  );
+
+  // If SSR clamped an out-of-range ?page=99 to initialPage, normalize the URL once on mount.
+  useEffect(() => {
+    const rawPageParam = searchParams?.get("page");
+    const parsedUrlPage = rawPageParam ? Number(rawPageParam) : 1;
+    if (
+      rawPageParam &&
+      (!Number.isInteger(parsedUrlPage) || parsedUrlPage !== initialPage)
+    ) {
+      router.replace(buildTasksUrl(initialPage), { scroll: false });
     }
-  }, [workspace.id, search, statusFilter, priorityFilter, messages.app.genericError]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true;
+    if (!didMountFiltersRef.current) {
+      didMountFiltersRef.current = true;
       return;
     }
     const timer = window.setTimeout(() => {
+      router.replace(buildTasksUrl(page), { scroll: false });
       void fetchTasks();
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [fetchTasks]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search, statusFilter, priorityFilter, sortKey, page]);
+
+  useEffect(() => {
+    if (!didMountViewRef.current) {
+      didMountViewRef.current = true;
+      return;
+    }
+    router.replace(buildTasksUrl(page), { scroll: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode]);
 
   // Scoped TaskContentCombobox server search
   useEffect(() => {
@@ -411,7 +519,10 @@ export function TasksWorkspaceClient({
         <input
           type="search"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
           placeholder={messages.app.search}
           aria-label={messages.app.search}
           className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
@@ -419,7 +530,10 @@ export function TasksWorkspaceClient({
         <select
           aria-label={messages.tasks.statusLabel}
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
+          onChange={(e) => {
+            setStatusFilter(e.target.value);
+            setPage(1);
+          }}
           className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
         >
           <option value="">
@@ -434,7 +548,10 @@ export function TasksWorkspaceClient({
         <select
           aria-label={messages.tasks.priorityLabel}
           value={priorityFilter}
-          onChange={(e) => setPriorityFilter(e.target.value)}
+          onChange={(e) => {
+            setPriorityFilter(e.target.value);
+            setPage(1);
+          }}
           className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
         >
           <option value="">
@@ -604,6 +721,40 @@ export function TasksWorkspaceClient({
               <V1StatusBadge status={task.status} messages={messages} />
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Server pagination bar (25/page) */}
+      {totalPages > 1 && (
+        <div
+          data-v1-tasks-pagination="true"
+          className="flex items-center justify-between gap-3 pt-2"
+        >
+          <button
+            type="button"
+            disabled={page <= 1}
+            data-v1-tasks-prev="true"
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
+          >
+            {messages.app.prev}
+          </button>
+          <span
+            data-v1-tasks-page-info="true"
+            className="v1-tabular text-sm text-[var(--v1-text-muted)]"
+          >
+            {messages.app.pageOf} {page} / {totalPages} ({totalCount}{" "}
+            {messages.planner.countLabel})
+          </span>
+          <button
+            type="button"
+            disabled={page >= totalPages}
+            data-v1-tasks-next="true"
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
+          >
+            {messages.app.next}
+          </button>
         </div>
       )}
 

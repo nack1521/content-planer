@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { buildAuditEventStatement } from "@/lib/v1/dal/audit";
 import {
+  ACTIVE_MEMBER_EXISTS_SQL,
   ACTIVE_WORKSPACE_EXISTS_SQL,
   buildActiveMemberWithRolesSql,
   buildBatchGuardStatement,
@@ -164,9 +165,12 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, "\\$&");
 }
 
-function buildKolTaskVisibilitySql(): string {
-  return `t.assigned_to = ? AND (
-    t.content_id IS NULL
+const ACTIVE_CONTENT_PARENT_EXISTS_SQL =
+  "EXISTS (SELECT 1 FROM content_items c WHERE c.workspace_id = ? AND c.id = ? AND c.archived_at IS NULL)";
+
+function buildKolTaskVisibilitySql(tableAlias = "t"): string {
+  return `${tableAlias}.assigned_to = ? AND (
+    ${tableAlias}.content_id IS NULL
     OR EXISTS (
       SELECT 1 FROM content_items kc
       INNER JOIN job_assignments ja
@@ -174,8 +178,8 @@ function buildKolTaskVisibilitySql(): string {
        AND ja.job_id = kc.job_id
        AND ja.user_id = ?
        AND ja.state = 'active'
-      WHERE kc.workspace_id = t.workspace_id
-        AND kc.id = t.content_id
+      WHERE kc.workspace_id = ${tableAlias}.workspace_id
+        AND kc.id = ${tableAlias}.content_id
         AND kc.archived_at IS NULL
         AND kc.assigned_to = ?
     )
@@ -537,6 +541,37 @@ export async function createScopedTask(
 
   const taskId = randomUUID();
   const db = scope.bindings.db;
+  const insertWhereParts: string[] = [
+    ACTIVE_WORKSPACE_EXISTS_SQL,
+    buildActiveMemberWithRolesSql(TASK_STAFF_ROLES),
+  ];
+  const insertBindings: unknown[] = [
+    taskId,
+    scope.workspaceId,
+    contentId,
+    assignedTo,
+    title,
+    status,
+    dueDate,
+    priority,
+    taskType,
+    description,
+    scope.userId,
+    nowMs,
+    nowMs,
+    scope.workspaceId,
+    scope.workspaceId,
+    scope.userId,
+  ];
+  if (contentId !== null) {
+    insertWhereParts.push(ACTIVE_CONTENT_PARENT_EXISTS_SQL);
+    insertBindings.push(scope.workspaceId, contentId);
+  }
+  if (assignedTo !== null) {
+    insertWhereParts.push(ACTIVE_MEMBER_EXISTS_SQL);
+    insertBindings.push(scope.workspaceId, assignedTo);
+  }
+
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
@@ -546,27 +581,9 @@ export async function createScopedTask(
            created_by, created_at, updated_at, version
          )
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1
-         WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
-           AND ${buildActiveMemberWithRolesSql(TASK_STAFF_ROLES)}`
+         WHERE ${insertWhereParts.join("\n           AND ")}`
       )
-      .bind(
-        taskId,
-        scope.workspaceId,
-        contentId,
-        assignedTo,
-        title,
-        status,
-        dueDate,
-        priority,
-        taskType,
-        description,
-        scope.userId,
-        nowMs,
-        nowMs,
-        scope.workspaceId,
-        scope.workspaceId,
-        scope.userId
-      ),
+      .bind(...insertBindings),
     buildBatchGuardStatement(db, {
       workspaceId: scope.workspaceId,
       requestId: scope.requestId,
@@ -756,7 +773,7 @@ export async function updateScopedTask(
   const db = scope.bindings.db;
   const allowedRoles =
     scope.role === "kol" ? (["kol"] as const) : TASK_STAFF_ROLES;
-  const kolPredicate = scope.role === "kol" ? " AND assigned_to = ?" : "";
+  const extraWhereParts: string[] = [];
 
   const updateBindings: unknown[] = [
     nextContentId,
@@ -775,9 +792,23 @@ export async function updateScopedTask(
     scope.workspaceId,
     scope.userId,
   ];
-  if (scope.role === "kol") {
-    updateBindings.push(scope.userId);
+  if (nextContentId !== null) {
+    extraWhereParts.push(ACTIVE_CONTENT_PARENT_EXISTS_SQL);
+    updateBindings.push(scope.workspaceId, nextContentId);
   }
+  if (nextAssignedTo !== null) {
+    extraWhereParts.push(ACTIVE_MEMBER_EXISTS_SQL);
+    updateBindings.push(scope.workspaceId, nextAssignedTo);
+  }
+  if (scope.role === "kol") {
+    extraWhereParts.push(buildKolTaskVisibilitySql("production_tasks"));
+    updateBindings.push(scope.userId, scope.userId, scope.userId);
+  }
+
+  const extraWhereSql =
+    extraWhereParts.length > 0
+      ? `\n           AND ${extraWhereParts.join("\n           AND ")}`
+      : "";
 
   const statements: D1PreparedStatement[] = [
     db
@@ -791,7 +822,7 @@ export async function updateScopedTask(
            AND version = ?
            AND archived_at IS NULL
            AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
-           AND ${buildActiveMemberWithRolesSql(allowedRoles)}${kolPredicate}`
+           AND ${buildActiveMemberWithRolesSql(allowedRoles)}${extraWhereSql}`
       )
       .bind(...updateBindings),
     buildBatchGuardStatement(db, {

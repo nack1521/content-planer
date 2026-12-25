@@ -19,6 +19,7 @@ import * as referenceItemRoute from "@/app/api/v1/workspaces/[workspaceId]/refer
 import * as referencesRoute from "@/app/api/v1/workspaces/[workspaceId]/references/route";
 import * as savedViewItemRoute from "@/app/api/v1/workspaces/[workspaceId]/saved-views/[viewId]/route";
 import * as savedViewsRoute from "@/app/api/v1/workspaces/[workspaceId]/saved-views/route";
+import * as searchRoute from "@/app/api/v1/workspaces/[workspaceId]/search/route";
 import * as settingsRoute from "@/app/api/v1/workspaces/[workspaceId]/settings/route";
 import * as taskItemRoute from "@/app/api/v1/workspaces/[workspaceId]/tasks/[taskId]/route";
 import * as tasksRoute from "@/app/api/v1/workspaces/[workspaceId]/tasks/route";
@@ -27,6 +28,14 @@ import * as templateItemRoute from "@/app/api/v1/workspaces/[workspaceId]/templa
 import * as templatesRoute from "@/app/api/v1/workspaces/[workspaceId]/templates/route";
 import * as workspacesRoute from "@/app/api/v1/workspaces/route";
 import { MOCK_TURNSTILE_VALID_PREFIX } from "@/lib/v1/auth/turnstile";
+import {
+  getScopedContentDetail,
+  listContentItemsFiltered,
+  updateScopedContentItem,
+} from "@/lib/v1/dal/content";
+import { listScopedContentItems } from "@/lib/v1/dal/query";
+import { resolveScope } from "@/lib/v1/dal/scope";
+import { createScopedTask, updateScopedTask } from "@/lib/v1/dal/tasks";
 import {
   getBangkokDateOnly,
   isValidDateOnly,
@@ -1307,5 +1316,1019 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
       { params: Promise.resolve({ workspaceId: teamWsId, templateId: tpl.id }) }
     );
     assert.equal(archTpl.status, 200);
+  });
+
+  it("T-013: redacts internal notes from Viewer & KOL DTOs and blocks notes-based search leakage", async () => {
+    const owner = await signInWithOtp({
+      email: "t013-owner@example.test",
+      name: "T013 Owner",
+      ip: "203.0.113.131",
+    });
+    const secretary = await signInWithOtp({
+      email: "t013-sec@example.test",
+      name: "T013 Secretary",
+      ip: "203.0.113.132",
+    });
+    const kol = await signInWithOtp({
+      email: "t013-kol@example.test",
+      name: "T013 KOL",
+      ip: "203.0.113.133",
+    });
+    const viewer = await signInWithOtp({
+      email: "t013-viewer@example.test",
+      name: "T013 Viewer",
+      ip: "203.0.113.134",
+    });
+
+    const teamRes = await workspacesRoute.POST(
+      makeRequest("/api/v1/workspaces", {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "T013 Notes Isolation Team" },
+      })
+    );
+    assert.equal(teamRes.status, 201);
+    const teamWsId = (await teamRes.json()).workspace.id;
+    const now = Date.now();
+    for (const [u, r] of [
+      [secretary, "secretary"],
+      [kol, "kol"],
+      [viewer, "viewer"],
+    ]) {
+      await db
+        .prepare(
+          `INSERT INTO workspace_members (workspace_id, user_id, role, state, joined_at, created_at, updated_at, version)
+           VALUES (?, ?, ?, 'active', ?, ?, ?, 1)`
+        )
+        .bind(teamWsId, u.userId, r, now, now, now)
+        .run();
+    }
+
+    const jobId = randomUUID();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO jobs (id, workspace_id, code, title, budget_satang, status, created_by, created_at, updated_at, version)
+           VALUES (?, ?, 'J26-013', 'Secret Note Job', 250000, 'accepted', ?, ?, ?, 1)`
+        )
+        .bind(jobId, teamWsId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO job_assignments (id, workspace_id, job_id, user_id, fee_satang, state, assigned_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 50000, 'active', ?, ?, ?, 1)`
+        )
+        .bind(randomUUID(), teamWsId, jobId, kol.userId, owner.userId, now, now),
+    ]);
+
+    const secretNote = "INTERNAL_CONFIDENTIAL_MARGIN_TOKEN_7741";
+    const createRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          title: "Campaign Clip Alpha",
+          status: "scheduled",
+          publishDate: "2026-12-28",
+          jobId,
+          assignedTo: kol.userId,
+          hook: "Visible intro hook",
+          notes: secretNote,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()).item;
+    assert.equal(created.notes, secretNote);
+
+    // Staff (Secretary) can see notes and search by notes
+    const secList = await (
+      await contentRoute.GET(
+        makeRequest(`/api/v1/workspaces/${teamWsId}/content?q=${secretNote}`, {
+          cookie: secretary.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: teamWsId }) }
+      )
+    ).json();
+    assert.equal(secList.items.length, 1);
+    assert.equal(secList.items[0].notes, secretNote);
+
+    // Viewer & KOL must NEVER receive `notes` in list, detail, calendar, keyset list, or search
+    for (const actor of [
+      { label: "viewer", user: viewer, role: "viewer" },
+      { label: "kol", user: kol, role: "kol" },
+    ]) {
+      const listBody = await (
+        await contentRoute.GET(
+          makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+            cookie: actor.user.cookie,
+          }),
+          { params: Promise.resolve({ workspaceId: teamWsId }) }
+        )
+      ).json();
+      assert.equal(listBody.items.length, 1, `${actor.label} list count`);
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(listBody.items[0], "notes"),
+        false,
+        `${actor.label} list must omit notes key`
+      );
+
+      const detailBody = await (
+        await contentItemRoute.GET(
+          makeRequest(`/api/v1/workspaces/${teamWsId}/content/${created.id}`, {
+            cookie: actor.user.cookie,
+          }),
+          { params: Promise.resolve({ workspaceId: teamWsId, contentId: created.id }) }
+        )
+      ).json();
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(detailBody.item, "notes"),
+        false,
+        `${actor.label} detail must omit notes key`
+      );
+
+      const calBody = await (
+        await calendarRoute.GET(
+          makeRequest(
+            `/api/v1/workspaces/${teamWsId}/calendar?startDate=2026-12-01&endDate=2026-12-31`,
+            { cookie: actor.user.cookie }
+          ),
+          { params: Promise.resolve({ workspaceId: teamWsId }) }
+        )
+      ).json();
+      assert.equal(calBody.items.length, 1);
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(calBody.items[0], "notes"),
+        false,
+        `${actor.label} calendar must omit notes key`
+      );
+
+      const plannerNoteSearch = await (
+        await contentRoute.GET(
+          makeRequest(`/api/v1/workspaces/${teamWsId}/content?q=${secretNote}`, {
+            cookie: actor.user.cookie,
+          }),
+          { params: Promise.resolve({ workspaceId: teamWsId }) }
+        )
+      ).json();
+      assert.equal(
+        plannerNoteSearch.items.length,
+        0,
+        `${actor.label} planner search by secret note must return 0`
+      );
+
+      const globalNoteSearch = await (
+        await searchRoute.GET(
+          makeRequest(`/api/v1/workspaces/${teamWsId}/search?q=${secretNote}`, {
+            cookie: actor.user.cookie,
+          }),
+          { params: Promise.resolve({ workspaceId: teamWsId }) }
+        )
+      ).json();
+      assert.equal(
+        globalNoteSearch.items.length,
+        0,
+        `${actor.label} workspace search by secret note must return 0`
+      );
+
+      const directScope = await resolveScope(
+        new Headers({ cookie: actor.user.cookie }),
+        teamWsId
+      );
+      const keysetRes = await listScopedContentItems(directScope, { limit: 25 });
+      assert.equal(keysetRes.items.length, 1);
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(keysetRes.items[0], "notes"),
+        false,
+        `${actor.label} listScopedContentItems must omit notes key`
+      );
+    }
+
+    // KOL cannot write `notes` (403), and editing allowed `hook` preserves Owner's internal `notes`
+    const kolNoteWrite = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${created.id}`, {
+        method: "PATCH",
+        cookie: kol.cookie,
+        json: { expectedVersion: 1, notes: "Tampered by KOL" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: created.id }) }
+    );
+    assert.equal(kolNoteWrite.status, 403);
+
+    const kolHookEdit = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${created.id}`, {
+        method: "PATCH",
+        cookie: kol.cookie,
+        json: { expectedVersion: 1, hook: "Updated KOL hook" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: created.id }) }
+    );
+    assert.equal(kolHookEdit.status, 200);
+    const kolHookBody = await kolHookEdit.json();
+    assert.equal(Object.prototype.hasOwnProperty.call(kolHookBody.item, "notes"), false);
+
+    const ownerAfterKolEdit = await (
+      await contentItemRoute.GET(
+        makeRequest(`/api/v1/workspaces/${teamWsId}/content/${created.id}`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: teamWsId, contentId: created.id }) }
+      )
+    ).json();
+    assert.equal(ownerAfterKolEdit.item.hook, "Updated KOL hook");
+    assert.equal(ownerAfterKolEdit.item.notes, secretNote);
+  });
+
+  it("T-014 & T-015: supports Planner SSR filter/deep-link outside page 1 and Tasks 52-item 25/page pagination & clamp", async () => {
+    const owner = await signInWithOtp({
+      email: "t014-t015-owner@example.test",
+      name: "Pagination Owner",
+      ip: "203.0.113.141",
+    });
+    const other = await signInWithOtp({
+      email: "t014-t015-other@example.test",
+      name: "Other Tenant",
+      ip: "203.0.113.142",
+    });
+    const wsId = owner.personalWorkspaceId;
+    const now = Date.now();
+
+    // Seed 28 content items so oldest item falls on page 2 (25/page, created_at desc)
+    let page2ContentId = "";
+    for (let i = 1; i <= 28; i += 1) {
+      const id = randomUUID();
+      if (i === 1) page2ContentId = id;
+      await db
+        .prepare(
+          `INSERT INTO content_items (id, workspace_id, code, title, status, created_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 'idea', ?, ?, ?, 1)`
+        )
+        .bind(
+          id,
+          wsId,
+          `CT26D${String(i).padStart(3, "0")}`,
+          i === 1 ? "DeepLink PageTwo Target" : `Planner Row ${String(i).padStart(2, "0")}`,
+          owner.userId,
+          now + i * 1000,
+          now + i * 1000
+        )
+        .run();
+    }
+
+    const ownerScope = await resolveScope(
+      new Headers({ cookie: owner.cookie }),
+      wsId
+    );
+
+    // Page 1 has 25 items and does NOT contain page2ContentId
+    const p1 = await listContentItemsFiltered(ownerScope, { page: 1, limit: 25 });
+    assert.equal(p1.items.length, 25);
+    assert.equal(p1.totalPages, 2);
+    assert.equal(p1.items.some((i) => i.id === page2ContentId), false);
+
+    // SSR deep-link helper resolves page2ContentId directly via Scoped DAL
+    const deepDetail = await getScopedContentDetail(ownerScope, page2ContentId);
+    assert.equal(deepDetail.item.id, page2ContentId);
+    assert.equal(deepDetail.item.title, "DeepLink PageTwo Target");
+
+    // SSR filtered list with ?q=DeepLink returns only the matching row
+    const qRes = await listContentItemsFiltered(ownerScope, {
+      search: "DeepLink PageTwo Target",
+      page: 1,
+      limit: 25,
+    });
+    assert.equal(qRes.totalCount, 1);
+    assert.equal(qRes.items[0].id, page2ContentId);
+
+    // Cross-tenant deep link fails closed with 404
+    const otherScope = await resolveScope(
+      new Headers({ cookie: other.cookie }),
+      other.personalWorkspaceId
+    );
+    await assert.rejects(
+      () => getScopedContentDetail(otherScope, page2ContentId),
+      (err) => err?.status === 404
+    );
+
+    // T-015: Seed 52 tasks -> page 1 = 25, page 2 = 25, page 3 = 2, page=99 clamps to 3
+    for (let i = 1; i <= 52; i += 1) {
+      await db
+        .prepare(
+          `INSERT INTO production_tasks (id, workspace_id, title, status, priority, due_date, created_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, 'not_started', ?, ?, ?, ?, ?, 1)`
+        )
+        .bind(
+          randomUUID(),
+          wsId,
+          `Task Batch ${String(i).padStart(2, "0")}`,
+          i <= 3 ? "high" : "low",
+          `2026-12-${String(((i - 1) % 28) + 1).padStart(2, "0")}`,
+          owner.userId,
+          now + i,
+          now + i
+        )
+        .run();
+    }
+
+    const tp1 = await (
+      await tasksRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=1`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      )
+    ).json();
+    assert.equal(tp1.pageSize, 25);
+    assert.equal(tp1.totalCount, 52);
+    assert.equal(tp1.totalPages, 3);
+    assert.equal(tp1.page, 1);
+    assert.equal(tp1.items.length, 25);
+
+    const tp2 = await (
+      await tasksRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=2`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      )
+    ).json();
+    assert.equal(tp2.page, 2);
+    assert.equal(tp2.items.length, 25);
+
+    const tp3 = await (
+      await tasksRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=3`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      )
+    ).json();
+    assert.equal(tp3.page, 3);
+    assert.equal(tp3.items.length, 2);
+
+    const tp99 = await (
+      await tasksRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=99`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      )
+    ).json();
+    assert.equal(tp99.page, 3);
+    assert.equal(tp99.totalPages, 3);
+    assert.equal(tp99.items.length, 2);
+
+    // Filter shrinking total pages clamps page=3 -> page=1
+    const tpFiltered = await (
+      await tasksRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?priority=high&page=3`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      )
+    ).json();
+    assert.equal(tpFiltered.totalCount, 3);
+    assert.equal(tpFiltered.totalPages, 1);
+    assert.equal(tpFiltered.page, 1);
+    assert.equal(tpFiltered.items.length, 3);
+
+    // Static check: planner/page.tsx reads searchParams + getScopedContentDetail; tasks/page.tsx uses 25/page (not 50)
+    const plannerPageSrc = readFileSync(
+      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/planner/page.tsx"),
+      "utf8"
+    );
+    assert.match(plannerPageSrc, /searchParams/);
+    assert.match(plannerPageSrc, /getScopedContentDetail/);
+
+    const tasksPageSrc = readFileSync(
+      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/tasks/page.tsx"),
+      "utf8"
+    );
+    assert.match(tasksPageSrc, /searchParams/);
+    assert.match(tasksPageSrc, /DEFAULT_PAGE_SIZE/);
+    assert.equal(tasksPageSrc.includes("limit: 50"), false);
+
+    const tasksClientSrc = readFileSync(
+      resolve(process.cwd(), "src/components/v1/tasks/TasksWorkspaceClient.tsx"),
+      "utf8"
+    );
+    assert.equal(tasksClientSrc.includes('qs.set("limit", "50")'), false);
+    assert.match(tasksClientSrc, /qs\.set\("limit", "25"\)/);
+  });
+
+  it("T-016: enforces Secretary published review gate on create, template apply, update, and atomic SQL batch race", async () => {
+    const owner = await signInWithOtp({
+      email: "t016-owner@example.test",
+      name: "T016 Owner",
+      ip: "203.0.113.151",
+    });
+    const manager = await signInWithOtp({
+      email: "t016-manager@example.test",
+      name: "T016 Manager",
+      ip: "203.0.113.152",
+    });
+    const secretary = await signInWithOtp({
+      email: "t016-secretary@example.test",
+      name: "T016 Secretary",
+      ip: "203.0.113.153",
+    });
+    const kol = await signInWithOtp({
+      email: "t016-kol@example.test",
+      name: "T016 KOL",
+      ip: "203.0.113.154",
+    });
+
+    const teamRes = await workspacesRoute.POST(
+      makeRequest("/api/v1/workspaces", {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "T016 Review Gate Team" },
+      })
+    );
+    const teamWsId = (await teamRes.json()).workspace.id;
+    const now = Date.now();
+    for (const [u, r] of [
+      [manager, "manager"],
+      [secretary, "secretary"],
+      [kol, "kol"],
+    ]) {
+      await db
+        .prepare(
+          `INSERT INTO workspace_members (workspace_id, user_id, role, state, joined_at, created_at, updated_at, version)
+           VALUES (?, ?, ?, 'active', ?, ?, ?, 1)`
+        )
+        .bind(teamWsId, u.userId, r, now, now, now)
+        .run();
+    }
+
+    // 1) Secretary create with status='published' -> 403
+    const secCreatePub = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: secretary.cookie,
+        json: { title: "Bypass Publish", status: "published" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(secCreatePub.status, 403);
+
+    // 2) Secretary apply template with status='published' override -> 403 (and status default in template rejected -> 422)
+    const badPubTplRes = await templatesRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/templates`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          moduleKey: "content",
+          audience: "secretary",
+          name: "Direct Publish Tpl",
+          defaults: { status: "published" },
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(badPubTplRes.status, 422);
+
+    const safeTplRes = await templatesRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/templates`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          moduleKey: "content",
+          audience: "secretary",
+          name: "Secretary Safe Tpl",
+          defaults: { platforms: ["tiktok"], format: "short" },
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(safeTplRes.status, 201);
+    const safeTplId = (await safeTplRes.json()).template.id;
+
+    const secApplyPubTpl = await templateApplyRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/templates/${safeTplId}/apply`, {
+        method: "POST",
+        cookie: secretary.cookie,
+        json: { title: "Template Bypass", status: "published" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, templateId: safeTplId }) }
+    );
+    assert.equal(secApplyPubTpl.status, 403);
+
+    // Owner and Manager CAN still publish directly
+    const mgrCreatePub = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: manager.cookie,
+        json: { title: "Manager Direct Publish", status: "published" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(mgrCreatePub.status, 201);
+
+    // 3) Create reviewing item for Secretary update tests
+    const itemRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: secretary.cookie,
+        json: { title: "Needs Review Clip", status: "reviewing" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(itemRes.status, 201);
+    const item = (await itemRes.json()).item;
+
+    // Without submission -> 403
+    const secNoSub = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${item.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: { expectedVersion: 1, status: "published" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: item.id }) }
+    );
+    assert.equal(secNoSub.status, 403);
+
+    // Submission rev 1 with changes_requested -> 403
+    const sub1Id = randomUUID();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO submissions (id, workspace_id, content_id, revision, content_version, url, submitted_by, submitted_at)
+           VALUES (?, ?, ?, 1, 1, 'https://example.com/v1', ?, ?)`
+        )
+        .bind(sub1Id, teamWsId, item.id, secretary.userId, now),
+      db
+        .prepare(
+          `INSERT INTO review_decisions (id, workspace_id, submission_id, decision, comment, reviewer_id, decided_at)
+           VALUES (?, ?, ?, 'changes_requested', 'Fix intro', ?, ?)`
+        )
+        .bind(randomUUID(), teamWsId, sub1Id, manager.userId, now + 1),
+    ]);
+
+    const secChangesReq = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${item.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: { expectedVersion: 1, status: "published" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: item.id }) }
+    );
+    assert.equal(secChangesReq.status, 403);
+
+    // Approved rev 2 on version 1, then content edited to version 2 -> stale approval -> 403
+    const sub2Id = randomUUID();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO submissions (id, workspace_id, content_id, revision, content_version, url, submitted_by, submitted_at)
+           VALUES (?, ?, ?, 2, 1, 'https://example.com/v2', ?, ?)`
+        )
+        .bind(sub2Id, teamWsId, item.id, secretary.userId, now + 2),
+      db
+        .prepare(
+          `INSERT INTO review_decisions (id, workspace_id, submission_id, decision, reviewer_id, decided_at)
+           VALUES (?, ?, ?, 'approved', ?, ?)`
+        )
+        .bind(randomUUID(), teamWsId, sub2Id, manager.userId, now + 3),
+    ]);
+
+    const bumpVer = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${item.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: { expectedVersion: 1, hook: "Changed after approval" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: item.id }) }
+    );
+    assert.equal(bumpVer.status, 200);
+
+    const secStaleApproval = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${item.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: { expectedVersion: 2, status: "published" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: item.id }) }
+    );
+    assert.equal(secStaleApproval.status, 403);
+
+    // Approved rev 3 for version 2, PLUS newer unapproved rev 4 -> latest is unapproved -> 403
+    const sub3Id = randomUUID();
+    const sub4Id = randomUUID();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO submissions (id, workspace_id, content_id, revision, content_version, url, submitted_by, submitted_at)
+           VALUES (?, ?, ?, 3, 2, 'https://example.com/v3', ?, ?)`
+        )
+        .bind(sub3Id, teamWsId, item.id, secretary.userId, now + 4),
+      db
+        .prepare(
+          `INSERT INTO review_decisions (id, workspace_id, submission_id, decision, reviewer_id, decided_at)
+           VALUES (?, ?, ?, 'approved', ?, ?)`
+        )
+        .bind(randomUUID(), teamWsId, sub3Id, manager.userId, now + 5),
+      db
+        .prepare(
+          `INSERT INTO submissions (id, workspace_id, content_id, revision, content_version, url, submitted_by, submitted_at)
+           VALUES (?, ?, ?, 4, 2, 'https://example.com/v4', ?, ?)`
+        )
+        .bind(sub4Id, teamWsId, item.id, secretary.userId, now + 6),
+    ]);
+
+    const secNewerUnapproved = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${item.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: { expectedVersion: 2, status: "published" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: item.id }) }
+    );
+    assert.equal(secNewerUnapproved.status, 403);
+
+    // Approve latest rev 4 (matching version 2) -> Secretary CAN now publish (200)
+    await db
+      .prepare(
+        `INSERT INTO review_decisions (id, workspace_id, submission_id, decision, reviewer_id, decided_at)
+         VALUES (?, ?, ?, 'approved', ?, ?)`
+      )
+      .bind(randomUUID(), teamWsId, sub4Id, owner.userId, now + 7)
+      .run();
+
+    const secApprovedPub = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${item.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: { expectedVersion: 2, status: "published" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: item.id }) }
+    );
+    assert.equal(secApprovedPub.status, 200);
+    assert.equal((await secApprovedPub.json()).item.status, "published");
+
+    // 4) Atomic SQL WHERE race guard: new unapproved revision arrives BETWEEN pre-check and batch()
+    const raceItemRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: secretary.cookie,
+        json: { title: "Race Review Clip", status: "reviewing" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    const raceItem = (await raceItemRes.json()).item;
+    const raceSub1 = randomUUID();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO submissions (id, workspace_id, content_id, revision, content_version, url, submitted_by, submitted_at)
+           VALUES (?, ?, ?, 1, 1, 'https://example.com/r1', ?, ?)`
+        )
+        .bind(raceSub1, teamWsId, raceItem.id, secretary.userId, now + 10),
+      db
+        .prepare(
+          `INSERT INTO review_decisions (id, workspace_id, submission_id, decision, reviewer_id, decided_at)
+           VALUES (?, ?, ?, 'approved', ?, ?)`
+        )
+        .bind(randomUUID(), teamWsId, raceSub1, manager.userId, now + 11),
+    ]);
+
+    let armed = false;
+    let injectedRace = false;
+    const raceDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return async (stmts) => {
+            if (armed && !injectedRace) {
+              injectedRace = true;
+              await target
+                .prepare(
+                  `INSERT INTO submissions (id, workspace_id, content_id, revision, content_version, url, submitted_by, submitted_at)
+                   VALUES (?, ?, ?, 2, 1, 'https://example.com/r2-unapproved', ?, ?)`
+                )
+                .bind(randomUUID(), teamWsId, raceItem.id, secretary.userId, now + 12)
+                .run();
+            }
+            return target.batch(stmts);
+          };
+        }
+        const val = target[prop];
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+
+    const raceIdemKey = `sec-race-${randomUUID()}`;
+    const originalDb = globalThis[CF_CONTEXT_SYMBOL].env.DB;
+    globalThis[CF_CONTEXT_SYMBOL].env.DB = raceDb;
+    try {
+      const secRaceScope = await resolveScope(
+        new Headers({ cookie: secretary.cookie }),
+        teamWsId
+      );
+      armed = true;
+      await assert.rejects(
+        () =>
+          updateScopedContentItem(
+            secRaceScope,
+            raceItem.id,
+            { expectedVersion: 1, status: "published" },
+            { idempotencyKey: raceIdemKey }
+          ),
+        (err) => err?.status === 409 && err?.code === "VERSION_CONFLICT"
+      );
+      assert.equal(injectedRace, true, "Expected race hook to fire right before batch()");
+    } finally {
+      globalThis[CF_CONTEXT_SYMBOL].env.DB = originalDb;
+    }
+
+    const raceAfter = await db
+      .prepare("SELECT status, version FROM content_items WHERE id = ?")
+      .bind(raceItem.id)
+      .first();
+    assert.equal(raceAfter.status, "reviewing");
+    assert.equal(raceAfter.version, 1);
+    const raceAudit = await db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM audit_events WHERE entity_id = ? AND action = 'content.update'"
+      )
+      .bind(raceItem.id)
+      .first();
+    assert.equal(Number(raceAudit.cnt), 0);
+    const raceIdem = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+      .bind(raceIdemKey)
+      .first();
+    assert.equal(Number(raceIdem.cnt), 0);
+  });
+
+  it("T-017: enforces atomic SQL guards in createScopedTask and updateScopedTask with zero-row batch rollback", async () => {
+    const owner = await signInWithOtp({
+      email: "t017-owner@example.test",
+      name: "T017 Owner",
+      ip: "203.0.113.161",
+    });
+    const kol = await signInWithOtp({
+      email: "t017-kol@example.test",
+      name: "T017 KOL",
+      ip: "203.0.113.162",
+    });
+
+    const teamRes = await workspacesRoute.POST(
+      makeRequest("/api/v1/workspaces", {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "T017 Atomic Guard Team" },
+      })
+    );
+    const teamWsId = (await teamRes.json()).workspace.id;
+    const now = Date.now();
+    await db
+      .prepare(
+        `INSERT INTO workspace_members (workspace_id, user_id, role, state, joined_at, created_at, updated_at, version)
+         VALUES (?, ?, 'kol', 'active', ?, ?, ?, 1)`
+      )
+      .bind(teamWsId, kol.userId, now, now, now)
+      .run();
+
+    const jobId = randomUUID();
+    const assignmentId = randomUUID();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO jobs (id, workspace_id, code, title, budget_satang, status, created_by, created_at, updated_at, version)
+           VALUES (?, ?, 'J26-017', 'Guard Job', 100000, 'accepted', ?, ?, ?, 1)`
+        )
+        .bind(jobId, teamWsId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO job_assignments (id, workspace_id, job_id, user_id, fee_satang, state, assigned_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 30000, 'active', ?, ?, ?, 1)`
+        )
+        .bind(assignmentId, teamWsId, jobId, kol.userId, owner.userId, now, now),
+    ]);
+
+    const content1Res = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          title: "Parent Content One",
+          status: "editing",
+          jobId,
+          assignedTo: kol.userId,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    const content1Id = (await content1Res.json()).item.id;
+
+    const content2Res = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          title: "Parent Content Two",
+          status: "editing",
+          jobId,
+          assignedTo: kol.userId,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    const content2Id = (await content2Res.json()).item.id;
+
+    const runWithRaceScope = async (cookie, onBeforeBatch, fn) => {
+      let armed = false;
+      let triggered = false;
+      const raceDb = new Proxy(db, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts) => {
+              if (armed && !triggered) {
+                triggered = true;
+                await onBeforeBatch(target);
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = target[prop];
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      });
+      const prevDb = globalThis[CF_CONTEXT_SYMBOL].env.DB;
+      globalThis[CF_CONTEXT_SYMBOL].env.DB = raceDb;
+      try {
+        const scope = await resolveScope(new Headers({ cookie }), teamWsId);
+        armed = true;
+        const result = await fn(scope);
+        assert.equal(triggered, true, "Expected race hook to fire right before batch()");
+        return result;
+      } finally {
+        globalThis[CF_CONTEXT_SYMBOL].env.DB = prevDb;
+      }
+    };
+
+    // 1) createScopedTask: parent archived between pre-check and batch -> zero-row rollback
+    const createParentRaceKey = `t017-create-parent-${randomUUID()}`;
+    let createParentReqId = "";
+    await runWithRaceScope(
+      owner.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE content_items SET archived_at = ? WHERE id = ?")
+          .bind(now + 100, content1Id)
+          .run();
+      },
+      async (scope) => {
+        createParentReqId = scope.requestId;
+        await assert.rejects(
+          () =>
+            createScopedTask(
+              scope,
+              { title: "Should Rollback Create", contentId: content1Id },
+              { idempotencyKey: createParentRaceKey }
+            ),
+          (err) => err?.status === 403 && err?.code === "FORBIDDEN"
+        );
+      }
+    );
+    const createdRows1 = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM production_tasks WHERE title = 'Should Rollback Create'")
+      .first();
+    assert.equal(Number(createdRows1.cnt), 0);
+    const createAudit1 = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM audit_events WHERE request_id = ?")
+      .bind(createParentReqId)
+      .first();
+    assert.equal(Number(createAudit1.cnt), 0);
+    const createIdem1 = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+      .bind(createParentRaceKey)
+      .first();
+    assert.equal(Number(createIdem1.cnt), 0);
+
+    // 2) updateScopedTask: KOL job_assignment revoked between pre-check and batch -> zero-row rollback
+    const linkedTaskRes = await tasksRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/tasks`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          title: "KOL Linked Production Task",
+          contentId: content2Id,
+          assignedTo: kol.userId,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(linkedTaskRes.status, 201);
+    const linkedTask = (await linkedTaskRes.json()).task;
+
+    const kolRaceKey = `t017-kol-revoke-${randomUUID()}`;
+    let kolRaceReqId = "";
+    await runWithRaceScope(
+      kol.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE job_assignments SET state = 'removed' WHERE id = ?")
+          .bind(assignmentId)
+          .run();
+      },
+      async (scope) => {
+        kolRaceReqId = scope.requestId;
+        await assert.rejects(
+          () =>
+            updateScopedTask(
+              scope,
+              linkedTask.id,
+              { expectedVersion: 1, status: "done" },
+              { idempotencyKey: kolRaceKey }
+            ),
+          (err) => err?.status === 409 && err?.code === "VERSION_CONFLICT"
+        );
+      }
+    );
+
+    const taskAfterKolRace = await db
+      .prepare("SELECT status, version FROM production_tasks WHERE id = ?")
+      .bind(linkedTask.id)
+      .first();
+    assert.equal(taskAfterKolRace.status, "not_started");
+    assert.equal(taskAfterKolRace.version, 1);
+    const kolAudit = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM audit_events WHERE request_id = ?")
+      .bind(kolRaceReqId)
+      .first();
+    assert.equal(Number(kolAudit.cnt), 0);
+    const kolIdem = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+      .bind(kolRaceKey)
+      .first();
+    assert.equal(Number(kolIdem.cnt), 0);
+
+    // 3) updateScopedTask: parent archived before/during write -> zero-row rollback even for Owner
+    const ownerParentRaceKey = `t017-update-parent-${randomUUID()}`;
+    await runWithRaceScope(
+      owner.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE content_items SET archived_at = ? WHERE id = ?")
+          .bind(now + 200, content2Id)
+          .run();
+      },
+      async (scope) => {
+        await assert.rejects(
+          () =>
+            updateScopedTask(
+              scope,
+              linkedTask.id,
+              { expectedVersion: 1, status: "done" },
+              { idempotencyKey: ownerParentRaceKey }
+            ),
+          (err) => err?.status === 409 && err?.code === "VERSION_CONFLICT"
+        );
+      }
+    );
+    const taskAfterOwnerRace = await db
+      .prepare("SELECT status, version FROM production_tasks WHERE id = ?")
+      .bind(linkedTask.id)
+      .first();
+    assert.equal(taskAfterOwnerRace.status, "not_started");
+    assert.equal(taskAfterOwnerRace.version, 1);
+    const ownerIdem = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+      .bind(ownerParentRaceKey)
+      .first();
+    assert.equal(Number(ownerIdem.cnt), 0);
+
+    // 4) createScopedTask: assignee removed between pre-check and batch -> zero-row rollback
+    const assigneeRaceKey = `t017-assignee-removed-${randomUUID()}`;
+    await runWithRaceScope(
+      owner.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE workspace_members SET state = 'removed' WHERE workspace_id = ? AND user_id = ?")
+          .bind(teamWsId, kol.userId)
+          .run();
+      },
+      async (scope) => {
+        await assert.rejects(
+          () =>
+            createScopedTask(
+              scope,
+              { title: "Removed Assignee Task", assignedTo: kol.userId },
+              { idempotencyKey: assigneeRaceKey }
+            ),
+          (err) => err?.status === 403 && err?.code === "FORBIDDEN"
+        );
+      }
+    );
+    const assigneeRows = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM production_tasks WHERE title = 'Removed Assignee Task'")
+      .first();
+    assert.equal(Number(assigneeRows.cnt), 0);
+    const assigneeIdem = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+      .bind(assigneeRaceKey)
+      .first();
+    assert.equal(Number(assigneeIdem.cnt), 0);
   });
 });

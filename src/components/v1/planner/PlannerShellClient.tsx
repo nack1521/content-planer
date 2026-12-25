@@ -21,11 +21,26 @@ import type { ContentPillarDto } from "@/lib/v1/dal/workspace-settings";
 
 type PlannerViewMode = "table" | "card" | "kanban";
 
+interface PlannerInitialFilters {
+  view: PlannerViewMode;
+  q: string;
+  status: string;
+  platform: string;
+  pillarId: string;
+  format: string;
+  goal: string;
+  archived: "active" | "archived" | "all";
+  sortKey: string;
+  detail: string | null;
+}
+
 interface PlannerShellClientProps {
   initialItems: ContentItemDto[];
   initialTotalCount: number;
   initialPage: number;
   initialTotalPages: number;
+  initialFilters?: PlannerInitialFilters;
+  initialDeepLinkItem?: ContentItemDto | null;
   pillars: ContentPillarDto[];
   initialSavedViews: SavedViewDto[];
   initialTemplates: TemplateDto[];
@@ -37,6 +52,8 @@ export function PlannerShellClient({
   initialTotalCount,
   initialPage,
   initialTotalPages,
+  initialFilters,
+  initialDeepLinkItem = null,
   pillars,
   initialSavedViews,
   initialTemplates,
@@ -63,22 +80,37 @@ export function PlannerShellClient({
   } | null>(loadError);
 
   const [viewMode, setViewMode] = useState<PlannerViewMode>(() => {
+    if (initialFilters) return initialFilters.view;
     const raw = searchParams?.get("view");
     return raw === "card" || raw === "kanban" || raw === "table" ? raw : "table";
   });
-  const [search, setSearch] = useState(searchParams?.get("q") ?? "");
-  const [statusFilter, setStatusFilter] = useState(searchParams?.get("status") ?? "");
-  const [platformFilter, setPlatformFilter] = useState(
-    searchParams?.get("platform") ?? ""
+  const [search, setSearch] = useState(
+    initialFilters?.q ?? searchParams?.get("q") ?? ""
   );
-  const [pillarFilter, setPillarFilter] = useState(searchParams?.get("pillarId") ?? "");
-  const [formatFilter, setFormatFilter] = useState(searchParams?.get("format") ?? "");
-  const [goalFilter, setGoalFilter] = useState(searchParams?.get("goal") ?? "");
-  const [archivedFilter, setArchivedFilter] = useState<"active" | "archived" | "all">(
-    (searchParams?.get("archived") as "active" | "archived" | "all") || "active"
+  const [statusFilter, setStatusFilter] = useState(
+    initialFilters?.status ?? searchParams?.get("status") ?? ""
+  );
+  const [platformFilter, setPlatformFilter] = useState(
+    initialFilters?.platform ?? searchParams?.get("platform") ?? ""
+  );
+  const [pillarFilter, setPillarFilter] = useState(
+    initialFilters?.pillarId ?? searchParams?.get("pillarId") ?? ""
+  );
+  const [formatFilter, setFormatFilter] = useState(
+    initialFilters?.format ?? searchParams?.get("format") ?? ""
+  );
+  const [goalFilter, setGoalFilter] = useState(
+    initialFilters?.goal ?? searchParams?.get("goal") ?? ""
+  );
+  const [archivedFilter, setArchivedFilter] = useState<
+    "active" | "archived" | "all"
+  >(
+    initialFilters?.archived ??
+      ((searchParams?.get("archived") as "active" | "archived" | "all") ||
+        "active")
   );
   const [sortKey, setSortKey] = useState(
-    searchParams?.get("sort") || "created_at:desc"
+    initialFilters?.sortKey ?? (searchParams?.get("sort") || "created_at:desc")
   );
 
   const [savedViews, setSavedViews] = useState<SavedViewDto[]>(initialSavedViews);
@@ -99,13 +131,21 @@ export function PlannerShellClient({
       )
   );
 
-  const detailParam = searchParams?.get("detail") ?? null;
+  const urlDetailParam =
+    searchParams?.get("detail") ?? searchParams?.get("item") ?? null;
+  const initialDetailKey =
+    initialFilters !== undefined ? initialFilters.detail : urlDetailParam;
   const [activeDetailKey, setActiveDetailKey] = useState<string | null>(
-    detailParam
+    initialDetailKey
   );
+  const [deepLinkItem, setDeepLinkItem] = useState<ContentItemDto | null>(
+    initialDeepLinkItem
+  );
+  const lastSyncedUrlDetailRef = useRef<string | null>(urlDetailParam);
   const returnFocusElRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const didMountRef = useRef(false);
+  const didMountFiltersRef = useRef(false);
+  const didMountUrlOnlyRef = useRef(false);
 
   const pillarNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -195,14 +235,14 @@ export function PlannerShellClient({
     ]
   );
 
-  // Sync URL query params and fetch when filters/sort/page change.
-  useEffect(() => {
-    if (!didMountRef.current) {
-      didMountRef.current = true;
-      return;
-    }
-    const timer = window.setTimeout(() => {
+  const buildPlannerUrl = useCallback(
+    (overrides?: { targetPage?: number; detailKey?: string | null }) => {
       const nextParams = new URLSearchParams();
+      const targetPage = overrides?.targetPage ?? page;
+      const targetDetail =
+        overrides && "detailKey" in overrides
+          ? overrides.detailKey
+          : activeDetailKey;
       if (viewMode !== "table") nextParams.set("view", viewMode);
       if (search.trim()) nextParams.set("q", search.trim());
       if (statusFilter) nextParams.set("status", statusFilter);
@@ -212,16 +252,43 @@ export function PlannerShellClient({
       if (goalFilter) nextParams.set("goal", goalFilter);
       if (archivedFilter !== "active") nextParams.set("archived", archivedFilter);
       if (sortKey !== "created_at:desc") nextParams.set("sort", sortKey);
-      if (page > 1) nextParams.set("page", String(page));
-      if (activeDetailKey) nextParams.set("detail", activeDetailKey);
+      if (targetPage > 1) nextParams.set("page", String(targetPage));
+      if (targetDetail) nextParams.set("detail", targetDetail);
       const qStr = nextParams.toString();
-      router.replace(qStr ? `${pathname}?${qStr}` : pathname, { scroll: false });
+      return qStr ? `${pathname}?${qStr}` : pathname;
+    },
+    [
+      pathname,
+      viewMode,
+      search,
+      statusFilter,
+      platformFilter,
+      pillarFilter,
+      formatFilter,
+      goalFilter,
+      archivedFilter,
+      sortKey,
+      page,
+      activeDetailKey,
+    ]
+  );
+
+  // Sync URL and fetch only when filters/sort/page actually change after SSR mount.
+  useEffect(() => {
+    if (!didMountFiltersRef.current) {
+      didMountFiltersRef.current = true;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      lastSyncedUrlDetailRef.current = activeDetailKey;
+      router.replace(buildPlannerUrl(), { scroll: false });
       void fetchItems();
     }, 150);
 
     return () => window.clearTimeout(timer);
+    // Intentionally excludes viewMode/activeDetailKey so toggling view or drawer does not refetch list.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    viewMode,
     search,
     statusFilter,
     platformFilter,
@@ -231,11 +298,77 @@ export function PlannerShellClient({
     archivedFilter,
     sortKey,
     page,
-    activeDetailKey,
-    pathname,
-    router,
-    fetchItems,
   ]);
+
+  // Sync URL when viewMode or activeDetailKey changes without refetching list.
+  useEffect(() => {
+    if (!didMountUrlOnlyRef.current) {
+      didMountUrlOnlyRef.current = true;
+      return;
+    }
+    lastSyncedUrlDetailRef.current = activeDetailKey;
+    router.replace(buildPlannerUrl(), { scroll: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewMode, activeDetailKey]);
+
+  // Sync external URL navigation (e.g., CommandPalette deep link or browser back/forward).
+  useEffect(() => {
+    if (urlDetailParam !== lastSyncedUrlDetailRef.current) {
+      lastSyncedUrlDetailRef.current = urlDetailParam;
+      setActiveDetailKey(urlDetailParam);
+    }
+  }, [urlDetailParam]);
+
+  // Client-side deep-link loader when target item is outside the current page.
+  useEffect(() => {
+    if (!activeDetailKey || activeDetailKey === "new") {
+      return;
+    }
+    if (items.some((i) => i.id === activeDetailKey)) {
+      return;
+    }
+    if (deepLinkItem?.id === activeDetailKey) {
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content/${encodeURIComponent(activeDetailKey)}`,
+          {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: controller.signal,
+          }
+        );
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          item?: ContentItemDto;
+        } | null;
+        if (cancelled) return;
+        if (res.ok && data?.ok && data.item) {
+          setDeepLinkItem(data.item);
+        } else {
+          setDeepLinkItem(null);
+          setActiveDetailKey(null);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        if (!cancelled) {
+          setDeepLinkItem(null);
+          setActiveDetailKey(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [activeDetailKey, items, deepLinkItem?.id, workspace.id]);
 
   const openDrawer = (key: string, triggerEl?: HTMLElement | null) => {
     if (triggerEl) {
@@ -246,15 +379,18 @@ export function PlannerShellClient({
 
   const closeDrawer = () => {
     setActiveDetailKey(null);
+    setDeepLinkItem(null);
   };
 
-  const activeItem = useMemo(
-    () =>
-      activeDetailKey && activeDetailKey !== "new"
-        ? items.find((i) => i.id === activeDetailKey) ?? null
-        : null,
-    [activeDetailKey, items]
-  );
+  const activeItem = useMemo(() => {
+    if (!activeDetailKey || activeDetailKey === "new") {
+      return null;
+    }
+    return (
+      items.find((i) => i.id === activeDetailKey) ??
+      (deepLinkItem?.id === activeDetailKey ? deepLinkItem : null)
+    );
+  }, [activeDetailKey, items, deepLinkItem]);
 
   const hasFilters = Boolean(
     search.trim() ||
@@ -1032,12 +1168,15 @@ export function PlannerShellClient({
         onClose={closeDrawer}
         onSaved={(saved, mode) => {
           if (mode === "archived") {
+            setDeepLinkItem(null);
             setActiveDetailKey(null);
             void fetchItems();
           } else if (mode === "duplicated" || mode === "created") {
+            setDeepLinkItem(saved);
             setActiveDetailKey(saved.id);
             void fetchItems({ targetPage: 1 });
           } else {
+            setDeepLinkItem(null);
             setActiveDetailKey(null);
             void fetchItems();
           }

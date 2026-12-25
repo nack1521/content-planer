@@ -8,11 +8,11 @@ import {
   executeGuardedBatch,
 } from "@/lib/v1/dal/batch";
 import {
-  CONTENT_ITEM_SELECT_SQL,
+  getContentItemSelectSqlForRole,
   JOB_KOL_SELECT_SQL,
   JOB_STAFF_SELECT_SQL,
   JOB_VIEWER_SELECT_SQL,
-  projectContentItem,
+  projectContentItemForRole,
   projectJobForRole,
   projectTaskSummary,
   TASK_SUMMARY_SELECT_SQL,
@@ -370,7 +370,7 @@ export async function listScopedContentItems(
   }
 
   const sql = `
-    SELECT ${CONTENT_ITEM_SELECT_SQL}
+    SELECT ${getContentItemSelectSqlForRole(scope.role)}
     FROM content_items c
     WHERE ${whereParts.join(" AND ")}
     ORDER BY ${sort.orderBySql}
@@ -391,7 +391,7 @@ export async function listScopedContentItems(
 
   const hasMore = rows.length > limit;
   const pageRows = hasMore ? rows.slice(0, limit) : rows;
-  const items = pageRows.map(projectContentItem);
+  const items = pageRows.map((row) => projectContentItemForRole(row, scope.role));
 
   let nextCursor: string | null = null;
   if (hasMore && pageRows.length > 0) {

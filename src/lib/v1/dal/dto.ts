@@ -38,6 +38,27 @@ export const CONTENT_ITEM_SELECT_SQL = `
   c.created_at, c.updated_at, c.version
 `;
 
+export const CONTENT_ITEM_REDACTED_SELECT_SQL = `
+  c.id, c.workspace_id, c.code, c.job_id, c.assigned_to, c.pillar_id,
+  c.title, c.objective, c.platforms_json, c.format, c.goal,
+  c.content_type, c.media_kind, c.status, c.progress,
+  c.publish_date, c.publish_at, c.publish_time_known,
+  c.product_received_date, c.shoot_date, c.edit_date,
+  c.hook, c.production_detail, c.caption, c.cta,
+  c.hashtags_json, c.archived_at,
+  c.created_at, c.updated_at, c.version
+`;
+
+export function canReadContentNotes(role: WorkspaceRole): boolean {
+  return role !== "viewer" && role !== "kol";
+}
+
+export function getContentItemSelectSqlForRole(role: WorkspaceRole): string {
+  return canReadContentNotes(role)
+    ? CONTENT_ITEM_SELECT_SQL
+    : CONTENT_ITEM_REDACTED_SELECT_SQL;
+}
+
 export const TASK_SUMMARY_SELECT_SQL = `
   t.id, t.workspace_id, t.content_id, t.title, t.status,
   t.due_date, t.priority, t.task_type, t.updated_at, t.version
@@ -199,7 +220,7 @@ export interface ContentItemDto {
   caption: string | null;
   cta: string | null;
   hashtags: string[];
-  notes: string | null;
+  notes?: string | null;
   archivedAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -233,7 +254,7 @@ export interface RawContentItemRow {
   caption: string | null;
   cta: string | null;
   hashtags_json: string;
-  notes: string | null;
+  notes?: string | null;
   archived_at: number | null;
   created_at: number;
   updated_at: number;
@@ -251,8 +272,11 @@ function safeParseStringArray(json: string): string[] {
   }
 }
 
-export function projectContentItem(row: RawContentItemRow): ContentItemDto {
-  return {
+export function projectContentItemForRole(
+  row: RawContentItemRow,
+  role: WorkspaceRole
+): ContentItemDto {
+  const projected: ContentItemDto = {
     id: row.id,
     workspaceId: row.workspace_id,
     code: row.code,
@@ -279,12 +303,19 @@ export function projectContentItem(row: RawContentItemRow): ContentItemDto {
     caption: row.caption,
     cta: row.cta,
     hashtags: safeParseStringArray(row.hashtags_json),
-    notes: row.notes,
     archivedAt: row.archived_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     version: row.version,
   };
+  if (canReadContentNotes(role)) {
+    projected.notes = row.notes ?? null;
+  }
+  return projected;
+}
+
+export function projectContentItem(row: RawContentItemRow): ContentItemDto {
+  return projectContentItemForRole(row, "owner");
 }
 
 export interface FinanceStaffDto {

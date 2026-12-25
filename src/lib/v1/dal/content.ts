@@ -7,8 +7,9 @@ import {
   executeGuardedBatch,
 } from "@/lib/v1/dal/batch";
 import {
-  CONTENT_ITEM_SELECT_SQL,
-  projectContentItem,
+  canReadContentNotes,
+  getContentItemSelectSqlForRole,
+  projectContentItemForRole,
   projectTaskSummary,
   TASK_SUMMARY_SELECT_SQL,
   type ContentItemDto,
@@ -78,6 +79,25 @@ const CONTENT_MUTATE_ROLES: readonly WorkspaceRole[] = [
   "secretary",
   "kol",
 ];
+
+// Atomic review-gate predicate for Secretary marking content as 'published' (§3.2 / §3.3 #2 / SEC11).
+const SECRETARY_APPROVED_LATEST_SUBMISSION_SQL = `EXISTS (
+  SELECT 1
+  FROM submissions s
+  INNER JOIN review_decisions rd
+    ON rd.workspace_id = s.workspace_id
+   AND rd.submission_id = s.id
+  WHERE s.workspace_id = content_items.workspace_id
+    AND s.content_id = content_items.id
+    AND s.content_version = content_items.version
+    AND rd.decision = 'approved'
+    AND s.revision = (
+      SELECT MAX(s2.revision)
+      FROM submissions s2
+      WHERE s2.workspace_id = content_items.workspace_id
+        AND s2.content_id = content_items.id
+    )
+)`;
 
 export const CONTENT_PLANNER_SORT_ALLOWLIST: Readonly<
   Record<string, SortColumnSpec>
@@ -381,10 +401,17 @@ export async function listContentItemsFiltered(
       throw new DalError(422, "INVALID_INPUT", scope.requestId, "Search too long");
     }
     const pattern = `%${escapeLike(searchTrimmed)}%`;
-    whereParts.push(
-      "(c.title LIKE ? ESCAPE '\\' OR c.code LIKE ? ESCAPE '\\' OR COALESCE(c.hook, '') LIKE ? ESCAPE '\\' OR COALESCE(c.notes, '') LIKE ? ESCAPE '\\')"
-    );
-    bindings.push(pattern, pattern, pattern, pattern);
+    if (canReadContentNotes(scope.role)) {
+      whereParts.push(
+        "(c.title LIKE ? ESCAPE '\\' OR c.code LIKE ? ESCAPE '\\' OR COALESCE(c.hook, '') LIKE ? ESCAPE '\\' OR COALESCE(c.notes, '') LIKE ? ESCAPE '\\')"
+      );
+      bindings.push(pattern, pattern, pattern, pattern);
+    } else {
+      whereParts.push(
+        "(c.title LIKE ? ESCAPE '\\' OR c.code LIKE ? ESCAPE '\\' OR COALESCE(c.hook, '') LIKE ? ESCAPE '\\')"
+      );
+      bindings.push(pattern, pattern, pattern);
+    }
   }
 
   if (scope.role === "kol") {
@@ -413,7 +440,7 @@ export async function listContentItemsFiltered(
   try {
     const res = await scope.bindings.db
       .prepare(
-        `SELECT ${CONTENT_ITEM_SELECT_SQL}
+        `SELECT ${getContentItemSelectSqlForRole(scope.role)}
          FROM content_items c
          WHERE ${whereSql}
          ORDER BY ${sort.orderBySql}
@@ -427,7 +454,7 @@ export async function listContentItemsFiltered(
   }
 
   return {
-    items: rows.map(projectContentItem),
+    items: rows.map((row) => projectContentItemForRole(row, scope.role)),
     totalCount,
     page: clampedPage,
     pageSize,
@@ -471,7 +498,7 @@ export async function listCalendarContentRange(
   try {
     const res = await scope.bindings.db
       .prepare(
-        `SELECT ${CONTENT_ITEM_SELECT_SQL}
+        `SELECT ${getContentItemSelectSqlForRole(scope.role)}
          FROM content_items c
          WHERE ${whereParts.join(" AND ")}
          ORDER BY c.publish_date ASC, (c.publish_at IS NULL) ASC, c.publish_at ASC, c.id ASC
@@ -479,7 +506,9 @@ export async function listCalendarContentRange(
       )
       .bind(...bindings)
       .all<RawContentItemRow>();
-    return (res.results ?? []).map(projectContentItem);
+    return (res.results ?? []).map((row) =>
+      projectContentItemForRole(row, scope.role)
+    );
   } catch {
     throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
   }
@@ -506,7 +535,7 @@ export async function getScopedContentDetail(
   try {
     row = await scope.bindings.db
       .prepare(
-        `SELECT ${CONTENT_ITEM_SELECT_SQL}
+        `SELECT ${getContentItemSelectSqlForRole(scope.role)}
          FROM content_items c
          WHERE ${whereParts.join(" AND ")}
          LIMIT 1`
@@ -565,7 +594,7 @@ export async function getScopedContentDetail(
     ]);
 
     return {
-      item: projectContentItem(row),
+      item: projectContentItemForRole(row, scope.role),
       links: (linksRes.results ?? []).map(projectContentLink),
       tasks: (tasksRes.results ?? []).map(projectTaskSummary),
       activity: (activityRes.results ?? []).map((a) => ({
@@ -679,6 +708,16 @@ export async function createScopedContentItem(
     body.status === undefined
       ? "idea"
       : assertEnumValue(body.status, CONTENT_STATUSES, scope.requestId, "status");
+
+  // §3.2 / §3.3 #2 / SEC11: Secretary can only mark published after an approved review.
+  if (scope.role === "secretary" && status === "published") {
+    throw new DalError(
+      403,
+      "FORBIDDEN",
+      scope.requestId,
+      "Secretary cannot publish content without an approved review"
+    );
+  }
 
   let progress = 0;
   if (body.progress !== undefined && body.progress !== null) {
@@ -1006,7 +1045,6 @@ const KOL_UPDATE_ALLOWED_KEYS = new Set([
   "caption",
   "cta",
   "hashtags",
-  "notes",
   "links",
 ]);
 
@@ -1132,6 +1170,39 @@ export async function updateScopedContentItem(
     }
   }
 
+  const requiresSecretaryReviewGate =
+    scope.role === "secretary" &&
+    nextStatus === "published" &&
+    current.status !== "published";
+
+  if (requiresSecretaryReviewGate) {
+    let approvedRow: { ok: number } | null;
+    try {
+      approvedRow = await scope.bindings.db
+        .prepare(
+          `SELECT 1 AS ok
+           FROM content_items
+           WHERE workspace_id = ?
+             AND id = ?
+             AND archived_at IS NULL
+             AND ${SECRETARY_APPROVED_LATEST_SUBMISSION_SQL}
+           LIMIT 1`
+        )
+        .bind(scope.workspaceId, id)
+        .first<{ ok: number }>();
+    } catch {
+      throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
+    }
+    if (!approvedRow) {
+      throw new DalError(
+        403,
+        "FORBIDDEN",
+        scope.requestId,
+        "Secretary cannot publish content without an approved latest review"
+      );
+    }
+  }
+
   let nextProgress = current.progress;
   if (body.progress !== undefined) {
     if (
@@ -1231,10 +1302,11 @@ export async function updateScopedContentItem(
     body.hashtags !== undefined
       ? assertHashtagsArray(body.hashtags, scope.requestId)
       : current.hashtags;
-  const nextNotes =
-    body.notes !== undefined
+  const nextNotes = canReadContentNotes(scope.role)
+    ? body.notes !== undefined
       ? assertOptionalText(body.notes, 4000, scope.requestId, "notes")
-      : current.notes;
+      : (current.notes ?? null)
+    : null;
 
   const nextPillarId =
     body.pillarId !== undefined
@@ -1276,8 +1348,15 @@ export async function updateScopedContentItem(
               AND ja.state = 'active'
           )`
       : "";
+  const secretaryReviewGatePredicate =
+    scope.role === "secretary" && nextStatus === "published"
+      ? requiresSecretaryReviewGate
+        ? ` AND ${SECRETARY_APPROVED_LATEST_SUBMISSION_SQL}`
+        : ` AND (content_items.status = 'published' OR ${SECRETARY_APPROVED_LATEST_SUBMISSION_SQL})`
+      : "";
   const allowedWriteRoles =
     scope.role === "kol" ? (["kol"] as const) : CONTENT_STAFF_ROLES;
+  const includeNotesUpdate = canReadContentNotes(scope.role);
 
   const updateBindings: unknown[] = [
     nextJobId,
@@ -1303,7 +1382,7 @@ export async function updateScopedContentItem(
     nextCaption,
     nextCta,
     JSON.stringify(nextHashtags),
-    nextNotes,
+    ...(includeNotesUpdate ? [nextNotes] : []),
     nowMs,
     scope.workspaceId,
     id,
@@ -1316,6 +1395,8 @@ export async function updateScopedContentItem(
     updateBindings.push(scope.userId, scope.userId);
   }
 
+  const notesSetClause = includeNotesUpdate ? ", notes = ?" : "";
+
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
@@ -1326,14 +1407,14 @@ export async function updateScopedContentItem(
              publish_date = ?, publish_at = ?, publish_time_known = ?,
              product_received_date = ?, shoot_date = ?, edit_date = ?,
              hook = ?, production_detail = ?, caption = ?, cta = ?,
-             hashtags_json = ?, notes = ?,
+             hashtags_json = ?${notesSetClause},
              updated_at = ?, version = version + 1
          WHERE workspace_id = ?
            AND id = ?
            AND version = ?
            AND archived_at IS NULL
            AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
-           AND ${buildActiveMemberWithRolesSql(allowedWriteRoles)}${kolPredicate}`
+           AND ${buildActiveMemberWithRolesSql(allowedWriteRoles)}${kolPredicate}${secretaryReviewGatePredicate}`
       )
       .bind(...updateBindings),
     buildBatchGuardStatement(db, {
@@ -1687,7 +1768,7 @@ export async function duplicateScopedContentItem(
         source.item.caption,
         source.item.cta,
         JSON.stringify(source.item.hashtags),
-        source.item.notes,
+        source.item.notes ?? null,
         scope.userId,
         nowMs,
         nowMs,

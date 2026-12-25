@@ -340,7 +340,6 @@ export function ContentDetailDrawer({
             caption: form.caption || null,
             cta: form.cta || null,
             hashtags,
-            notes: form.notes || null,
             links: linksPayload,
           }
         : {
@@ -941,23 +940,25 @@ export function ContentDetailDrawer({
               />
             </div>
 
-            <div>
-              <label
-                htmlFor={notesId}
-                className="block text-sm font-medium text-[var(--v1-text)]"
-              >
-                {messages.drawer.notesLabel}
-              </label>
-              <textarea
-                id={notesId}
-                rows={3}
-                disabled={isReadOnly}
-                value={form.notes}
-                onChange={(e) => patchForm({ notes: e.target.value })}
-                placeholder={messages.drawer.notesPlaceholder}
-                className="mt-1 block w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 py-2 text-sm text-[var(--v1-text)] disabled:opacity-60"
-              />
-            </div>
+            {canStaffWrite && (
+              <div>
+                <label
+                  htmlFor={notesId}
+                  className="block text-sm font-medium text-[var(--v1-text)]"
+                >
+                  {messages.drawer.notesLabel}
+                </label>
+                <textarea
+                  id={notesId}
+                  rows={3}
+                  disabled={isReadOnly}
+                  value={form.notes}
+                  onChange={(e) => patchForm({ notes: e.target.value })}
+                  placeholder={messages.drawer.notesPlaceholder}
+                  className="mt-1 block w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 py-2 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                />
+              </div>
+            )}
           </div>
         )}
 
