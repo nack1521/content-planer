@@ -970,7 +970,15 @@ export function LoginOtpClient({
 
 export function V1LoginCard({ state }: { state: V1LoginPageState }) {
   const [locale, setLocale] = useState<LoginLocale>("th");
+  const initialDocLangRef = useRef("th");
   const copy = LOGIN_COPY[locale];
+
+  useEffect(() => {
+    initialDocLangRef.current = document.documentElement.lang || "th";
+    return () => {
+      document.documentElement.lang = initialDocLangRef.current;
+    };
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = locale;
@@ -981,7 +989,7 @@ export function V1LoginCard({ state }: { state: V1LoginPageState }) {
 
   if (state.kind === "unavailable") {
     return (
-      <section className={cardClassName}>
+      <section lang={locale} className={cardClassName}>
         <V1CardHeader locale={locale} onLocaleChange={setLocale} />
         <h1 className="mt-6 text-2xl leading-8 font-semibold tracking-tight text-[#17212F]">
           {copy.headingUnavailable}
@@ -998,7 +1006,7 @@ export function V1LoginCard({ state }: { state: V1LoginPageState }) {
 
   if (state.kind === "authenticated") {
     return (
-      <section className={cardClassName}>
+      <section lang={locale} className={cardClassName}>
         <V1CardHeader locale={locale} onLocaleChange={setLocale} />
         <h1 className="mt-6 text-2xl leading-8 font-semibold tracking-tight text-[#17212F]">
           {copy.headingAuthenticated}
@@ -1024,7 +1032,7 @@ export function V1LoginCard({ state }: { state: V1LoginPageState }) {
   }
 
   return (
-    <section className={cardClassName}>
+    <section lang={locale} className={cardClassName}>
       <V1CardHeader locale={locale} onLocaleChange={setLocale} />
       <h1 className="mt-6 text-2xl leading-8 font-semibold tracking-tight text-[#17212F]">
         {copy.headingSignIn}
