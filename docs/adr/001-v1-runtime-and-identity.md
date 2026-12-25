@@ -1,0 +1,157 @@
+# ADR-001: Content Planner v1 Runtime Stack, Identity Provider, and Deployment Adapter
+
+- **Status:** Accepted (P0 / U01 Runtime Spike — verified locally on `v1-u01-spike`)
+- **Date:** 2026-12-25
+- **Unit:** U01 (Runtime Spike & Architecture ADR)
+- **Specification Baseline:** `/data/OpenBot/Shared/content-planner-v1/specs/P0-P1-SPEC.md`
+- **Git Baseline:** `v1` @ `13aa9fafd5375a53d3fa6399aac158f3b5f459b9` (`main` and `v0` untouched)
+
+---
+
+## 1. Context
+
+Content Planner v1 evolves the personal v0 planner into a multi-tenant Personal + Team/Agency + KOL workspace running on Cloudflare Workers with D1, KV, and private R2 storage (`P0-P1-SPEC.md` §1). Before opening U02 (Auth/Tenancy) and U03 (DAL/Schema), U01 must prove with live runtime evidence that:
+
+1. Next.js 16 App Router (including protected SSR routes and Server Actions) builds and executes cleanly under Cloudflare Workers (`workerd`) with D1, KV, and R2 bindings and fails closed when bindings are missing.
+2. The Identity Provider decision for v1 is locked explicitly before U02 (`P0-P1-SPEC.md` §1 allows replacing the default Supabase Auth fallback via an ADR before U02, provided a maintained auth library is used instead of custom password/session crypto).
+3. The Backoffice Deployment & Rollback adapter plan avoids running production builds on the constrained OpenBot host (2 vCPU, ~1.9 GiB available RAM, 0 swap, no root/Docker).
+4. Approved v1 overrides to legacy v0 repository instructions (`AGENTS.md`, `PROJECT.md`, `ARCHITECTURE.md`) are formally documented.
+
+---
+
+## 2. Runtime & Adapter Compatibility (Verified Locally)
+
+### 2.1 Why Next.js was upgraded from `16.3.5` to `16.5.3`
+
+Running `npm install --dry-run @opennextjs/cloudflare@1.21.2 wrangler@4.177.0` against the v0 baseline (`next@16.3.5`) failed with `ERESOLVE`:
+
+- `@opennextjs/cloudflare@1.21.2` requires `peer next@">=15.5.31 <16 || >=16.5.2"` (upstream minimum floor raised for Next.js 16 security patches and Adapter API alignment).
+- Upgrading `next` and `eslint-config-next` to exact pinned `16.5.3` resolved peer dependencies cleanly without `--force` or `--legacy-peer-deps`.
+
+### 2.2 Locked Version Matrix
+
+| Component | v0 Baseline | v1 Locked Version | Observed Verification / Constraint |
+|---|---|---|---|
+| Node.js (user-space) | — | `v24.24.0` (LTS Krypton) | Satisfies `wrangler@4.177.0` engine `>=22.19.0`; installed outside repo at `/data/OpenBot/Shared/content-planner-v1/.tools/node` |
+| `next` | `16.3.5` | `16.5.3` (exact) | Satisfies `@opennextjs/cloudflare@1.21.2` (`>=16.5.2`); `next build` + `opennextjs-cloudflare build` passed in 45s with `NODE_OPTIONS="--max-old-space-size=1024"` |
+| `eslint-config-next` | `16.3.5` | `16.5.3` (exact) | Matched to `next@16.5.3`; `npm run lint` passed with 0 errors |
+| `@opennextjs/cloudflare` | — | `1.21.2` (exact) | Pulls `@opennextjs/aws@4.3.1`; built `.open-next/worker.js` cleanly |
+| `wrangler` | — | `4.177.0` (exact) | Includes `workerd@1.20261217.1`; local D1 migrations (`-y`), `wrangler types`, and `wrangler dev --local` verified |
+| `better-auth` | — | `1.7.32` (exact) | Native `D1Database` auto-detection (`prepare`/`batch`/`exec`, `transaction: false`); verified inside local `workerd` |
+| Workers compatibility | — | `compatibility_date: "2026-12-01"`, flags `["nodejs_compat", "global_fetch_strictly_public"]` | Required for `node:crypto` native scrypt and OpenNext Node.js runtime compatibility |
+
+### 2.3 Middleware / `src/proxy.ts` Caveat Observed During Build
+
+During `opennextjs-cloudflare build`, OpenNext emitted:
+
+> `WARN Node.js middleware support is experimental in cloudflare, and not officially maintained by OpenNext maintainers. Use at your own risk.`
+
+**Architectural rule for v1:**
+- `src/proxy.ts` explicitly bypasses `/v1`, `/api/v1`, and `/api/auth` (both via `isV1Route()` and `config.matcher`) so v1 never executes v0 Supabase proxy code, even if v0 env vars exist.
+- v1 **never** relies on `src/proxy.ts` as a security boundary. Every protected SSR page, Route Handler, and Server Action validates Cloudflare bindings, Better Auth session state, email verification, and D1 user/workspace status directly inside the route/DAL (`resolveVerifiedIdentity` -> `resolveScope` in U02–U03), strictly fail-closed (`503` on missing bindings, `401` on missing/invalid session, `403` on unverified/suspended user).
+
+---
+
+## 3. Identity Provider Decision
+
+### 3.1 Options Compared
+
+| Criterion | Option (A): Better Auth `1.7.32` + Native Cloudflare D1 **(Selected)** | Option (B): Dedicated Supabase Auth Project (v1-only) |
+|---|---|---|
+| Cloudflare-native footprint | Single platform (Workers + D1 + KV + R2) | Dual vendor (Cloudflare + external Supabase Auth) |
+| 7-day inactivity pause risk | **None** | **High on Free tier** (auto-pauses after 7 days idle, breaking sign-in; Pro costs $25/mo just for auth) |
+| Auth verification latency | Local D1 binding inside Workers network | Extra outbound HTTPS/JWKS hop to external Supabase Auth |
+| Backup & account recovery | Unified with D1 backups (`auth_*` + `users` + business tables in one D1 database) | Split recovery domain (D1 backup alone cannot recover auth accounts) |
+| Password & session crypto | Maintained library (`better-auth@1.7.32`) with native `node:crypto` `scrypt` + `timingSafeEqual` under `nodejs_compat` | Maintained hosted auth service |
+| Transactional email | Requires external email provider (e.g., Resend/Postmark) in U02 | Built-in free SMTP is ~2 emails/hr (unsuitable for public sign-up); also requires external SMTP/Resend for real public use |
+| Schema boundary | Prefixed tables (`auth_user`, `auth_session`, `auth_account`, `auth_verification`) mapped to `users(auth_issuer='better-auth', auth_subject)` via `IdentityAdapter` | External UUID mapped to `users(auth_issuer='supabase', auth_subject)` |
+| Workers CPU constraint | Must respect Workers CPU budget for `scrypt` (see §3.3) | Hashing offloaded to Supabase servers |
+
+### 3.2 Decision
+
+**Select Option (A): Better Auth (`1.7.32`) with its native Cloudflare D1 adapter**, isolated behind `src/lib/v1/auth/identity-adapter.ts` (`IdentityAdapter` / `resolveVerifiedIdentity`).
+
+This ADR formally supersedes the `P0-P1-SPEC.md` §1 default fallback to Supabase Auth prior to U02, while upholding every security invariant in §1, §4.2, and §5:
+- Maintained open-source authentication library (no homegrown session/password crypto).
+- Request-scoped instantiation (`createV1Auth(bindings)`) bound per request to `env.DB`, never cached globally.
+- `email_verified` enforced both at sign-in (`requireEmailVerification: true`) and on every protected read/write in `resolveVerifiedIdentity()` (`403 EMAIL_UNVERIFIED`).
+- Domain `users` table enforces `(auth_issuer, auth_subject)` uniqueness and `state IN ('active', 'suspended')` (`403 USER_SUSPENDED` takes effect immediately on the next request from D1).
+- Local `workerd` runtime evidence measured wall time for native `node:crypto` scrypt (`N=16384, r=8, p=1`): **117 ms** for sign-up + D1 insert and **93 ms** for sign-in + D1 session creation.
+
+### 3.3 Mandatory Safeguards & Caveats for U02 / Remote Preview
+
+1. **Workers CPU Tier & Scrypt Verification:** Cloudflare Workers Free tier enforces a **10 ms CPU time** cap per request, whereas Workers Paid tier allows up to **30 seconds CPU** (configurable). Native `node:crypto.scrypt` (`N=16384, r=8, p=1`) runs cleanly in local `workerd`, but must be benchmarked on a deployed remote Cloudflare Preview in U02. **Production public auth should run on Workers Paid tier** (or benchmarked CPU limits) to prevent intermittent `Worker exceeded CPU time limit` errors on sign-up/sign-in.
+2. **Transactional Email Provider (U02):** Better Auth does not ship an email delivery gateway. U02 must wire a dedicated transactional email provider (e.g., Resend or Postmark over HTTPS `fetch`) for email verification and workspace invitations, dispatched asynchronously via `ctx.waitUntil()` so outbound SMTP/API latency never stalls auth requests.
+3. **Abuse & Bot Protection (U02):** Before exposing public sign-up on any remote URL, U02 must enforce Cloudflare Turnstile server-side verification prior to user creation, per-IP/per-email throttling, and strict Origin/CSRF checks on cookie mutations.
+4. **D1 Transaction Semantics:** Better Auth's built-in `D1SqliteDialect` automatically disables interactive transactions (`transaction: false`). All domain multi-step writes in U02–U03 (e.g., Personal workspace provisioning, owner transfer, invites) must use atomic `D1Database.batch()` with guarded constraints per `P0-P1-SPEC.md` §5.
+
+---
+
+## 4. Deployment & Rollback Adapter Plan for Backoffice (U11)
+
+### 4.1 Options Compared
+
+| Criterion | GitHub Actions `workflow_dispatch` **(Selected Primary Adapter)** | Direct Cloudflare Workers API from Backoffice |
+|---|---|---|
+| Build location | GitHub-hosted runner (isolated, repeatable, >=7 GB RAM); **zero builds on OpenBot host** | Cannot build Next.js/OpenNext from source; still requires a pre-built CI artifact |
+| Artifact provenance | Directly bound to immutable Git commit SHA + workflow run log + build checksum | Requires separate external artifact registry and build pipeline |
+| Migration + rollback safety | Can enforce pre-deploy `wrangler d1 migrations apply --remote` and **schema compatibility check** before rolling back Worker code | Raw Cloudflare Version rollback does not validate D1 schema expand/contract compatibility on its own |
+| Least-privilege credentials | Backoffice holds only a fine-grained GitHub token scoped to `actions:write` on the deploy/rollback workflow (cannot push code or directly mutate Cloudflare resources) | Backoffice would need broad Cloudflare Workers/D1 write tokens |
+| Status & idempotency | Backoffice records `ops_commands` row with partial unique lock, triggers `workflow_dispatch` with `idempotency_key`, and reconciles status via signed callback + read-only polling | Requires custom orchestration logic in Worker |
+
+### 4.2 Decision
+
+Adopt **GitHub Actions `workflow_dispatch` as the single controlled execution adapter** for both `deploy` and `rollback` commands in U11, paired with **read-only Cloudflare Workers Versions / Deployments metadata reads** for Backoffice status visibility:
+
+1. **No production builds on OpenBot host:** Local OpenBot machine (~1.9 GiB RAM, 0 swap) is strictly limited to local dev/verification with `NODE_OPTIONS="--max-old-space-size=1024"`. All remote Preview and Production builds execute on GitHub Actions runners.
+2. **Immutable Build & Release Flow:**
+   - CI builds `.open-next/worker.js` + static assets from a tagged/pinned Git commit SHA.
+   - Records the target schema compatibility version (expand/contract contract) alongside the Worker Version ID.
+   - Runs `wrangler d1 migrations apply DB --remote --env <preview|production> -y` strictly against the target environment's isolated D1 database.
+   - Deploys via `opennextjs-cloudflare deploy --env <preview|production>`.
+3. **Safe Rollback Flow:**
+   - Backoffice checks `ops_commands` partial unique constraint (at most one active `deploy`/`rollback` per environment).
+   - Dispatches the rollback workflow with the immutable target release/version ref and `idempotency_key`.
+   - Workflow verifies that the target artifact's minimum/maximum supported D1 schema version is backward-compatible with the currently applied D1 migration; incompatible rollbacks are **blocked** (code rollback never drops or rewinds D1 data).
+   - Promotes the previous immutable Cloudflare Worker version via Wrangler/Workers Versions API and reports completion via signed webhook/status reconciliation.
+4. **Environment Isolation (`wrangler.jsonc`):**
+   - `local`, `preview`, and `production` define strictly separated Worker names, D1 databases, KV namespaces, R2 buckets, secrets (`BETTER_AUTH_SECRET`), and `BETTER_AUTH_URL` callback origins.
+   - Legacy v0 Vercel deployment and v0 Supabase project are never referenced or modified.
+
+---
+
+## 5. Approved v1 Overrides to Legacy v0 Repository Docs
+
+Per `P0-P1-SPEC.md` §1 and Coordinator authorization, the following constraints in v0 `AGENTS.md`, `PROJECT.md`, and `ARCHITECTURE.md` are explicitly superseded **for v1 (`v1` branch and its feature branches) only**:
+
+| Area | Legacy v0 Constraint (`AGENTS.md` / `ARCHITECTURE.md`) | Approved v1 Override (`P0-P1-SPEC.md` §1 + ADR-001) |
+|---|---|---|
+| Account access | Private single-owner allow-list (`ALLOWED_EMAILS`), public sign-up disabled | Public sign-up with verified email + Cloudflare Turnstile (U02), Personal + Team/Agency workspaces |
+| Database & storage | Supabase Postgres + RLS + Supabase Storage | Cloudflare D1 (`d1/migrations/`), Cloudflare KV (feature flags), private Cloudflare R2 (media/slips/invoices) |
+| Authentication | Supabase Auth (`@supabase/ssr`) | Better Auth (`1.7.32`) native D1 adapter behind `IdentityAdapter` (this ADR) |
+| Hosting / runtime | Vercel | Cloudflare Workers via `@opennextjs/cloudflare@1.21.2` + `wrangler@4.177.0` |
+| UI components | No component library | Tailwind CSS v4 + `shadcn/ui` (introduced from U04) |
+
+**Unchanged rules that remain strictly enforced in v1:**
+- Bilingual Thai/English UI parity (`th` / `en`), `Asia/Bangkok` date semantics, no automatic translation of user-written content.
+- Strict privacy and tenant isolation (zero cross-tenant or private-personal leakage, `private, no-store` tenant responses).
+- Semantic HTML, keyboard accessibility, mobile-safe responsive layouts.
+- No social-network auto-publishing.
+- Mandatory verification gates (`typecheck`, `lint`, `build`, contract/security tests) before handoff.
+- `main`, `v0`, legacy `supabase/` migrations, and live v0 Vercel/Supabase environments remain untouched.
+
+---
+
+## 6. Verification Evidence & Remaining Limits (U01)
+
+- **Verified locally (2026-12-25):**
+  - `npm run cf:types`: generated `cloudflare-env.d.ts` cleanly from `wrangler.jsonc`.
+  - `npm run cf:d1:migrate:local`: applied `d1/migrations/0001_v1_runtime_bootstrap.sql` non-interactively (`-y`); confirmed all 5 tables (`auth_account`, `auth_session`, `auth_user`, `auth_verification`, `users`) and `PRAGMA foreign_keys = 1`.
+  - `npm run typecheck`: 0 errors.
+  - `npm run lint`: 0 errors (4 inherited warnings in untouched v0 `tests/navigation-*.mjs` files).
+  - `npm run test:v1:u01`: 6/6 fail-closed unit/contract tests passed.
+  - `NODE_OPTIONS="--max-old-space-size=1024" npm run cf:build`: passed in 45s (exit 0; ~1.9 GiB RAM available before/after).
+  - `npm run cf:smoke:local`: passed all 5 live `workerd` cases (`503 RUNTIME_BINDING_MISSING`, `401 UNAUTHENTICATED`, `403 EMAIL_UNVERIFIED`, `200 OK` across SSR + GET/POST API D1/KV/R2 + Server Action `runRuntimeSpikeAction`, `403 USER_SUSPENDED` -> `active`), plus `/th/login` 200 isolation check; temporary `.dev.vars` removed automatically.
+- **Not yet verified in U01 (deferred by scope):**
+  - Remote Cloudflare Preview deployment, remote D1/KV/R2 provisioning, and remote Workers CPU time measurement for `scrypt` (held intentionally until CP QA signs off local U01).
+  - Legacy Docker-backed `npm test` (`npx supabase start` / pgTAP) cannot run on this Docker-less host; non-Docker legacy unit suites were verified separately.

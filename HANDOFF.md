@@ -1,3 +1,15 @@
+# Content Planner Handoff — v1 U01 (Runtime Spike & Architecture ADR)
+
+## Active v1 Cycle — U01 (`v1-u01-spike`)
+
+- **Status:** COMPLETE (local verification passed; remote Cloudflare preview intentionally deferred until CP QA sign-off; no push to remote; `main`, `v0`, `v1` untouched at `13aa9fa`).
+- **ADR & Full Handoff:** `docs/adr/001-v1-runtime-and-identity.md` and `docs/handoffs/V1-U01-HANDOFF.md`.
+- **Approved v1 Exceptions to v0 `AGENTS.md` / `ARCHITECTURE.md`:** Per `P0-P1-SPEC.md` §1 and Coordinator authorization, v1 uses public sign-up (Turnstile + verified email in U02), Cloudflare Workers (`@opennextjs/cloudflare@1.21.2` + `next@16.5.3`) + D1/KV/R2, Better Auth (`1.7.32`) native D1 adapter (ADR-001), and Tailwind + shadcn/ui (from U04). Bilingual TH/EN, privacy, keyboard accessibility, no social publishing, and lint/build/test gates remain in force.
+- **Verified Local Checks:** `npm run cf:types`, `npm run cf:d1:migrate:local` (5 tables + `foreign_keys = 1`), `npm run typecheck` (0 errors), `npm run lint` (0 errors, 4 inherited v0 warnings), `npm run test:v1:u01` (6/6), `NODE_OPTIONS="--max-old-space-size=1024" npm run cf:build` (45s, exit 0), and `timeout 180 npm run cf:smoke:local` (all 5 cases a–e + Server Action + `/th/login` 200 isolation passed; `.dev.vars` auto-removed).
+- **Known Limits:** Remote preview not yet deployed (waiting for QA sign-off before remote provisioning); legacy Docker-backed `npm test` (`npx supabase start`) cannot run on this Docker-less host; `/api/auth/[...all]` must not be exposed publicly until U02 adds Turnstile + transactional email delivery.
+
+---
+
 # Content Planner Handoff — Milestone 7 (Controlled Hosted Supabase Import Preparation & Vercel Release)
 
 ## Current owner follow-up — CP-RELEASE-02

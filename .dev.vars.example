@@ -1,0 +1,4 @@
+# Local Wrangler development variables (copy to .dev.vars; never commit .dev.vars)
+# Generate a local secret with: openssl rand -hex 32
+BETTER_AUTH_SECRET=replace-with-at-least-32-character-random-secret
+BETTER_AUTH_URL=http://127.0.0.1:8787

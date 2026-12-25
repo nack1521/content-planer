@@ -7,15 +7,24 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "cf:build": "opennextjs-cloudflare build",
+    "cf:preview": "opennextjs-cloudflare preview",
+    "cf:types": "wrangler types cloudflare-env.d.ts --env-interface CloudflareEnv --include-runtime=true --include-main-module=false",
+    "cf:d1:migrate:local": "wrangler d1 migrations apply DB --local -y",
+    "cf:smoke:local": "node scripts/smoke-v1-workers.mjs",
+    "test:v1:u01": "node --experimental-strip-types --test tests/v1-runtime-spike.test.mjs",
     "test": "node tests/run-tests.mjs",
     "test:db": "node tests/run-db-tests.mjs",
     "audit:sources": "node scripts/audit-sources.mjs",
     "audit:private-import": "node scripts/prepare-hosted-import.mjs"
   },
   "dependencies": {
+    "@opennextjs/cloudflare": "1.21.2",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.116.0",
-    "next": "16.3.5",
+    "better-auth": "1.7.32",
+    "next": "16.5.3",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
@@ -25,9 +34,10 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.3.5",
+    "eslint-config-next": "16.5.3",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^5",
+    "wrangler": "4.177.0"
   },
   "type": "module"
 }
