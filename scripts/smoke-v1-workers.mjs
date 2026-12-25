@@ -302,7 +302,7 @@ async function main() {
   const ephemeralSecret = randomBytes(32).toString("hex");
   writeFileSync(
     DEV_VARS_PATH,
-    `BETTER_AUTH_SECRET=${ephemeralSecret}\nBETTER_AUTH_URL=${baseUrlB}\n`,
+    `BETTER_AUTH_SECRET=${ephemeralSecret}\nBETTER_AUTH_URL=${baseUrlB}\nV1_ALLOW_LOCAL_MOCK_PROVIDERS=1\n`,
     { mode: 0o600 }
   );
   createdDevVars = true;
@@ -332,10 +332,25 @@ async function main() {
     assert.match(unauthAction.text, /"code":"UNAUTHENTICATED"/);
     console.log("PASS Case (b): 401 UNAUTHENTICATED verified on GET/POST API, SSR, and Server Action.");
 
-    // Case (c): Better Auth sign-up (scrypt on workerd) + unverified email denied
-    console.log("=== Case (c): Unverified email -> 403 EMAIL_UNVERIFIED ===");
+    // Case (c): Better Auth sign-up (Turnstile enforced + scrypt on workerd) + unverified email denied
+    console.log("=== Case (c): Turnstile guard + Unverified email -> 403 EMAIL_UNVERIFIED ===");
     const testEmail = "u01-spike@example.test";
     const testPassword = "StrongSpikePassword!2026";
+    const bypassRes = await fetch(`${baseUrlB}/api/auth/sign-up/email`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+      },
+      body: JSON.stringify({
+        name: "U01 Spike Bypass",
+        email: testEmail,
+        password: testPassword,
+      }),
+    });
+    assert.equal(bypassRes.status, 403);
+    assert.equal((await bypassRes.json()).code, "TURNSTILE_FAILED");
+
     const signupStart = Date.now();
     const signupRes = await fetch(`${baseUrlB}/api/auth/sign-up/email`, {
       method: "POST",
@@ -347,6 +362,7 @@ async function main() {
         name: "U01 Spike Tester",
         email: testEmail,
         password: testPassword,
+        turnstileToken: `mock-turnstile-ok-${randomUUID()}`,
       }),
     });
     const signupMs = Date.now() - signupStart;

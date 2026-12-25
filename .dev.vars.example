@@ -2,3 +2,13 @@
 # Generate a local secret with: openssl rand -hex 32
 BETTER_AUTH_SECRET=replace-with-at-least-32-character-random-secret
 BETTER_AUTH_URL=http://127.0.0.1:8787
+
+# Cloudflare Turnstile server-side secret (required in preview/production)
+TURNSTILE_SECRET_KEY=replace-with-turnstile-secret-key
+
+# Resend transactional email configuration (required in preview/production)
+RESEND_API_KEY=replace-with-resend-api-key
+EMAIL_FROM="Content Planner <no-reply@example.com>"
+
+# Local-only mock providers for Turnstile & Email (ignored outside CP_ENV=local/test)
+V1_ALLOW_LOCAL_MOCK_PROVIDERS=1

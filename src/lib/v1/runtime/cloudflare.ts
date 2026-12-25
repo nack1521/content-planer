@@ -7,6 +7,11 @@ export interface V1RuntimeBindings {
   betterAuthSecret: string;
   betterAuthUrl: string;
   cpEnv: string;
+  turnstileSecretKey?: string;
+  resendApiKey?: string;
+  emailFrom?: string;
+  allowLocalMockProviders?: boolean;
+  trustedOrigins?: string[];
 }
 
 export type RuntimeBindingResult =
@@ -66,6 +71,51 @@ function isValidAuthSecret(value: unknown): value is string {
   );
 }
 
+function normalizeOptionalSecret(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("replace-with-")) {
+    return undefined;
+  }
+  return trimmed;
+}
+
+function parseTrustedOrigins(
+  betterAuthUrl: string,
+  extraOrigins: unknown
+): string[] {
+  const origins = new Set<string>();
+  origins.add(new URL(betterAuthUrl).origin);
+
+  if (typeof extraOrigins === "string" && extraOrigins.trim().length > 0) {
+    for (const entry of extraOrigins.split(",")) {
+      const trimmed = entry.trim();
+      if (!trimmed || trimmed === "*") {
+        continue;
+      }
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          origins.add(parsed.origin);
+        }
+      } catch {
+        // Ignore malformed origins; fail closed to exact valid origins only.
+      }
+    }
+  }
+
+  return [...origins];
+}
+
+export function isLocalMockProviderAllowed(bindings: V1RuntimeBindings): boolean {
+  return (
+    (bindings.cpEnv === "local" || bindings.cpEnv === "test") &&
+    bindings.allowLocalMockProviders === true
+  );
+}
+
 export function validateRuntimeBindings(
   env: Partial<CloudflareEnv> | undefined | null
 ): RuntimeBindingResult {
@@ -110,6 +160,15 @@ export function validateRuntimeBindings(
     };
   }
 
+  const cpEnv =
+    typeof env.CP_ENV === "string" && env.CP_ENV.trim().length > 0
+      ? env.CP_ENV.trim()
+      : "unknown";
+  const allowLocalMockProviders =
+    (cpEnv === "local" || cpEnv === "test") &&
+    (env.V1_ALLOW_LOCAL_MOCK_PROVIDERS === "1" ||
+      env.V1_ALLOW_LOCAL_MOCK_PROVIDERS === "true");
+
   return {
     ok: true,
     bindings: {
@@ -118,7 +177,15 @@ export function validateRuntimeBindings(
       mediaBucket: env.MEDIA_BUCKET as R2Bucket,
       betterAuthSecret: env.BETTER_AUTH_SECRET as string,
       betterAuthUrl: env.BETTER_AUTH_URL as string,
-      cpEnv: typeof env.CP_ENV === "string" && env.CP_ENV.trim().length > 0 ? env.CP_ENV : "unknown",
+      cpEnv,
+      turnstileSecretKey: normalizeOptionalSecret(env.TURNSTILE_SECRET_KEY),
+      resendApiKey: normalizeOptionalSecret(env.RESEND_API_KEY),
+      emailFrom: normalizeOptionalSecret(env.EMAIL_FROM),
+      allowLocalMockProviders,
+      trustedOrigins: parseTrustedOrigins(
+        env.BETTER_AUTH_URL as string,
+        env.TRUSTED_ORIGINS
+      ),
     },
   };
 }

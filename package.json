@@ -15,6 +15,7 @@
     "cf:smoke:local": "node scripts/smoke-v1-workers.mjs",
     "test:v1:u01": "node --experimental-strip-types --test tests/v1-runtime-spike.test.mjs",
     "test:v1:u02a": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u02a-schema-dal.test.mjs",
+    "test:v1:u02b": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u02b-auth-tenancy.test.mjs",
     "test": "node tests/run-tests.mjs",
     "test:db": "node tests/run-db-tests.mjs",
     "audit:sources": "node scripts/audit-sources.mjs",

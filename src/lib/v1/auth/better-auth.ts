@@ -1,5 +1,6 @@
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { betterAuth } from "better-auth";
+import { APIError } from "better-auth/api";
 import type { V1RuntimeBindings } from "@/lib/v1/runtime/cloudflare";
 
 // Native node:crypto scrypt under Workers nodejs_compat avoids slow pure-JS hashing.
@@ -52,12 +53,29 @@ async function verifyPassword(data: { hash: string; password: string }): Promise
   return timingSafeEqual(derivedKey, storedKey);
 }
 
+async function isDomainUserSuspended(
+  db: D1Database,
+  authSubject: string
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      "SELECT state FROM users WHERE auth_issuer = 'better-auth' AND auth_subject = ? LIMIT 1"
+    )
+    .bind(authSubject)
+    .first<{ state: string }>();
+  return row !== null && row.state !== "active";
+}
+
 /**
  * Request-scoped Better Auth factory bound to the per-request Cloudflare D1 database.
  * Do not cache instances across requests because Workers bindings are request-scoped.
  */
 export function createV1Auth(bindings: V1RuntimeBindings) {
   const baseOrigin = new URL(bindings.betterAuthUrl).origin;
+  const trustedOrigins =
+    bindings.trustedOrigins && bindings.trustedOrigins.length > 0
+      ? bindings.trustedOrigins
+      : [baseOrigin];
   const useSecureCookies = bindings.betterAuthUrl.startsWith("https://");
 
   return betterAuth({
@@ -66,7 +84,7 @@ export function createV1Auth(bindings: V1RuntimeBindings) {
     database: bindings.db as unknown as Parameters<typeof betterAuth>[0]["database"],
     secret: bindings.betterAuthSecret,
     baseURL: bindings.betterAuthUrl,
-    trustedOrigins: [baseOrigin],
+    trustedOrigins,
     user: {
       modelName: "auth_user",
     },
@@ -88,9 +106,39 @@ export function createV1Auth(bindings: V1RuntimeBindings) {
       },
     },
     emailVerification: {
-      // U02 wires the real transactional email provider via ctx.waitUntil().
-      // Keep U01 silent and never log tokens or secrets.
+      // Single-use verification tokens and explicit EmailAdapter delivery are managed
+      // by src/lib/v1/auth/service.ts so provider errors are never swallowed silently.
+      sendOnSignUp: false,
+      sendOnSignIn: false,
       sendVerificationEmail: async () => {},
+    },
+    databaseHooks: {
+      session: {
+        create: {
+          before: async (session) => {
+            if (await isDomainUserSuspended(bindings.db, session.userId)) {
+              throw APIError.from("FORBIDDEN", {
+                code: "USER_SUSPENDED",
+                message: "User account is suspended",
+              });
+            }
+          },
+          after: async (session) => {
+            // Close create-vs-suspend race window: if user became suspended during creation,
+            // immediately purge all sessions for this auth_subject and reject.
+            if (await isDomainUserSuspended(bindings.db, session.userId)) {
+              await bindings.db
+                .prepare("DELETE FROM auth_session WHERE userId = ?")
+                .bind(session.userId)
+                .run();
+              throw APIError.from("FORBIDDEN", {
+                code: "USER_SUSPENDED",
+                message: "User account is suspended",
+              });
+            }
+          },
+        },
+      },
     },
     advanced: {
       useSecureCookies,
