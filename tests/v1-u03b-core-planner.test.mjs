@@ -29,6 +29,7 @@ import * as templatesRoute from "@/app/api/v1/workspaces/[workspaceId]/templates
 import * as workspacesRoute from "@/app/api/v1/workspaces/route";
 import { MOCK_TURNSTILE_VALID_PREFIX } from "@/lib/v1/auth/turnstile";
 import {
+  createScopedContentItem,
   getScopedContentDetail,
   listContentItemsFiltered,
   updateScopedContentItem,
@@ -36,6 +37,7 @@ import {
 import { listScopedContentItems } from "@/lib/v1/dal/query";
 import { resolveScope } from "@/lib/v1/dal/scope";
 import { createScopedTask, updateScopedTask } from "@/lib/v1/dal/tasks";
+import { applyScopedTemplate } from "@/lib/v1/dal/views-templates";
 import {
   getBangkokDateOnly,
   isValidDateOnly,
@@ -2058,6 +2060,501 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
       .bind(raceIdemKey)
       .first();
     assert.equal(Number(raceIdem.cnt), 0);
+
+    // Helper for T-016 atomic role-demotion race tests (runs SQL right before D1 batch())
+    const runWithDemotionRace = async (cookie, onBeforeBatch, fn) => {
+      let armedRace = false;
+      let firedRace = false;
+      const demoteDb = new Proxy(db, {
+        get(target, prop) {
+          if (prop === "batch") {
+            return async (stmts) => {
+              if (armedRace && !firedRace) {
+                firedRace = true;
+                await onBeforeBatch(target);
+              }
+              return target.batch(stmts);
+            };
+          }
+          const val = target[prop];
+          return typeof val === "function" ? val.bind(target) : val;
+        },
+      });
+      const prevDb = globalThis[CF_CONTEXT_SYMBOL].env.DB;
+      globalThis[CF_CONTEXT_SYMBOL].env.DB = demoteDb;
+      try {
+        const scope = await resolveScope(new Headers({ cookie }), teamWsId);
+        armedRace = true;
+        const result = await fn(scope);
+        assert.equal(firedRace, true, "Expected demotion race hook to fire before batch()");
+        return result;
+      } finally {
+        globalThis[CF_CONTEXT_SYMBOL].env.DB = prevDb;
+      }
+    };
+
+    // (a) Manager demoted to Secretary before batch() on createScopedContentItem & applyScopedTemplate with status='published' -> 0 row, full batch rollback
+    const demoteCreateKey = `t016-a-create-${randomUUID()}`;
+    let demoteCreateReqId = "";
+    await runWithDemotionRace(
+      manager.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE workspace_members SET role = 'secretary' WHERE workspace_id = ? AND user_id = ?")
+          .bind(teamWsId, manager.userId)
+          .run();
+      },
+      async (scope) => {
+        demoteCreateReqId = scope.requestId;
+        await assert.rejects(
+          () =>
+            createScopedContentItem(
+              scope,
+              {
+                title: "Demoted Manager Create Published",
+                status: "published",
+                links: [{ linkType: "published", url: "https://example.com/should-rollback" }],
+              },
+              { idempotencyKey: demoteCreateKey }
+            ),
+          (err) => err?.status === 403 && err?.code === "FORBIDDEN"
+        );
+      }
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM content_items WHERE workspace_id = ? AND title = 'Demoted Manager Create Published'")
+            .bind(teamWsId)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM content_links WHERE workspace_id = ? AND url = 'https://example.com/should-rollback'")
+            .bind(teamWsId)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM audit_events WHERE request_id = ?")
+            .bind(demoteCreateReqId)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+            .bind(demoteCreateKey)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+
+    // Restore Manager role for template apply race test
+    await db
+      .prepare("UPDATE workspace_members SET role = 'manager' WHERE workspace_id = ? AND user_id = ?")
+      .bind(teamWsId, manager.userId)
+      .run();
+
+    const demoteTplKey = `t016-a-tpl-${randomUUID()}`;
+    let demoteTplReqId = "";
+    await runWithDemotionRace(
+      manager.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE workspace_members SET role = 'secretary' WHERE workspace_id = ? AND user_id = ?")
+          .bind(teamWsId, manager.userId)
+          .run();
+      },
+      async (scope) => {
+        demoteTplReqId = scope.requestId;
+        await assert.rejects(
+          () =>
+            applyScopedTemplate(
+              scope,
+              safeTplId,
+              {
+                title: "Demoted Manager Template Published",
+                status: "published",
+                links: [{ linkType: "published", url: "https://example.com/tpl-rollback" }],
+              },
+              { idempotencyKey: demoteTplKey }
+            ),
+          (err) => err?.status === 403 && err?.code === "FORBIDDEN"
+        );
+      }
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM content_items WHERE workspace_id = ? AND title = 'Demoted Manager Template Published'")
+            .bind(teamWsId)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM content_links WHERE workspace_id = ? AND url = 'https://example.com/tpl-rollback'")
+            .bind(teamWsId)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM audit_events WHERE request_id = ?")
+            .bind(demoteTplReqId)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+            .bind(demoteTplKey)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+
+    // (b) Manager demoted to Secretary before batch() on updateScopedContentItem with status='published' (no approved review) -> 0 row, full rollback
+    await db
+      .prepare("UPDATE workspace_members SET role = 'manager' WHERE workspace_id = ? AND user_id = ?")
+      .bind(teamWsId, manager.userId)
+      .run();
+
+    const unreviewedRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { title: "Unreviewed Demote Update Clip", status: "reviewing" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(unreviewedRes.status, 201);
+    const unreviewedItem = (await unreviewedRes.json()).item;
+
+    const demoteUpdKey = `t016-b-update-${randomUUID()}`;
+    let demoteUpdReqId = "";
+    await runWithDemotionRace(
+      manager.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE workspace_members SET role = 'secretary' WHERE workspace_id = ? AND user_id = ?")
+          .bind(teamWsId, manager.userId)
+          .run();
+      },
+      async (scope) => {
+        demoteUpdReqId = scope.requestId;
+        await assert.rejects(
+          () =>
+            updateScopedContentItem(
+              scope,
+              unreviewedItem.id,
+              { expectedVersion: 1, status: "published" },
+              { idempotencyKey: demoteUpdKey }
+            ),
+          (err) => err?.status === 409 && err?.code === "VERSION_CONFLICT"
+        );
+      }
+    );
+    const unreviewedAfter = await db
+      .prepare("SELECT status, version FROM content_items WHERE id = ?")
+      .bind(unreviewedItem.id)
+      .first();
+    assert.equal(unreviewedAfter.status, "reviewing");
+    assert.equal(unreviewedAfter.version, 1);
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM audit_events WHERE request_id = ?")
+            .bind(demoteUpdReqId)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+            .bind(demoteUpdKey)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+
+    // Restore Manager role for remaining tests
+    await db
+      .prepare("UPDATE workspace_members SET role = 'manager' WHERE workspace_id = ? AND user_id = ?")
+      .bind(teamWsId, manager.userId)
+      .run();
+
+    // (c) & (d) Secretary publish separation from reviewed production fields/links (§3.3 #2)
+    const revSepRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          title: "Approved Clip For Secretary",
+          status: "reviewing",
+          hook: "Approved Hook",
+          caption: "Approved Caption",
+          links: [
+            {
+              linkType: "asset",
+              platform: "tiktok",
+              url: "https://example.com/final-asset",
+              label: "Approved Final Cut",
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(revSepRes.status, 201);
+    const revSepItem = (await revSepRes.json()).item;
+    const revSepSubId = randomUUID();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO submissions (id, workspace_id, content_id, revision, content_version, url, submitted_by, submitted_at)
+           VALUES (?, ?, ?, 1, 1, 'https://example.com/sub-sep', ?, ?)`
+        )
+        .bind(revSepSubId, teamWsId, revSepItem.id, secretary.userId, now + 20),
+      db
+        .prepare(
+          `INSERT INTO review_decisions (id, workspace_id, submission_id, decision, reviewer_id, decided_at)
+           VALUES (?, ?, ?, 'approved', ?, ?)`
+        )
+        .bind(randomUUID(), teamWsId, revSepSubId, manager.userId, now + 21),
+    ]);
+
+    // (c1) Secretary PATCH status='published' + caption edit -> 403 FORBIDDEN, DB unchanged
+    const secPubWithCaption = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${revSepItem.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: {
+          expectedVersion: 1,
+          status: "published",
+          caption: "Unreviewed Sneaky Caption",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: revSepItem.id }) }
+    );
+    assert.equal(secPubWithCaption.status, 403);
+
+    // (c2) Secretary PATCH status='published' + modified non-published asset link -> 403 FORBIDDEN, DB unchanged
+    const secPubWithAssetLinkEdit = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${revSepItem.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: {
+          expectedVersion: 1,
+          status: "published",
+          links: [
+            {
+              linkType: "asset",
+              platform: "tiktok",
+              url: "https://example.com/tampered-asset",
+              label: "Tampered Cut",
+            },
+            {
+              linkType: "published",
+              platform: "tiktok",
+              url: "https://example.com/live-post",
+              label: "Live URL",
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: revSepItem.id }) }
+    );
+    assert.equal(secPubWithAssetLinkEdit.status, 403);
+
+    const revSepBeforeOk = await db
+      .prepare("SELECT status, caption, version FROM content_items WHERE id = ?")
+      .bind(revSepItem.id)
+      .first();
+    assert.equal(revSepBeforeOk.status, "reviewing");
+    assert.equal(revSepBeforeOk.caption, "Approved Caption");
+    assert.equal(revSepBeforeOk.version, 1);
+
+    // (d) Secretary PATCH status='published' with publish-record fields + new published link (keeping existing non-published link intact) -> 200
+    const secPubRecordOk = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${revSepItem.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: {
+          expectedVersion: 1,
+          status: "published",
+          publishDate: "2026-12-28",
+          progress: 100,
+          notes: "Posted on schedule by secretary",
+          links: [
+            {
+              linkType: "asset",
+              platform: "tiktok",
+              url: "https://example.com/final-asset",
+              label: "Approved Final Cut",
+            },
+            {
+              linkType: "published",
+              platform: "tiktok",
+              url: "https://example.com/live-post",
+              label: "Live URL",
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: revSepItem.id }) }
+    );
+    assert.equal(secPubRecordOk.status, 200);
+    const secPubRecordBody = await secPubRecordOk.json();
+    assert.equal(secPubRecordBody.item.status, "published");
+    assert.equal(secPubRecordBody.item.publishDate, "2026-12-28");
+    assert.equal(secPubRecordBody.item.progress, 100);
+    assert.equal(secPubRecordBody.item.notes, "Posted on schedule by secretary");
+    assert.equal(secPubRecordBody.item.version, 2);
+    assert.equal(secPubRecordBody.links.length, 2);
+    assert.equal(secPubRecordBody.links[0].linkType, "asset");
+    assert.equal(secPubRecordBody.links[1].linkType, "published");
+
+    // Also verify Secretary cannot edit production fields while item stays published -> 403
+    const secEditWhilePublished = await contentItemRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content/${revSepItem.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: {
+          expectedVersion: 2,
+          hook: "Post-Publish Tamper Hook",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId, contentId: revSepItem.id }) }
+    );
+    assert.equal(secEditWhilePublished.status, 403);
+
+    // (e) Manager demoted to Secretary before batch() on updateScopedContentItem with status='published' + production field edit (EVEN WITH approved latest review) -> blocked by CONTENT_DIRECT_PUBLISH_ROLES SQL guard & 0-row rollback
+    const demoteEditRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamWsId}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          title: "Approved Clip For Demoted Manager",
+          status: "reviewing",
+          caption: "Original Approved Caption",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamWsId }) }
+    );
+    assert.equal(demoteEditRes.status, 201);
+    const demoteEditItem = (await demoteEditRes.json()).item;
+    const demoteEditSubId = randomUUID();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO submissions (id, workspace_id, content_id, revision, content_version, url, submitted_by, submitted_at)
+           VALUES (?, ?, ?, 1, 1, 'https://example.com/sub-e', ?, ?)`
+        )
+        .bind(demoteEditSubId, teamWsId, demoteEditItem.id, secretary.userId, now + 30),
+      db
+        .prepare(
+          `INSERT INTO review_decisions (id, workspace_id, submission_id, decision, reviewer_id, decided_at)
+           VALUES (?, ?, ?, 'approved', ?, ?)`
+        )
+        .bind(randomUUID(), teamWsId, demoteEditSubId, owner.userId, now + 31),
+    ]);
+
+    const demoteEditKey = `t016-e-edit-${randomUUID()}`;
+    let demoteEditReqId = "";
+    await runWithDemotionRace(
+      manager.cookie,
+      async (d) => {
+        await d
+          .prepare("UPDATE workspace_members SET role = 'secretary' WHERE workspace_id = ? AND user_id = ?")
+          .bind(teamWsId, manager.userId)
+          .run();
+      },
+      async (scope) => {
+        demoteEditReqId = scope.requestId;
+        await assert.rejects(
+          () =>
+            updateScopedContentItem(
+              scope,
+              demoteEditItem.id,
+              {
+                expectedVersion: 1,
+                status: "published",
+                caption: "Sneaky Demoted Manager Caption",
+              },
+              { idempotencyKey: demoteEditKey }
+            ),
+          (err) => err?.status === 409 && err?.code === "VERSION_CONFLICT"
+        );
+      }
+    );
+
+    const demoteEditAfter = await db
+      .prepare("SELECT status, caption, version FROM content_items WHERE id = ?")
+      .bind(demoteEditItem.id)
+      .first();
+    assert.equal(demoteEditAfter.status, "reviewing");
+    assert.equal(demoteEditAfter.caption, "Original Approved Caption");
+    assert.equal(demoteEditAfter.version, 1);
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM audit_events WHERE request_id = ?")
+            .bind(demoteEditReqId)
+            .first()
+        ).cnt
+      ),
+      0
+    );
+    assert.equal(
+      Number(
+        (
+          await db
+            .prepare("SELECT COUNT(*) AS cnt FROM mutation_requests WHERE request_key = ?")
+            .bind(demoteEditKey)
+            .first()
+        ).cnt
+      ),
+      0
+    );
   });
 
   it("T-017: enforces atomic SQL guards in createScopedTask and updateScopedTask with zero-row batch rollback", async () => {

@@ -67,6 +67,11 @@ import {
   type MediaKind,
 } from "@/lib/v1/dal/validation";
 
+const CONTENT_DIRECT_PUBLISH_ROLES: readonly WorkspaceRole[] = [
+  "owner",
+  "manager",
+];
+
 const CONTENT_STAFF_ROLES: readonly WorkspaceRole[] = [
   "owner",
   "manager",
@@ -198,6 +203,42 @@ function projectContentLink(row: RawContentLinkRow): ContentLinkDto {
 
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, "\\$&");
+}
+
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function nonPublishedLinksChanged(
+  currentLinks: readonly ContentLinkDto[],
+  nextLinks: readonly ContentLinkInput[]
+): boolean {
+  const prev = currentLinks.filter((l) => l.linkType !== "published");
+  const next = nextLinks.filter((l) => l.linkType !== "published");
+  if (prev.length !== next.length) {
+    return true;
+  }
+  for (let i = 0; i < prev.length; i += 1) {
+    const p = prev[i];
+    const n = next[i];
+    if (
+      p.linkType !== n.linkType ||
+      (p.platform ?? null) !== (n.platform ?? null) ||
+      p.url !== n.url ||
+      (p.label ?? null) !== (n.label ?? null)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function validateLinksArray(
@@ -863,6 +904,8 @@ export async function createScopedContentItem(
   const bangkokYear = getBangkokYear(nowMs);
   const yearShort = String(bangkokYear % 100).padStart(2, "0");
   const db = scope.bindings.db;
+  const createAllowedRoles =
+    status === "published" ? CONTENT_DIRECT_PUBLISH_ROLES : CONTENT_STAFF_ROLES;
 
   const statements: D1PreparedStatement[] = [
     db
@@ -895,7 +938,7 @@ export async function createScopedContentItem(
            AND nc.kind = 'content'
            AND nc.year = ?
            AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
-           AND ${buildActiveMemberWithRolesSql(CONTENT_STAFF_ROLES)}`
+           AND ${buildActiveMemberWithRolesSql(createAllowedRoles)}`
       )
       .bind(
         contentId,
@@ -1170,39 +1213,6 @@ export async function updateScopedContentItem(
     }
   }
 
-  const requiresSecretaryReviewGate =
-    scope.role === "secretary" &&
-    nextStatus === "published" &&
-    current.status !== "published";
-
-  if (requiresSecretaryReviewGate) {
-    let approvedRow: { ok: number } | null;
-    try {
-      approvedRow = await scope.bindings.db
-        .prepare(
-          `SELECT 1 AS ok
-           FROM content_items
-           WHERE workspace_id = ?
-             AND id = ?
-             AND archived_at IS NULL
-             AND ${SECRETARY_APPROVED_LATEST_SUBMISSION_SQL}
-           LIMIT 1`
-        )
-        .bind(scope.workspaceId, id)
-        .first<{ ok: number }>();
-    } catch {
-      throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
-    }
-    if (!approvedRow) {
-      throw new DalError(
-        403,
-        "FORBIDDEN",
-        scope.requestId,
-        "Secretary cannot publish content without an approved latest review"
-      );
-    }
-  }
-
   let nextProgress = current.progress;
   if (body.progress !== undefined) {
     if (
@@ -1321,6 +1331,72 @@ export async function updateScopedContentItem(
       ? assertOptionalText(body.assignedTo, 64, scope.requestId, "assignedTo")
       : current.assignedTo;
 
+  const replaceLinks = body.links !== undefined;
+  const nextLinks = replaceLinks ? validateLinksArray(body.links, scope.requestId) : [];
+
+  const modifiesReviewedContent =
+    nextTitle !== current.title ||
+    nextObjective !== current.objective ||
+    !stringArraysEqual(nextPlatforms, current.platforms) ||
+    nextFormat !== current.format ||
+    nextGoal !== current.goal ||
+    nextContentType !== current.contentType ||
+    nextMediaKind !== current.mediaKind ||
+    nextHook !== current.hook ||
+    nextProductionDetail !== current.productionDetail ||
+    nextCaption !== current.caption ||
+    nextCta !== current.cta ||
+    !stringArraysEqual(nextHashtags, current.hashtags) ||
+    nextProductReceivedDate !== current.productReceivedDate ||
+    nextShootDate !== current.shootDate ||
+    nextEditDate !== current.editDate ||
+    nextPillarId !== current.pillarId ||
+    nextJobId !== current.jobId ||
+    nextAssignedTo !== current.assignedTo ||
+    (replaceLinks && nonPublishedLinksChanged(currentDetail.links, nextLinks));
+
+  if (scope.role === "secretary" && nextStatus === "published" && modifiesReviewedContent) {
+    throw new DalError(
+      403,
+      "FORBIDDEN",
+      scope.requestId,
+      "Secretary must submit content edits for review separately before marking published"
+    );
+  }
+
+  const requiresSecretaryReviewGate =
+    scope.role === "secretary" &&
+    nextStatus === "published" &&
+    current.status !== "published";
+
+  if (requiresSecretaryReviewGate) {
+    let approvedRow: { ok: number } | null;
+    try {
+      approvedRow = await scope.bindings.db
+        .prepare(
+          `SELECT 1 AS ok
+           FROM content_items
+           WHERE workspace_id = ?
+             AND id = ?
+             AND archived_at IS NULL
+             AND ${SECRETARY_APPROVED_LATEST_SUBMISSION_SQL}
+           LIMIT 1`
+        )
+        .bind(scope.workspaceId, id)
+        .first<{ ok: number }>();
+    } catch {
+      throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
+    }
+    if (!approvedRow) {
+      throw new DalError(
+        403,
+        "FORBIDDEN",
+        scope.requestId,
+        "Secretary cannot publish content without an approved latest review"
+      );
+    }
+  }
+
   if (nextPillarId && nextPillarId !== current.pillarId) {
     await assertActiveParentInWorkspace(scope, "content_pillars", nextPillarId);
   }
@@ -1334,9 +1410,6 @@ export async function updateScopedContentItem(
     }
   }
 
-  const replaceLinks = body.links !== undefined;
-  const nextLinks = replaceLinks ? validateLinksArray(body.links, scope.requestId) : [];
-
   const db = scope.bindings.db;
   const kolPredicate =
     scope.role === "kol"
@@ -1348,14 +1421,34 @@ export async function updateScopedContentItem(
               AND ja.state = 'active'
           )`
       : "";
-  const secretaryReviewGatePredicate =
-    scope.role === "secretary" && nextStatus === "published"
-      ? requiresSecretaryReviewGate
-        ? ` AND ${SECRETARY_APPROVED_LATEST_SUBMISSION_SQL}`
-        : ` AND (content_items.status = 'published' OR ${SECRETARY_APPROVED_LATEST_SUBMISSION_SQL})`
-      : "";
-  const allowedWriteRoles =
-    scope.role === "kol" ? (["kol"] as const) : CONTENT_STAFF_ROLES;
+
+  let roleAndReviewGuardSql: string;
+  let roleGuardBindings: unknown[];
+  if (scope.role === "kol") {
+    roleAndReviewGuardSql = `${buildActiveMemberWithRolesSql(["kol"])}${kolPredicate}`;
+    roleGuardBindings = [scope.workspaceId, scope.userId, scope.userId, scope.userId];
+  } else if (nextStatus === "published") {
+    if (modifiesReviewedContent) {
+      roleAndReviewGuardSql = buildActiveMemberWithRolesSql(CONTENT_DIRECT_PUBLISH_ROLES);
+      roleGuardBindings = [scope.workspaceId, scope.userId];
+    } else {
+      const secretaryPublishCondition =
+        current.status === "published"
+          ? `content_items.status = 'published' OR ${SECRETARY_APPROVED_LATEST_SUBMISSION_SQL}`
+          : SECRETARY_APPROVED_LATEST_SUBMISSION_SQL;
+      roleAndReviewGuardSql = `(${buildActiveMemberWithRolesSql(CONTENT_DIRECT_PUBLISH_ROLES)} OR (${buildActiveMemberWithRolesSql(["secretary"])} AND (${secretaryPublishCondition})))`;
+      roleGuardBindings = [
+        scope.workspaceId,
+        scope.userId,
+        scope.workspaceId,
+        scope.userId,
+      ];
+    }
+  } else {
+    roleAndReviewGuardSql = buildActiveMemberWithRolesSql(CONTENT_STAFF_ROLES);
+    roleGuardBindings = [scope.workspaceId, scope.userId];
+  }
+
   const includeNotesUpdate = canReadContentNotes(scope.role);
 
   const updateBindings: unknown[] = [
@@ -1388,12 +1481,8 @@ export async function updateScopedContentItem(
     id,
     expectedVersion,
     scope.workspaceId,
-    scope.workspaceId,
-    scope.userId,
+    ...roleGuardBindings,
   ];
-  if (scope.role === "kol") {
-    updateBindings.push(scope.userId, scope.userId);
-  }
 
   const notesSetClause = includeNotesUpdate ? ", notes = ?" : "";
 
@@ -1414,7 +1503,7 @@ export async function updateScopedContentItem(
            AND version = ?
            AND archived_at IS NULL
            AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
-           AND ${buildActiveMemberWithRolesSql(allowedWriteRoles)}${kolPredicate}${secretaryReviewGatePredicate}`
+           AND ${roleAndReviewGuardSql}`
       )
       .bind(...updateBindings),
     buildBatchGuardStatement(db, {
