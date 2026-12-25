@@ -814,7 +814,10 @@ export function V1AppShell({
   children: React.ReactNode;
 }) {
   return (
-    <V1ShellProvider key={initial.workspace.id} initial={initial}>
+    <V1ShellProvider
+      key={`${initial.userId}:${initial.workspace.id}`}
+      initial={initial}
+    >
       <V1AppShellInner>{children}</V1AppShellInner>
     </V1ShellProvider>
   );

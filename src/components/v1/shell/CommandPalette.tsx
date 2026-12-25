@@ -14,35 +14,33 @@ interface PaletteItem {
   href: string;
 }
 
+type AccessState = "checking" | "verified" | "revoked" | "error";
+
 export function CommandPalette() {
-  const router = useRouter();
   const {
-    locale,
-    messages,
     workspace,
-    role,
-    modules,
     commandPaletteOpen,
     openCommandPalette,
     closeCommandPalette,
-    clearWorkspaceClientState,
-    readSearchCache,
-    writeSearchCache,
   } = useV1Shell();
 
-  const dialogId = useId();
-  const inputId = useId();
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const activeWorkspaceIdRef = useRef(workspace.id);
-  const abortControllerRef = useRef<AbortController | null>(null);
+  const [queryState, setQueryState] = useState<{
+    workspaceId: string;
+    value: string;
+  }>({
+    workspaceId: workspace.id,
+    value: "",
+  });
 
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<ScopedSearchResultDto[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [errorRequestId, setErrorRequestId] = useState<string | null>(null);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const query =
+    queryState.workspaceId === workspace.id ? queryState.value : "";
+
+  const setQuery = useCallback(
+    (nextValue: string) => {
+      setQueryState({ workspaceId: workspace.id, value: nextValue });
+    },
+    [workspace.id]
+  );
 
   // Global Cmd/Ctrl+K shortcut; ignored during Thai/CJK IME composition.
   useEffect(() => {
@@ -63,38 +61,162 @@ export function CommandPalette() {
     return () => window.removeEventListener("keydown", onGlobalKeyDown);
   }, [commandPaletteOpen, openCommandPalette, closeCommandPalette]);
 
+  if (!commandPaletteOpen) {
+    return null;
+  }
+
+  return (
+    <CommandPaletteDialog
+      key={workspace.id}
+      query={query}
+      onQueryChange={setQuery}
+    />
+  );
+}
+
+function CommandPaletteDialog({
+  query,
+  onQueryChange,
+}: {
+  query: string;
+  onQueryChange: (nextValue: string) => void;
+}) {
+  const router = useRouter();
+  const {
+    locale,
+    messages,
+    workspace,
+    role,
+    modules,
+    closeCommandPalette,
+    clearWorkspaceClientState,
+    readSearchCache,
+    writeSearchCache,
+  } = useV1Shell();
+
+  const dialogId = useId();
+  const inputId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const activeWorkspaceIdRef = useRef(workspace.id);
+  const revalidateAbortRef = useRef<AbortController | null>(null);
+  const searchAbortRef = useRef<AbortController | null>(null);
+
+  const [accessState, setAccessState] = useState<AccessState>("checking");
+  const [results, setResults] = useState<ScopedSearchResultDto[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorRequestId, setErrorRequestId] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+
   useEffect(() => {
-    if (!commandPaletteOpen) {
-      abortControllerRef.current?.abort();
-      return;
-    }
+    activeWorkspaceIdRef.current = workspace.id;
+  }, [workspace.id]);
+
+  // Focus input when palette mounts.
+  useEffect(() => {
     const frame = requestAnimationFrame(() => {
       inputRef.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [commandPaletteOpen]);
+  }, []);
 
-  // Debounced scoped search (250ms) with AbortController and workspace revocation cleanup.
+  // Revalidate workspace membership/context immediately on every open (SEC08).
+  // Never display unverified cached search results before access is confirmed.
   useEffect(() => {
-    if (!commandPaletteOpen) {
+    const requestWorkspaceId = workspace.id;
+    const controller = new AbortController();
+    revalidateAbortRef.current = controller;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(requestWorkspaceId)}/context`,
+          {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: controller.signal,
+          }
+        );
+
+        if (cancelled || activeWorkspaceIdRef.current !== requestWorkspaceId) {
+          return;
+        }
+
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState(requestWorkspaceId);
+          setResults([]);
+          setAccessState("revoked");
+          const errPayload = (await res.json().catch(() => null)) as {
+            requestId?: string;
+          } | null;
+          setErrorMessage(messages.command.accessRevoked);
+          setErrorRequestId(errPayload?.requestId ?? null);
+          return;
+        }
+
+        if (!res.ok) {
+          setResults([]);
+          setAccessState("error");
+          const errPayload = (await res.json().catch(() => null)) as {
+            requestId?: string;
+          } | null;
+          setErrorMessage(messages.command.searchError);
+          setErrorRequestId(errPayload?.requestId ?? null);
+          return;
+        }
+
+        setAccessState("verified");
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        if (!cancelled && activeWorkspaceIdRef.current === requestWorkspaceId) {
+          setResults([]);
+          setAccessState("error");
+          setErrorMessage(messages.command.searchError);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (revalidateAbortRef.current === controller) {
+        revalidateAbortRef.current = null;
+      }
+    };
+  }, [
+    workspace.id,
+    messages.command.accessRevoked,
+    messages.command.searchError,
+    clearWorkspaceClientState,
+  ]);
+
+  // Debounced scoped search (250ms) with AbortController, no-store, and revocation cleanup.
+  useEffect(() => {
+    if (accessState !== "verified") {
+      searchAbortRef.current?.abort();
       return;
     }
 
     const trimmed = query.trim();
     if (trimmed.length === 0) {
-      abortControllerRef.current?.abort();
+      searchAbortRef.current?.abort();
       return;
     }
 
-    const cached = readSearchCache(trimmed);
     const requestWorkspaceId = workspace.id;
     const timer = window.setTimeout(async () => {
+      const cached = readSearchCache(trimmed);
       if (cached) {
         setResults(cached);
       }
-      abortControllerRef.current?.abort();
+      searchAbortRef.current?.abort();
       const controller = new AbortController();
-      abortControllerRef.current = controller;
+      searchAbortRef.current = controller;
 
       setLoading(true);
       setErrorMessage(null);
@@ -105,6 +227,7 @@ export function CommandPalette() {
           `/api/v1/workspaces/${encodeURIComponent(requestWorkspaceId)}/search?q=${encodeURIComponent(trimmed)}&limit=20`,
           {
             method: "GET",
+            cache: "no-store",
             credentials: "same-origin",
             signal: controller.signal,
           }
@@ -117,6 +240,7 @@ export function CommandPalette() {
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           clearWorkspaceClientState(requestWorkspaceId);
           setResults([]);
+          setAccessState("revoked");
           const errPayload = (await res.json().catch(() => null)) as {
             requestId?: string;
           } | null;
@@ -166,9 +290,10 @@ export function CommandPalette() {
 
     return () => {
       window.clearTimeout(timer);
+      searchAbortRef.current?.abort();
     };
   }, [
-    commandPaletteOpen,
+    accessState,
     query,
     workspace.id,
     messages.command.accessRevoked,
@@ -235,6 +360,9 @@ export function CommandPalette() {
   }, [locale, messages.nav, modules, query, role, workspace.id]);
 
   const resultItems = useMemo<PaletteItem[]>(() => {
+    if (accessState !== "verified") {
+      return [];
+    }
     const typeLabelMap: Record<ScopedSearchResultDto["entityType"], string> = {
       content: messages.command.typeContent,
       task: messages.command.typeTask,
@@ -257,7 +385,7 @@ export function CommandPalette() {
         href,
       };
     });
-  }, [locale, messages.command, results, workspace.id]);
+  }, [accessState, locale, messages.command, results, workspace.id]);
 
   const allItems = useMemo(
     () => [...navDestinations, ...resultItems],
@@ -332,9 +460,7 @@ export function CommandPalette() {
     }
   };
 
-  if (!commandPaletteOpen) {
-    return null;
-  }
+  const isSearchingOrChecking = loading || accessState === "checking";
 
   return (
     <div
@@ -352,6 +478,7 @@ export function CommandPalette() {
         aria-modal="true"
         aria-label={messages.command.dialogLabel}
         data-v1-command-palette="true"
+        data-v1-command-access={accessState}
         onKeyDown={handleDialogKeyDown}
         className="w-full max-w-[560px] overflow-hidden rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface-elevated)] text-[var(--v1-text)] shadow-[var(--v1-shadow-drawer)]"
       >
@@ -366,14 +493,16 @@ export function CommandPalette() {
             value={query}
             onChange={(event) => {
               const nextValue = event.target.value;
-              setQuery(nextValue);
+              onQueryChange(nextValue);
               setActiveIndex(0);
               if (nextValue.trim().length === 0) {
-                abortControllerRef.current?.abort();
+                searchAbortRef.current?.abort();
                 setResults([]);
                 setLoading(false);
-                setErrorMessage(null);
-                setErrorRequestId(null);
+                if (accessState !== "revoked") {
+                  setErrorMessage(null);
+                  setErrorRequestId(null);
+                }
               }
             }}
             placeholder={messages.command.placeholder}
@@ -438,17 +567,20 @@ export function CommandPalette() {
             <p className="px-2.5 py-1 text-xs font-semibold text-[var(--v1-text-muted)]">
               {messages.command.resultsGroup}
             </p>
-            {loading && (
+            {isSearchingOrChecking && (
               <p className="px-3 py-2 text-sm text-[var(--v1-text-muted)]">
                 {messages.command.searching}
               </p>
             )}
-            {!loading && query.trim().length === 0 && (
-              <p className="px-3 py-2 text-sm text-[var(--v1-text-muted)]">
-                {messages.command.emptyHint}
-              </p>
-            )}
-            {!loading &&
+            {!isSearchingOrChecking &&
+              accessState === "verified" &&
+              query.trim().length === 0 && (
+                <p className="px-3 py-2 text-sm text-[var(--v1-text-muted)]">
+                  {messages.command.emptyHint}
+                </p>
+              )}
+            {!isSearchingOrChecking &&
+              accessState === "verified" &&
               query.trim().length > 0 &&
               resultItems.length === 0 &&
               !errorMessage && (

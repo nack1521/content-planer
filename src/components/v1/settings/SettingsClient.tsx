@@ -19,7 +19,7 @@ export function SettingsClient() {
     setTheme,
     switchLocale,
     setSidebarCollapsed,
-    clearWorkspaceClientState,
+    clearAllClientSessionState,
   } = useV1Shell();
 
   const localeSelectId = useId();
@@ -71,7 +71,7 @@ export function SettingsClient() {
     }
     setSigningOut(true);
     try {
-      clearWorkspaceClientState(workspace.id);
+      clearAllClientSessionState();
       const res = await fetch("/api/v1/auth/sign-out", {
         method: "POST",
         credentials: "same-origin",
@@ -79,6 +79,7 @@ export function SettingsClient() {
         body: "{}",
       });
       if (res.ok) {
+        clearAllClientSessionState();
         router.push("/v1/login");
         router.refresh();
         return;

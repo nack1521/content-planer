@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -17,6 +17,7 @@ import {
   resolveCanonicalStatus,
 } from "@/lib/v1/ui/status";
 import { MOCK_TURNSTILE_VALID_PREFIX } from "@/lib/v1/auth/turnstile";
+import { DalError, listScopedTasks } from "@/lib/v1/dal/index";
 import { listReauthorizedFavourites } from "@/lib/v1/dal/preferences";
 import { resolveScope } from "@/lib/v1/dal/scope";
 import { readLocalMockEmailsForRecipient } from "@/lib/v1/email/index";
@@ -26,6 +27,14 @@ import {
   replaceLocaleInV1Path,
 } from "@/lib/v1/i18n";
 import { validateRuntimeBindings } from "@/lib/v1/runtime/cloudflare";
+import {
+  buildDraftStorageKey,
+  isDraftKeyOwnedByUser,
+  purgeAllDraftKeys,
+  purgeForeignUserDraftKeys,
+  readUserWorkspaceDrafts,
+  writeUserWorkspaceDrafts,
+} from "@/lib/v1/shell/draft-storage";
 
 const CF_CONTEXT_SYMBOL = Symbol.for("__cloudflare-context__");
 const BASE_URL = "http://127.0.0.1:8787";
@@ -748,5 +757,316 @@ describe("U03a — Preferences APIs, Scoped Search (SEC02/03/05/07/08/10/21) & F
     );
     assert.equal(revokedSearchRes.status, 404);
     assert.equal((await revokedSearchRes.json()).code, "NOT_FOUND");
+  });
+
+  it("enforces Scoped DAL listScopedTasks (SEC02, SEC05, SEC07, field allowlist) and zero direct DB calls in src/app/v1/", async () => {
+    // Static guard: no SSR page/layout/component under src/app/v1/ may touch bindings.db or .prepare(
+    function walkFiles(dir) {
+      const entries = readdirSync(dir, { withFileTypes: true });
+      const files = [];
+      for (const entry of entries) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          files.push(...walkFiles(full));
+        } else {
+          files.push(full);
+        }
+      }
+      return files;
+    }
+
+    const v1AppFiles = walkFiles(resolve(process.cwd(), "src/app/v1"));
+    assert.ok(v1AppFiles.length > 0, "Expected files under src/app/v1");
+    for (const filePath of v1AppFiles) {
+      const source = readFileSync(filePath, "utf8");
+      assert.equal(
+        /bindings\.db|\.prepare\(/.test(source),
+        false,
+        `Forbidden direct DB access found in ${filePath}`
+      );
+    }
+
+    const owner = await signInWithOtp({
+      email: "u03a-tasks-owner@example.test",
+      name: "Tasks Owner",
+      ip: "203.0.113.30",
+    });
+    const kolA = await signInWithOtp({
+      email: "u03a-tasks-kola@example.test",
+      name: "Tasks KOL A",
+      ip: "203.0.113.31",
+    });
+    const kolB = await signInWithOtp({
+      email: "u03a-tasks-kolb@example.test",
+      name: "Tasks KOL B",
+      ip: "203.0.113.32",
+    });
+
+    const createTeamRes = await workspacesRoute.POST(
+      makeRequest("/api/v1/workspaces", {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "Scoped Tasks Agency" },
+      })
+    );
+    assert.equal(createTeamRes.status, 201);
+    const teamWsId = (await createTeamRes.json()).workspace.id;
+    const now = Date.now();
+
+    for (const kol of [kolA, kolB]) {
+      await db
+        .prepare(
+          `INSERT INTO workspace_members (workspace_id, user_id, role, state, joined_at, created_at, updated_at, version)
+           VALUES (?, ?, 'kol', 'active', ?, ?, ?, 1)`
+        )
+        .bind(teamWsId, kol.userId, now, now, now)
+        .run();
+    }
+
+    const jobActive = randomUUID();
+    const jobEnded = randomUUID();
+    const contentKolA = randomUUID();
+    const contentKolAEnded = randomUUID();
+    const contentKolB = randomUUID();
+    const taskKolALinked = randomUUID();
+    const taskKolAStandalone = randomUUID();
+    const taskKolAEndedJob = randomUUID();
+    const taskKolAArchived = randomUUID();
+    const taskKolB = randomUUID();
+    const taskPersonal = randomUUID();
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO jobs (id, workspace_id, code, title, budget_satang, status, created_by, created_at, updated_at, version)
+           VALUES (?, ?, 'J26-101', 'Active Job', 100000, 'accepted', ?, ?, ?, 1)`
+        )
+        .bind(jobActive, teamWsId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO jobs (id, workspace_id, code, title, budget_satang, status, created_by, created_at, updated_at, version)
+           VALUES (?, ?, 'J26-102', 'Ended Job', 100000, 'accepted', ?, ?, ?, 1)`
+        )
+        .bind(jobEnded, teamWsId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO job_assignments (id, workspace_id, job_id, user_id, fee_satang, state, assigned_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 50000, 'active', ?, ?, ?, 1)`
+        )
+        .bind(randomUUID(), teamWsId, jobActive, kolA.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO job_assignments (id, workspace_id, job_id, user_id, fee_satang, state, assigned_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 50000, 'removed', ?, ?, ?, 1)`
+        )
+        .bind(randomUUID(), teamWsId, jobEnded, kolA.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO job_assignments (id, workspace_id, job_id, user_id, fee_satang, state, assigned_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 50000, 'active', ?, ?, ?, 1)`
+        )
+        .bind(randomUUID(), teamWsId, jobActive, kolB.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO content_items (id, workspace_id, code, job_id, assigned_to, title, status, created_by, created_at, updated_at, version)
+           VALUES (?, ?, 'CT26-101', ?, ?, 'KOL A Active Content', 'editing', ?, ?, ?, 1)`
+        )
+        .bind(contentKolA, teamWsId, jobActive, kolA.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO content_items (id, workspace_id, code, job_id, assigned_to, title, status, created_by, created_at, updated_at, version)
+           VALUES (?, ?, 'CT26-102', ?, ?, 'KOL A Ended Job Content', 'editing', ?, ?, ?, 1)`
+        )
+        .bind(contentKolAEnded, teamWsId, jobEnded, kolA.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO content_items (id, workspace_id, code, job_id, assigned_to, title, status, created_by, created_at, updated_at, version)
+           VALUES (?, ?, 'CT26-103', ?, ?, 'KOL B Content', 'recording', ?, ?, ?, 1)`
+        )
+        .bind(contentKolB, teamWsId, jobActive, kolB.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO production_tasks (id, workspace_id, content_id, assigned_to, title, status, due_date, priority, task_type, description, created_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 'KOL A Linked Task', 'in_progress', '2026-12-28', 'high', 'video', 'PRIVATE_INTERNAL_DESC', ?, ?, ?, 1)`
+        )
+        .bind(taskKolALinked, teamWsId, contentKolA, kolA.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO production_tasks (id, workspace_id, content_id, assigned_to, title, status, due_date, created_by, created_at, updated_at, version)
+           VALUES (?, ?, NULL, ?, 'KOL A Standalone Task', 'not_started', '2026-12-29', ?, ?, ?, 1)`
+        )
+        .bind(taskKolAStandalone, teamWsId, kolA.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO production_tasks (id, workspace_id, content_id, assigned_to, title, status, due_date, created_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 'KOL A Ended Job Task', 'not_started', '2026-12-27', ?, ?, ?, 1)`
+        )
+        .bind(taskKolAEndedJob, teamWsId, contentKolAEnded, kolA.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO production_tasks (id, workspace_id, content_id, assigned_to, title, status, archived_at, created_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 'KOL A Archived Task', 'done', ?, ?, ?, ?, 1)`
+        )
+        .bind(taskKolAArchived, teamWsId, contentKolA, kolA.userId, now, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO production_tasks (id, workspace_id, content_id, assigned_to, title, status, due_date, created_by, created_at, updated_at, version)
+           VALUES (?, ?, ?, ?, 'KOL B Private Task', 'in_progress', '2026-12-26', ?, ?, ?, 1)`
+        )
+        .bind(taskKolB, teamWsId, contentKolB, kolB.userId, owner.userId, now, now),
+      db
+        .prepare(
+          `INSERT INTO production_tasks (id, workspace_id, content_id, assigned_to, title, status, due_date, created_by, created_at, updated_at, version)
+           VALUES (?, ?, NULL, ?, 'Owner Personal Only Task', 'not_started', '2026-12-25', ?, ?, ?, 1)`
+        )
+        .bind(taskPersonal, owner.personalWorkspaceId, owner.userId, owner.userId, now, now),
+    ]);
+
+    const ownerTeamScope = await resolveScope(
+      new Headers({ cookie: owner.cookie }),
+      teamWsId,
+      { bindings }
+    );
+    const ownerPersonalScope = await resolveScope(
+      new Headers({ cookie: owner.cookie }),
+      owner.personalWorkspaceId,
+      { bindings }
+    );
+    const kolAScope = await resolveScope(
+      new Headers({ cookie: kolA.cookie }),
+      teamWsId,
+      { bindings }
+    );
+
+    // Owner on Team sees all non-archived Team tasks, never Personal task (SEC02 / SEC07)
+    const ownerTeamTasks = await listScopedTasks(ownerTeamScope, { limit: 25 });
+    const ownerTeamIds = new Set(ownerTeamTasks.map((t) => t.id));
+    assert.equal(ownerTeamIds.has(taskKolALinked), true);
+    assert.equal(ownerTeamIds.has(taskKolAStandalone), true);
+    assert.equal(ownerTeamIds.has(taskKolAEndedJob), true);
+    assert.equal(ownerTeamIds.has(taskKolB), true);
+    assert.equal(ownerTeamIds.has(taskKolAArchived), false);
+    assert.equal(ownerTeamIds.has(taskPersonal), false);
+
+    // Owner on Personal sees ONLY Personal task (SEC07)
+    const ownerPersonalTasks = await listScopedTasks(ownerPersonalScope, {
+      limit: 25,
+    });
+    assert.deepEqual(
+      ownerPersonalTasks.map((t) => t.id),
+      [taskPersonal]
+    );
+
+    // KOL A sees ONLY own linked task on active job + own standalone task (SEC05)
+    const kolATasks = await listScopedTasks(kolAScope, { limit: 25 });
+    assert.deepEqual(
+      kolATasks.map((t) => t.id),
+      [taskKolALinked, taskKolAStandalone]
+    );
+
+    // Strict DTO field allowlist check (no description, assigned_to, created_by, archived_at)
+    const sample = kolATasks[0];
+    assert.deepEqual(Object.keys(sample).sort(), [
+      "contentId",
+      "dueDate",
+      "id",
+      "priority",
+      "status",
+      "taskType",
+      "title",
+      "updatedAt",
+      "version",
+      "workspaceId",
+    ]);
+    assert.equal(
+      JSON.stringify(kolATasks).includes("PRIVATE_INTERNAL_DESC"),
+      false
+    );
+
+    // Invalid limit rejected with 422
+    await assert.rejects(
+      () => listScopedTasks(kolAScope, { limit: 500 }),
+      (err) => err instanceof DalError && err.status === 422
+    );
+  });
+
+  it("isolates sessionStorage drafts by userId + workspaceId and purges foreign/legacy keys (T-008)", () => {
+    function createMockStorage(initialEntries = {}) {
+      const store = new Map(Object.entries(initialEntries));
+      return {
+        get length() {
+          return store.size;
+        },
+        key(index) {
+          return Array.from(store.keys())[index] ?? null;
+        },
+        getItem(k) {
+          return store.has(k) ? store.get(k) : null;
+        },
+        setItem(k, v) {
+          store.set(k, String(v));
+        },
+        removeItem(k) {
+          store.delete(k);
+        },
+        keys() {
+          return Array.from(store.keys()).sort();
+        },
+      };
+    }
+
+    const keyA = buildDraftStorageKey("user-a", "ws-team-1");
+    const keyB = buildDraftStorageKey("user-b", "ws-team-1");
+    assert.equal(keyA, "gridq:v1:drafts:user-a:ws-team-1");
+    assert.equal(keyB, "gridq:v1:drafts:user-b:ws-team-1");
+    assert.throws(() => buildDraftStorageKey("", "ws-team-1"));
+    assert.throws(() => buildDraftStorageKey("user-a", " "));
+
+    assert.equal(isDraftKeyOwnedByUser(keyA, "user-a"), true);
+    assert.equal(isDraftKeyOwnedByUser(keyA, "user-b"), false);
+    assert.equal(isDraftKeyOwnedByUser("gridq:v1:drafts:user-a2:ws-team-1", "user-a"), false);
+    assert.equal(isDraftKeyOwnedByUser("gridq:v1:drafts:ws-team-1", "user-a"), false);
+    assert.equal(isDraftKeyOwnedByUser("gridq:v1:drafts:user-a", "user-a"), false);
+
+    const storage = createMockStorage({
+      "unrelated:key": "keep-me",
+      "gridq:v1:drafts:ws-team-1": JSON.stringify({ new: { title: "Legacy Unscoped Draft" } }),
+    });
+
+    // User A saves a draft on Team workspace
+    writeUserWorkspaceDrafts(storage, "user-a", "ws-team-1", {
+      new: { title: "User A Secret Draft", notes: "Confidential" },
+    });
+    assert.equal(
+      readUserWorkspaceDrafts(storage, "user-a", "ws-team-1").new?.title,
+      "User A Secret Draft"
+    );
+    // User B cannot read User A's draft even before purge
+    assert.deepEqual(
+      readUserWorkspaceDrafts(storage, "user-b", "ws-team-1"),
+      {}
+    );
+
+    // When User B mounts on the same tab, purgeForeignUserDraftKeys removes User A + legacy keys
+    const removedForB = purgeForeignUserDraftKeys(storage, "user-b");
+    assert.deepEqual(removedForB.sort(), [
+      "gridq:v1:drafts:user-a:ws-team-1",
+      "gridq:v1:drafts:ws-team-1",
+    ]);
+    assert.deepEqual(storage.keys(), ["unrelated:key"]);
+
+    // User B writes drafts on two workspaces, then signs out -> purgeAllDraftKeys removes all draft keys
+    writeUserWorkspaceDrafts(storage, "user-b", "ws-team-1", {
+      new: { title: "User B Team Draft" },
+    });
+    writeUserWorkspaceDrafts(storage, "user-b", "ws-personal-b", {
+      new: { title: "User B Personal Draft" },
+    });
+    const removedOnSignOut = purgeAllDraftKeys(storage);
+    assert.deepEqual(removedOnSignOut.sort(), [
+      "gridq:v1:drafts:user-b:ws-personal-b",
+      "gridq:v1:drafts:user-b:ws-team-1",
+    ]);
+    assert.deepEqual(storage.keys(), ["unrelated:key"]);
   });
 });

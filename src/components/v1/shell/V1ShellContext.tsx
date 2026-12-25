@@ -25,6 +25,13 @@ import {
   type V1WorkspaceSection,
 } from "@/lib/v1/i18n";
 import type { WorkspaceSummaryDto } from "@/lib/v1/services/tenancy";
+import {
+  buildDraftStorageKey,
+  purgeAllDraftKeys,
+  purgeForeignUserDraftKeys,
+  readUserWorkspaceDrafts,
+  writeUserWorkspaceDrafts,
+} from "@/lib/v1/shell/draft-storage";
 
 export interface V1ContentDraft {
   title: string;
@@ -37,6 +44,7 @@ export interface V1ContentDraft {
 export interface V1ShellInitialData {
   locale: V1Locale;
   theme: V1Theme;
+  userId: string;
   user: {
     displayName: string;
     email: string;
@@ -56,6 +64,7 @@ export interface V1ShellInitialData {
 }
 
 interface SearchCacheEntry {
+  userId: string;
   workspaceId: string;
   query: string;
   items: ScopedSearchResultDto[];
@@ -65,6 +74,7 @@ interface V1ShellContextValue {
   locale: V1Locale;
   messages: V1Messages;
   theme: V1Theme;
+  userId: string;
   user: V1ShellInitialData["user"];
   workspace: V1ShellInitialData["workspace"];
   workspaces: WorkspaceSummaryDto[];
@@ -84,6 +94,7 @@ interface V1ShellContextValue {
     section?: V1WorkspaceSection
   ) => void;
   clearWorkspaceClientState: (targetWorkspaceId?: string) => void;
+  clearAllClientSessionState: () => void;
   readSearchCache: (query: string) => ScopedSearchResultDto[] | null;
   writeSearchCache: (query: string, items: ScopedSearchResultDto[]) => void;
   getDraft: (draftKey: string) => V1ContentDraft | null;
@@ -94,32 +105,26 @@ interface V1ShellContextValue {
 
 const V1ShellContext = createContext<V1ShellContextValue | null>(null);
 
-function draftStorageKey(workspaceId: string): string {
-  return `gridq:v1:drafts:${workspaceId}`;
-}
-
-function readDraftsFromStorage(
+function readDraftsFromBrowserStorage(
+  userId: string,
   workspaceId: string
 ): Record<string, V1ContentDraft> {
   if (typeof window === "undefined") {
     return {};
   }
   try {
-    const raw = window.sessionStorage.getItem(draftStorageKey(workspaceId));
-    if (!raw) {
-      return {};
-    }
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return {};
-    }
-    return parsed as Record<string, V1ContentDraft>;
+    return readUserWorkspaceDrafts<V1ContentDraft>(
+      window.sessionStorage,
+      userId,
+      workspaceId
+    );
   } catch {
     return {};
   }
 }
 
-function writeDraftsToStorage(
+function writeDraftsToBrowserStorage(
+  userId: string,
   workspaceId: string,
   drafts: Record<string, V1ContentDraft>
 ): void {
@@ -127,15 +132,7 @@ function writeDraftsToStorage(
     return;
   }
   try {
-    const keys = Object.keys(drafts);
-    if (keys.length === 0) {
-      window.sessionStorage.removeItem(draftStorageKey(workspaceId));
-    } else {
-      window.sessionStorage.setItem(
-        draftStorageKey(workspaceId),
-        JSON.stringify(drafts)
-      );
-    }
+    writeUserWorkspaceDrafts(window.sessionStorage, userId, workspaceId, drafts);
   } catch {
     // Ignore storage quota errors in private browsing modes.
   }
@@ -165,14 +162,31 @@ export function V1ShellProvider({
     initial.sidebarCollapsed
   );
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  const [drafts, setDrafts] = useState<Record<string, V1ContentDraft>>(() =>
-    readDraftsFromStorage(initial.workspace.id)
-  );
+  const [drafts, setDrafts] = useState<Record<string, V1ContentDraft>>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        purgeForeignUserDraftKeys(window.sessionStorage, initial.userId);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+    return readDraftsFromBrowserStorage(initial.userId, initial.workspace.id);
+  });
 
   const initialDocLangRef = useRef("th");
   const initialThemeRef = useRef("light");
   const commandPaletteTriggerRef = useRef<HTMLElement | null>(null);
   const searchCacheRef = useRef<SearchCacheEntry | null>(null);
+
+  // Purge drafts belonging to any other user (and legacy unscoped keys) and reset in-memory search cache on mount or user change.
+  useEffect(() => {
+    searchCacheRef.current = null;
+    try {
+      purgeForeignUserDraftKeys(window.sessionStorage, initial.userId);
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [initial.userId]);
 
   // Sync <html lang> and [data-v1-root][data-v1-theme] cleanly, restoring on unmount.
   useEffect(() => {
@@ -207,7 +221,9 @@ export function V1ShellProvider({
       searchCacheRef.current = null;
       if (typeof window !== "undefined") {
         try {
-          window.sessionStorage.removeItem(draftStorageKey(wsId));
+          window.sessionStorage.removeItem(
+            buildDraftStorageKey(initial.userId, wsId)
+          );
         } catch {
           // ignore
         }
@@ -216,8 +232,20 @@ export function V1ShellProvider({
         setDrafts({});
       }
     },
-    [initial.workspace.id]
+    [initial.userId, initial.workspace.id]
   );
+
+  const clearAllClientSessionState = useCallback(() => {
+    searchCacheRef.current = null;
+    if (typeof window !== "undefined") {
+      try {
+        purgeAllDraftKeys(window.sessionStorage);
+      } catch {
+        // ignore
+      }
+    }
+    setDrafts({});
+  }, []);
 
   const setTheme = useCallback(
     async (nextTheme: V1Theme): Promise<boolean> => {
@@ -242,7 +270,7 @@ export function V1ShellProvider({
       if (nextLocale === initial.locale) {
         return true;
       }
-      writeDraftsToStorage(initial.workspace.id, drafts);
+      writeDraftsToBrowserStorage(initial.userId, initial.workspace.id, drafts);
       const queryStr = searchParams?.toString() ?? "";
       const nextUrl = replaceLocaleInV1Path(pathname, nextLocale, queryStr);
 
@@ -262,7 +290,15 @@ export function V1ShellProvider({
       router.push(nextUrl);
       return persisted;
     },
-    [drafts, initial.locale, initial.workspace.id, pathname, router, searchParams]
+    [
+      drafts,
+      initial.locale,
+      initial.userId,
+      initial.workspace.id,
+      pathname,
+      router,
+      searchParams,
+    ]
   );
 
   const setSidebarCollapsed = useCallback(
@@ -329,6 +365,7 @@ export function V1ShellProvider({
       const entry = searchCacheRef.current;
       if (
         entry &&
+        entry.userId === initial.userId &&
         entry.workspaceId === initial.workspace.id &&
         entry.query === query
       ) {
@@ -336,18 +373,19 @@ export function V1ShellProvider({
       }
       return null;
     },
-    [initial.workspace.id]
+    [initial.userId, initial.workspace.id]
   );
 
   const writeSearchCache = useCallback(
     (query: string, items: ScopedSearchResultDto[]) => {
       searchCacheRef.current = {
+        userId: initial.userId,
         workspaceId: initial.workspace.id,
         query,
         items,
       };
     },
-    [initial.workspace.id]
+    [initial.userId, initial.workspace.id]
   );
 
   const getDraft = useCallback(
@@ -359,11 +397,11 @@ export function V1ShellProvider({
     (draftKey: string, draft: V1ContentDraft) => {
       setDrafts((prev) => {
         const next = { ...prev, [draftKey]: draft };
-        writeDraftsToStorage(initial.workspace.id, next);
+        writeDraftsToBrowserStorage(initial.userId, initial.workspace.id, next);
         return next;
       });
     },
-    [initial.workspace.id]
+    [initial.userId, initial.workspace.id]
   );
 
   const clearDraft = useCallback(
@@ -374,11 +412,11 @@ export function V1ShellProvider({
         }
         const next = { ...prev };
         delete next[draftKey];
-        writeDraftsToStorage(initial.workspace.id, next);
+        writeDraftsToBrowserStorage(initial.userId, initial.workspace.id, next);
         return next;
       });
     },
-    [initial.workspace.id]
+    [initial.userId, initial.workspace.id]
   );
 
   const messages = useMemo(
@@ -391,6 +429,7 @@ export function V1ShellProvider({
       locale: initial.locale,
       messages,
       theme,
+      userId: initial.userId,
       user: initial.user,
       workspace: initial.workspace,
       workspaces: initial.workspaces,
@@ -407,6 +446,7 @@ export function V1ShellProvider({
       setSidebarCollapsed,
       switchWorkspace,
       clearWorkspaceClientState,
+      clearAllClientSessionState,
       readSearchCache,
       writeSearchCache,
       getDraft,
@@ -418,6 +458,7 @@ export function V1ShellProvider({
       initial.locale,
       messages,
       theme,
+      initial.userId,
       initial.user,
       initial.workspace,
       initial.workspaces,
@@ -433,6 +474,7 @@ export function V1ShellProvider({
       setSidebarCollapsed,
       switchWorkspace,
       clearWorkspaceClientState,
+      clearAllClientSessionState,
       readSearchCache,
       writeSearchCache,
       getDraft,

@@ -14,10 +14,14 @@ import {
   JOB_VIEWER_SELECT_SQL,
   projectContentItem,
   projectJobForRole,
+  projectTaskSummary,
+  TASK_SUMMARY_SELECT_SQL,
   type ContentItemDto,
   type RawContentItemRow,
   type RawJobRow,
+  type RawTaskSummaryRow,
   type RoleScopedJobDto,
+  type ScopedTaskSummaryDto,
 } from "@/lib/v1/dal/dto";
 import { assertNoForbiddenFields, DalError } from "@/lib/v1/dal/errors";
 import {
@@ -990,4 +994,63 @@ export async function updateContentItemGuarded(
     ...resultPayload,
     replayed: false,
   };
+}
+
+export async function listScopedTasks(
+  scope: Scope,
+  params?: {
+    limit?: number;
+  }
+): Promise<ScopedTaskSummaryDto[]> {
+  assertValidScope(scope);
+  const limit = normalizePageLimit(params?.limit, scope.requestId);
+
+  const sql =
+    scope.role === "kol"
+      ? `SELECT ${TASK_SUMMARY_SELECT_SQL}
+         FROM production_tasks t
+         WHERE t.workspace_id = ?
+           AND t.archived_at IS NULL
+           AND t.assigned_to = ?
+           AND (
+             t.content_id IS NULL
+             OR EXISTS (
+               SELECT 1 FROM content_items c
+               INNER JOIN job_assignments ja
+                 ON ja.workspace_id = c.workspace_id
+                AND ja.job_id = c.job_id
+                AND ja.user_id = ?
+                AND ja.state = 'active'
+               WHERE c.workspace_id = t.workspace_id
+                 AND c.id = t.content_id
+                 AND c.archived_at IS NULL
+                 AND c.assigned_to = ?
+             )
+           )
+         ORDER BY (t.due_date IS NULL) ASC, t.due_date ASC, t.id ASC
+         LIMIT ?`
+      : `SELECT ${TASK_SUMMARY_SELECT_SQL}
+         FROM production_tasks t
+         WHERE t.workspace_id = ?
+           AND t.archived_at IS NULL
+         ORDER BY (t.due_date IS NULL) ASC, t.due_date ASC, t.id ASC
+         LIMIT ?`;
+
+  const bindings =
+    scope.role === "kol"
+      ? [scope.workspaceId, scope.userId, scope.userId, scope.userId, limit]
+      : [scope.workspaceId, limit];
+
+  let rows: RawTaskSummaryRow[];
+  try {
+    const res = await scope.bindings.db
+      .prepare(sql)
+      .bind(...bindings)
+      .all<RawTaskSummaryRow>();
+    rows = res.results ?? [];
+  } catch {
+    throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
+  }
+
+  return rows.map(projectTaskSummary);
 }

@@ -4,6 +4,11 @@ import {
   V1PageErrorCard,
 } from "@/components/v1/ui/ModuleStateCard";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import {
+  DalError,
+  listScopedTasks,
+  type ScopedTaskSummaryDto,
+} from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
 
@@ -17,13 +22,6 @@ export async function generateMetadata({
   const { locale } = await params;
   const messages = getV1Messages(isV1Locale(locale) ? locale : "th");
   return { title: messages.pages.tasksTitle };
-}
-
-interface ScopedTaskRow {
-  id: string;
-  title: string;
-  status: string;
-  due_date: string | null;
 }
 
 export default async function V1TasksPage({
@@ -62,46 +60,22 @@ export default async function V1TasksPage({
   const messages = getV1Messages(guard.locale);
   const { scope } = guard;
 
-  // Enforce workspace scope + KOL task visibility (§4.3 / SEC05).
-  const sql =
-    scope.role === "kol"
-      ? `SELECT t.id, t.title, t.status, t.due_date
-         FROM production_tasks t
-         WHERE t.workspace_id = ?
-           AND t.archived_at IS NULL
-           AND t.assigned_to = ?
-           AND (
-             t.content_id IS NULL
-             OR EXISTS (
-               SELECT 1 FROM content_items c
-               INNER JOIN job_assignments ja
-                 ON ja.workspace_id = c.workspace_id
-                AND ja.job_id = c.job_id
-                AND ja.user_id = ?
-                AND ja.state = 'active'
-               WHERE c.workspace_id = t.workspace_id
-                 AND c.id = t.content_id
-                 AND c.archived_at IS NULL
-                 AND c.assigned_to = ?
-             )
-           )
-         ORDER BY (t.due_date IS NULL) ASC, t.due_date ASC, t.id ASC
-         LIMIT 25`
-      : `SELECT t.id, t.title, t.status, t.due_date
-         FROM production_tasks t
-         WHERE t.workspace_id = ?
-           AND t.archived_at IS NULL
-         ORDER BY (t.due_date IS NULL) ASC, t.due_date ASC, t.id ASC
-         LIMIT 25`;
-
-  const bindings =
-    scope.role === "kol"
-      ? [scope.workspaceId, scope.userId, scope.userId, scope.userId]
-      : [scope.workspaceId];
-
-  const rows =
-    (await scope.bindings.db.prepare(sql).bind(...bindings).all<ScopedTaskRow>())
-      .results ?? [];
+  let tasks: ScopedTaskSummaryDto[];
+  try {
+    tasks = await listScopedTasks(scope, { limit: 25 });
+  } catch (error) {
+    const code = error instanceof DalError ? error.code : "SERVICE_UNAVAILABLE";
+    const requestId =
+      error instanceof DalError ? error.requestId : scope.requestId;
+    return (
+      <V1PageErrorCard
+        locale={guard.locale}
+        title={messages.pages.tasksTitle}
+        code={code}
+        requestId={requestId}
+      />
+    );
+  }
 
   return (
     <div className="space-y-5" data-v1-page="tasks">
@@ -109,7 +83,7 @@ export default async function V1TasksPage({
         {messages.pages.tasksTitle}
       </h1>
 
-      {rows.length === 0 ? (
+      {tasks.length === 0 ? (
         <section className="max-w-2xl rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-6 shadow-[var(--v1-shadow-card)]">
           <p className="text-sm text-[var(--v1-text-muted)]">
             {messages.pages.tasksEmpty}
@@ -117,16 +91,16 @@ export default async function V1TasksPage({
         </section>
       ) : (
         <ul className="divide-y divide-[var(--v1-border)] rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] shadow-[var(--v1-shadow-card)]">
-          {rows.map((task) => (
+          {tasks.map((task) => (
             <li
               key={task.id}
               className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
             >
               <div className="min-w-0">
                 <p className="font-medium text-[var(--v1-text)]">{task.title}</p>
-                {task.due_date && (
+                {task.dueDate && (
                   <p className="v1-tabular text-xs text-[var(--v1-text-muted)]">
-                    {task.due_date}
+                    {task.dueDate}
                   </p>
                 )}
               </div>

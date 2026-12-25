@@ -38,6 +38,11 @@ export const CONTENT_ITEM_SELECT_SQL = `
   c.created_at, c.updated_at, c.version
 `;
 
+export const TASK_SUMMARY_SELECT_SQL = `
+  t.id, t.workspace_id, t.content_id, t.title, t.status,
+  t.due_date, t.priority, t.task_type, t.updated_at, t.version
+`;
+
 export interface JobProductionDto {
   id: string;
   workspaceId: string;
@@ -336,6 +341,49 @@ export function projectFinanceForScope(
     withholdingBase: row.withholding_base,
     dueDate: row.due_date,
     invoiceFileId: row.invoice_file_id,
+    version: row.version,
+  };
+}
+
+export interface ScopedTaskSummaryDto {
+  id: string;
+  workspaceId: string;
+  contentId: string | null;
+  title: string;
+  status: string;
+  dueDate: string | null;
+  priority: string | null;
+  taskType: string | null;
+  updatedAt: number;
+  version: number;
+}
+
+export interface RawTaskSummaryRow {
+  id: string;
+  workspace_id: string;
+  content_id: string | null;
+  title: string;
+  status: string;
+  due_date: string | null;
+  priority: string | null;
+  task_type: string | null;
+  updated_at: number;
+  version: number;
+}
+
+export function projectTaskSummary(
+  row: RawTaskSummaryRow
+): ScopedTaskSummaryDto {
+  return {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    contentId: row.content_id,
+    title: row.title,
+    status: row.status,
+    dueDate: row.due_date,
+    priority: row.priority,
+    taskType: row.task_type,
+    updatedAt: row.updated_at,
     version: row.version,
   };
 }

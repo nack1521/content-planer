@@ -80,6 +80,7 @@ export default async function V1WorkspaceLayout({
   const initial: V1ShellInitialData = {
     locale,
     theme: userPrefs.theme,
+    userId: scope.userId,
     user: {
       displayName: identityResult.identity.displayName,
       email: identityResult.identity.email,
