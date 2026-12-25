@@ -1,6 +1,6 @@
 # ADR-001: Content Planner v1 Runtime Stack, Identity Provider, and Deployment Adapter
 
-- **Status:** Accepted (P0 / U01 Runtime Spike — verified locally on `v1-u01-spike`)
+- **Status:** Accepted — architecture decision; U01 local independently verified (238e5ec + CP QA)
 - **Date:** 2026-12-25
 - **Unit:** U01 (Runtime Spike & Architecture ADR)
 - **Specification Baseline:** `/data/OpenBot/Shared/content-planner-v1/specs/P0-P1-SPEC.md`
@@ -76,11 +76,11 @@ This ADR formally supersedes the `P0-P1-SPEC.md` §1 default fallback to Supabas
 - Request-scoped instantiation (`createV1Auth(bindings)`) bound per request to `env.DB`, never cached globally.
 - `email_verified` enforced both at sign-in (`requireEmailVerification: true`) and on every protected read/write in `resolveVerifiedIdentity()` (`403 EMAIL_UNVERIFIED`).
 - Domain `users` table enforces `(auth_issuer, auth_subject)` uniqueness and `state IN ('active', 'suspended')` (`403 USER_SUSPENDED` takes effect immediately on the next request from D1).
-- Local `workerd` runtime evidence measured wall time for native `node:crypto` scrypt (`N=16384, r=8, p=1`): **117 ms** for sign-up + D1 insert and **93 ms** for sign-in + D1 session creation.
+- Local `workerd` runtime evidence measured **local wall-clock time** (not Cloudflare edge CPU time) for native `node:crypto` scrypt (`N=16384, r=8, p=1`): **117 ms** for sign-up + D1 insert and **93 ms** for sign-in + D1 session creation.
 
 ### 3.3 Mandatory Safeguards & Caveats for U02 / Remote Preview
 
-1. **Workers CPU Tier & Scrypt Verification:** Cloudflare Workers Free tier enforces a **10 ms CPU time** cap per request, whereas Workers Paid tier allows up to **30 seconds CPU** (configurable). Native `node:crypto.scrypt` (`N=16384, r=8, p=1`) runs cleanly in local `workerd`, but must be benchmarked on a deployed remote Cloudflare Preview in U02. **Production public auth should run on Workers Paid tier** (or benchmarked CPU limits) to prevent intermittent `Worker exceeded CPU time limit` errors on sign-up/sign-in.
+1. **Workers CPU Tier & Scrypt Verification:** Cloudflare Workers Free tier enforces a tight per-request CPU cap (documented 10 ms), while higher CPU limits (e.g., up to 30 s configurable on Paid plans) are **not** treated as verified until measured directly on the deployed target Cloudflare plan in U02. Native `node:crypto.scrypt` (`N=16384, r=8, p=1`) ran locally in `workerd` (117 ms / 93 ms wall time), which is **not** a substitute for remote edge CPU benchmarking. Production public auth must be verified against the actual deployed plan's CPU budget before public release.
 2. **Transactional Email Provider (U02):** Better Auth does not ship an email delivery gateway. U02 must wire a dedicated transactional email provider (e.g., Resend or Postmark over HTTPS `fetch`) for email verification and workspace invitations, dispatched asynchronously via `ctx.waitUntil()` so outbound SMTP/API latency never stalls auth requests.
 3. **Abuse & Bot Protection (U02):** Before exposing public sign-up on any remote URL, U02 must enforce Cloudflare Turnstile server-side verification prior to user creation, per-IP/per-email throttling, and strict Origin/CSRF checks on cookie mutations.
 4. **D1 Transaction Semantics:** Better Auth's built-in `D1SqliteDialect` automatically disables interactive transactions (`transaction: false`). All domain multi-step writes in U02–U03 (e.g., Personal workspace provisioning, owner transfer, invites) must use atomic `D1Database.batch()` with guarded constraints per `P0-P1-SPEC.md` §5.
@@ -142,16 +142,35 @@ Per `P0-P1-SPEC.md` §1 and Coordinator authorization, the following constraints
 
 ---
 
-## 6. Verification Evidence & Remaining Limits (U01)
+## 6. Verification Evidence, Remaining Limits, and Gate Transfer (U01 -> U02)
 
-- **Verified locally (2026-12-25):**
-  - `npm run cf:types`: generated `cloudflare-env.d.ts` cleanly from `wrangler.jsonc`.
-  - `npm run cf:d1:migrate:local`: applied `d1/migrations/0001_v1_runtime_bootstrap.sql` non-interactively (`-y`); confirmed all 5 tables (`auth_account`, `auth_session`, `auth_user`, `auth_verification`, `users`) and `PRAGMA foreign_keys = 1`.
-  - `npm run typecheck`: 0 errors.
-  - `npm run lint`: 0 errors (4 inherited warnings in untouched v0 `tests/navigation-*.mjs` files).
-  - `npm run test:v1:u01`: 6/6 fail-closed unit/contract tests passed.
-  - `NODE_OPTIONS="--max-old-space-size=1024" npm run cf:build`: passed in 45s (exit 0; ~1.9 GiB RAM available before/after).
-  - `npm run cf:smoke:local`: passed all 5 live `workerd` cases (`503 RUNTIME_BINDING_MISSING`, `401 UNAUTHENTICATED`, `403 EMAIL_UNVERIFIED`, `200 OK` across SSR + GET/POST API D1/KV/R2 + Server Action `runRuntimeSpikeAction`, `403 USER_SUSPENDED` -> `active`), plus `/th/login` 200 isolation check; temporary `.dev.vars` removed automatically.
-- **Not yet verified in U01 (deferred by scope):**
-  - Remote Cloudflare Preview deployment, remote D1/KV/R2 provisioning, and remote Workers CPU time measurement for `scrypt` (held intentionally until CP QA signs off local U01).
+### 6.1 Verified Locally in U01 (`238e5ec` + Independent CP QA)
+
+- `npm run cf:types`: generated `cloudflare-env.d.ts` cleanly from `wrangler.jsonc`.
+- `npm run cf:d1:migrate:local`: applied `d1/migrations/0001_v1_runtime_bootstrap.sql` non-interactively (`-y`); confirmed all 5 tables (`auth_account`, `auth_session`, `auth_user`, `auth_verification`, `users`) and `PRAGMA foreign_keys = 1`.
+- `npm run typecheck`: 0 errors.
+- `npm run lint`: 0 errors (4 inherited warnings in untouched v0 `tests/navigation-*.mjs` files).
+- `npm run test:v1:u01`: 6/6 fail-closed unit/contract tests passed.
+- `NODE_OPTIONS="--max-old-space-size=1024" npm run cf:build`: passed in 45s (exit 0; ~1.9 GiB RAM available before/after).
+- `npm run cf:smoke:local`: passed all 5 live local `workerd` scenarios plus `/th/login` 200 isolation check, with temporary `.dev.vars` removed automatically. Exact transport behavior observed:
+  - **API routes** (`/api/v1/runtime-spike`, `/api/auth/[...all]`): return actual HTTP status codes `503` (`RUNTIME_BINDING_MISSING`), `401` (`UNAUTHENTICATED`), `403` (`EMAIL_UNVERIFIED` / `USER_SUSPENDED`), and `200` (`OK`) with `Cache-Control: private, no-store`.
+  - **SSR route** (`/v1/runtime-spike`): renders the fail-closed denial status/code in-page (`data-runtime-spike-state="denied"`, `data-runtime-spike-status`, `data-runtime-spike-code`) without exposing protected data or action UI; renders verified state when authenticated and verified.
+  - **Server Action** (`runRuntimeSpikeAction`): returns structured denial status/code (`httpStatus: 503 | 401 | 403`, `code`) or verified probe results (`httpStatus: 200`, `d1Ok`/`kvOk`/`r2Ok`) inside the Server Action payload over HTTP `200`.
+- **Scope precision on local smoke coverage:**
+  - `npm run cf:smoke:local` Case (a) tested missing auth environment variables (`.dev.vars` absent: `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`); actual removal of `DB` (D1), `FLAGS_KV` (KV), and `MEDIA_BUCKET` (R2) bindings in runtime was verified via CP QA's supplemental check.
+  - `npm run cf:smoke:local` Case (c) simulated email verification by updating `auth_user.emailVerified` directly on a local D1 test row; no real outbound verification email was sent in U01.
+  - Measured sign-up (117 ms) and sign-in (93 ms) durations are **local `workerd` wall-clock times**, not Cloudflare edge CPU time measurements; the 30s Workers Paid CPU ceiling is **not** considered verified until measured on the actual deployed Cloudflare plan.
   - Legacy Docker-backed `npm test` (`npx supabase start` / pgTAP) cannot run on this Docker-less host; non-Docker legacy unit suites were verified separately.
+
+### 6.2 Official Gate Transfer from U01 to U02 (Approved by CP Coordinator)
+
+The following items are formally transferred out of U01 and become **mandatory acceptance gates in U02** before public preview/sign-up exposure:
+
+1. **Isolated Cloudflare Preview deployment:** Provision and deploy isolated preview D1, KV, R2, secrets, and callback URLs (strictly separated from production and untouched v0).
+2. **Real Cloudflare edge CPU measurement for `scrypt`:** Benchmark `node:crypto.scrypt` CPU time on the actual deployed Cloudflare Preview plan (replacing local 117/93 ms wall-clock estimates; do not assume a 30s ceiling without live plan measurement).
+3. **Real transactional email delivery (Resend):** Wire Resend for email verification and workspace invitations (dispatched via `ctx.waitUntil()`), replacing the U01 D1-row verification simulation.
+4. **Abuse protection:** Enforce Cloudflare Turnstile server-side verification and auth/invite rate limiting before exposing public sign-up.
+5. **Full session revocation on suspension:** Ensure suspending a user (`users.state = 'suspended'`) revokes active auth sessions in addition to request-time D1 checks.
+6. **Mandatory active `domainUserId` enforcement:** Require a provisioned, active `users` row (`domainUserId !== null`) across every real business/data route and DAL call (tightening the U01 bootstrap spike where `domainUserId` could still be `null`).
+7. **Separate D1 outage (`503`) from unauthenticated (`401`):** Distinguish D1/runtime dependency errors (`503`) cleanly from invalid/missing sessions (`401`) inside identity resolution instead of collapsing caught errors into `401`.
+8. **Non-blocker tooling cleanup:** Update `scripts/smoke-v1-workers.mjs` in U02 to use an isolated Wrangler persistence directory (`--persist-to`) rather than removing `.wrangler` directly.

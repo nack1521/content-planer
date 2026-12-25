@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-25
 - **Branch:** `v1-u01-spike` (branched from `v1` @ `13aa9fa`; `main`, `v0`, and `v1` untouched; no remote push)
-- **Status:** COMPLETE (Local Verification Passed; Remote Preview intentionally deferred pending CP QA review)
+- **Status:** COMPLETE — Local independently verified (`238e5ec` + CP QA PASS WITH CONDITIONS addressed in doc-only closeout); Remote Preview and follow-up security gates formally transferred to U02 by CP Coordinator
 - **Specification:** `/data/OpenBot/Shared/content-planner-v1/specs/P0-P1-SPEC.md` (U01 only; U02 not started)
 
 ## 1. Summary of Implemented Behavior
@@ -56,24 +56,30 @@ All commands executed with `PATH="/data/OpenBot/Shared/content-planner-v1/.tools
    - `tests/release-quality-milestone6.test.mjs`: 8/9 PASS; 1 pre-existing v0 failure (`PageLoading.tsx` `app.loading` key missing from v0 dictionaries, untouched in U01).
    - Full `npm test` (`tests/run-tests.mjs`): blocked by missing Docker (`npx supabase start`).
 7. `NODE_OPTIONS="--max-old-space-size=1024" npm run cf:build` -> PASS (exit 0 in 45s; `.open-next/worker.js` generated; available RAM stayed ~1.9 GiB).
-8. `timeout 180 npm run cf:smoke:local` -> PASS (exit 0 in 27s; temporary `.dev.vars` auto-deleted):
-   - Case (a) missing `.dev.vars`/bindings -> `503 RUNTIME_BINDING_MISSING` on API, `/api/auth/get-session`, SSR, and Server Action.
-   - Case (b) unauthenticated -> `401 UNAUTHENTICATED` on GET/POST API, SSR, and Server Action.
-   - Case (c) unverified email -> Better Auth sign-up (117ms) + unverified sign-in blocked (`403`) + unverified active session rejected (`403 EMAIL_UNVERIFIED`) on API and SSR; verified sign-in took 93ms.
-   - Case (d) verified user -> `200 OK` on SSR `/v1/runtime-spike`, `GET`/`POST /api/v1/runtime-spike` (D1 `batch()` + 5 tables + KV + R2 round-trips), and `runRuntimeSpikeAction` Server Action.
-   - Case (e) suspended `users` row -> `403 USER_SUSPENDED` on API, SSR, and Server Action; switching back to `active` resolved `domainUserId` (`200 OK`).
-   - Isolation check -> `/th/login` returned `200` without touching v0 Supabase.
+8. `timeout 180 npm run cf:smoke:local` -> PASS (exit 0 in 27s; temporary `.dev.vars` auto-deleted). Transport precision: API routes (`/api/v1/runtime-spike`, `/api/auth/[...all]`) return HTTP `503`/`401`/`403`/`200`; SSR (`/v1/runtime-spike`) renders the denial status/code in-page without protected data; Server Action (`runRuntimeSpikeAction`) returns denial/success status in its response payload over HTTP `200`:
+   - Case (a) missing auth env vars (`.dev.vars` absent: `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`) -> HTTP `503 RUNTIME_BINDING_MISSING` on API & `/api/auth/get-session`, in-page denial (`503 RUNTIME_BINDING_MISSING`) on SSR, and `httpStatus: 503` payload over HTTP `200` on Server Action. *(Actual removal of `DB`/`FLAGS_KV`/`MEDIA_BUCKET` runtime bindings was verified separately via CP QA's supplemental check.)*
+   - Case (b) unauthenticated -> HTTP `401 UNAUTHENTICATED` on GET/POST API, in-page denial (`401 UNAUTHENTICATED`) on SSR, and `httpStatus: 401` payload over HTTP `200` on Server Action.
+   - Case (c) unverified email -> Better Auth sign-up (117 ms local wall time, not Cloudflare CPU time) + unverified sign-in blocked (HTTP `403`); email verification was simulated via a direct local D1 row update (no real email sent in U01); active session with `emailVerified = 0` rejected with HTTP `403 EMAIL_UNVERIFIED` on API and in-page denial (`403 EMAIL_UNVERIFIED`) on SSR; verified sign-in took 93 ms local wall time.
+   - Case (d) verified user -> HTTP `200 OK` on SSR `/v1/runtime-spike`, `GET`/`POST /api/v1/runtime-spike` (D1 `batch()` + 5 tables + KV + R2 round-trips), and `runRuntimeSpikeAction` Server Action (`httpStatus: 200` payload with `d1Ok`/`kvOk`/`r2Ok`).
+   - Case (e) suspended `users` row -> HTTP `403 USER_SUSPENDED` on API, in-page denial (`403 USER_SUSPENDED`) on SSR, and `httpStatus: 403` payload over HTTP `200` on Server Action; switching back to `active` resolved `domainUserId` (HTTP `200 OK`).
+   - Isolation check -> `/th/login` returned HTTP `200` without touching v0 Supabase.
 
 ## 4. Approved v1 Deviations from v0 `AGENTS.md`
 
 Recorded in full in `docs/adr/001-v1-runtime-and-identity.md` §5: public sign-up (with Turnstile + email verification in U02), Cloudflare Workers + D1/KV/R2, Better Auth on D1, and Tailwind + shadcn/ui (from U04) supersede v0's private allow-list / Supabase / Vercel / no-component-library rules for v1 only.
 
-## 5. Remaining Risks & Limits
+## 5. Remaining Risks, Limits & Official Gate Transfer (U01 -> U02)
 
-- **Remote Cloudflare Preview not yet deployed:** Per Coordinator instruction, U01 verification is local-only until CP QA completes independent review; remote D1/KV/R2 resource IDs in `wrangler.jsonc` (`REPLACE_WITH_*`) await provisioning before remote preview.
-- **Workers Free vs Paid CPU time for `scrypt`:** Native `node:crypto.scrypt` succeeded locally (117ms/93ms wall), but must be measured on remote Cloudflare Preview before U02 sign-off.
+Per CP Coordinator approval closing U01, the following limits and deferred verifications are formally transferred as **mandatory U02 acceptance gates**:
+
+- **Isolated Cloudflare Preview deployment:** Remote preview D1/KV/R2 resources (`REPLACE_WITH_*` in `wrangler.jsonc`), secrets, and isolated preview deployment are transferred to U02.
+- **Real Cloudflare edge CPU measurement for `scrypt`:** Local 117 ms / 93 ms timings are local `workerd` wall-clock measurements, not Cloudflare edge CPU time; the Workers Paid 30s CPU ceiling is unverified until measured directly on the deployed target Cloudflare plan in U02.
+- **Real email delivery (Resend) & Turnstile + rate limiting:** U01 simulated email verification via a local D1 row update and left `sendVerificationEmail` as a no-op with no Turnstile. U02 must wire Resend (via `ctx.waitUntil()`), Turnstile server-side verification, and rate limiting before exposing `/api/auth` publicly.
+- **Full session revocation on suspension:** U02 must revoke active sessions when `users.state` becomes `suspended`, in addition to request-time D1 checks.
+- **Mandatory active `domainUserId` enforcement:** U02 must require a provisioned, active `users` row (`domainUserId !== null`) across all real data/business endpoints (tightening the U01 spike allowance).
+- **Separate D1 outage (`503`) from unauthenticated (`401`):** U02 must separate D1/runtime failures (`503`) from missing/invalid session errors (`401`) inside identity resolution instead of collapsing caught errors into `401`.
+- **Non-blocker smoke script cleanup:** Update `scripts/smoke-v1-workers.mjs` in U02 to use an isolated Wrangler state directory (`--persist-to`) rather than deleting `.wrangler` directly.
 - **OpenNext Node.js Middleware Warning:** `src/proxy.ts` triggers OpenNext's experimental Node.js middleware warning; v1 routes bypass `src/proxy.ts` and enforce auth inside routes/DAL directly.
-- **U02 Security Prerequisites:** `/api/auth/[...all]` in U01 has a no-op `sendVerificationEmail` and no Turnstile yet; do **not** expose `/api/auth` publicly on the internet before U02 wires Turnstile, rate limiting, and transactional email delivery.
 - **Docker-less Host:** Legacy `npm test` (`npx supabase start` / pgTAP) cannot execute on this host.
 
 ## 6. Independent QA Verification Steps
