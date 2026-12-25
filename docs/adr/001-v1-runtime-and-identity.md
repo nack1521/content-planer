@@ -186,18 +186,19 @@ The following items are formally transferred out of U01 and become **mandatory a
 
 To run **gridQ** (Content Planner v1) cleanly on **Cloudflare Workers Free ($0/month, 10 ms per-request CPU cap)** without risking CPU timeouts from memory-hard password hashing:
 
-1. **Zero `scrypt` / Password Auth Removed:**
-   - `emailAndPassword` is permanently disabled (`enabled: false`), and all `scrypt` password-hashing code is removed from `src/lib/v1/` (zero `scrypt` references remain).
+1. **Zero `scrypt` / Fail-Closed Password Auth Removal:**
+   - `src/lib/v1/` and the compiled OpenNext Worker bundle (`.open-next/worker.js`) contain zero references to `scrypt`.
+   - `emailAndPassword` is permanently disabled (`enabled: false`) and paired with fail-closed `emailAndPassword.password.{hash,verify}` overrides that throw HTTP `410` (`PASSWORD_AUTH_DISABLED`). This ensures the upstream `@better-auth/utils/password` (`scrypt`) module bundled in the upstream `better-auth@1.7.32` server chunk is unreachable and never invoked at runtime.
    - Legacy password, password-reset, and link-based verification routes under `/api/auth/*` (`/sign-up/*`, `/sign-in/email`, `/forget-password*`, `/reset-password*`, `/email-otp/request-password-reset`, `/email-otp/reset-password`, `/email-otp/check-verification-otp`, `/email-otp/verify-email`, `/verify-email`, `/send-verification-email`) fail closed with HTTP `410` (`PASSWORD_AUTH_DISABLED`) and `Cache-Control: private, no-store`.
 2. **6-Digit Email OTP (`better-auth/plugins` `emailOTP`):**
-   - `otpLength: 6`, `expiresIn: 300` (5 minutes), `allowedAttempts: 5`, `storeOTP: "hashed"` (SHA-256 via Web Crypto — no plaintext OTP stored in D1, `< 1 ms` CPU).
+   - `otpLength: 6`, `expiresIn: 300` (5 minutes), `allowedAttempts: 5`, `storeOTP: "hashed"` (SHA-256 via Web Crypto — no plaintext OTP stored in D1; actual edge CPU time will be measured from Cloudflare Workers Free Preview telemetry).
    - `POST /api/v1/auth/otp/send` (and intercepted `POST /api/auth/email-otp/send-verification-otp`) enforces CSRF/Origin, mass-assignment checks, D1 atomic rate limiting (`otp_send` per-IP + per-email + 60s cooldown), and **server-side Cloudflare Turnstile verification** before generating any OTP or dispatching email.
    - `sendVerificationOTP` explicitly awaits `EmailAdapter.sendOtpEmail(...)`; delivery errors delete any unused OTP verification row and return `503 EMAIL_DELIVERY_FAILED` (`retryable`) without swallowing errors.
    - `POST /api/v1/auth/otp/verify` (and intercepted `POST /api/auth/sign-in/email-otp`) enforces CSRF/Origin, `otp_verify` rate limiting, `/^\d{6}$/` validation, verified-email atomic domain provisioning, and secure session cookies (`HttpOnly`, `SameSite=Lax`, `Secure` on HTTPS).
 3. **Google OAuth + Verified-Email Account Linking:**
    - `socialProviders.google` is enabled only when both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are configured; otherwise `POST /api/v1/auth/google` (and `/api/auth/sign-in/social`) fails closed with `503 PROVIDER_NOT_CONFIGURED`.
    - Strict redirect validation restricts `callbackURL`, `errorCallbackURL`, and `newUserCallbackURL` to same-origin relative paths (`/` non-`//`) or configured `TRUSTED_ORIGINS` (open-redirect prevention).
-   - `account.accountLinking` is enabled with `trustedProviders: ["google"]` and `allowDifferentEmails: false` so Email OTP and Google OAuth for the same verified email share one `auth_user.id` (`auth_subject`), while domain `users` continues to forbid merging distinct `auth_subject`s (`409 CONFLICT`).
+   - `account.accountLinking` is enabled with `trustedProviders: []` and `allowDifferentEmails: false` (`requireLocalEmailVerified` defaults to `true` in `better-auth@1.7.32`), so implicit account linking is permitted only when emails match and email verification is confirmed on both Google (`email_verified === true`) and the local user (`emailVerified === 1`). Linked accounts share one `auth_user.id` (`auth_subject`), while domain `users` continues to forbid merging distinct `auth_subject`s (`409 CONFLICT`).
 4. **Atomic Provisioning & Suspension Safety:**
    - `databaseHooks.session.create.before` and `.after` retain atomic `users.session_epoch` + suspension ABA race protection and run idempotent `provisionVerifiedUserAtomic` on first verified sign-in for both Email OTP and Google OAuth (0 domain rows before verification; fail-closed session deletion on unverified email, `409 CONFLICT`, or `503`).
 
@@ -217,5 +218,5 @@ To run **gridQ** (Content Planner v1) cleanly on **Cloudflare Workers Free ($0/m
 ### 7.3 Updated Gate #2 (Supersedes §6.2 Gate #2)
 
 - **Gate #2 (Amended — Zero `scrypt` & Workers Free CPU Budget):**
-  - Verify via static check (`grep`) that zero `scrypt` password-hashing code remains in `src/lib/v1/`.
-  - On the deployed Preview Worker (`gridq-dev`, Cloudflare Workers Free plan), verify that passwordless Email OTP (`storeOTP: "hashed"` SHA-256) and Google OAuth flows execute comfortably within the **10 ms per-request CPU cap** alongside real Resend email delivery and Turnstile verification.
+  - Verify via static checks (`grep`) that zero `scrypt` references exist in `src/lib/v1/` and `.open-next/worker.js`, and verify via automated tests that `emailAndPassword.enabled = false` paired with fail-closed `emailAndPassword.password.{hash,verify}` (`410 PASSWORD_AUTH_DISABLED`) renders the upstream `@better-auth/utils/password` (`scrypt`) module bundled inside the `better-auth@1.7.32` server chunk unreachable and unused at runtime.
+  - On the deployed Preview Worker (`gridq-dev.costudio.live`, Cloudflare Workers Free plan), verify actual Cloudflare Workers Free telemetry confirms per-request CPU time stays within the **10 ms CPU cap**. Per Nack's 2026-12-25 rollout approval, initial Preview validation runs **Email OTP via Resend + Turnstile first**, while Google OAuth remains fail-closed (`503 PROVIDER_NOT_CONFIGURED`) until `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are added in a subsequent step.

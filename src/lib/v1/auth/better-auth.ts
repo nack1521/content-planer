@@ -103,7 +103,11 @@ export function createV1Auth(
       modelName: "auth_account",
       accountLinking: {
         enabled: true,
-        trustedProviders: ["google"],
+        // Keep trustedProviders empty so Better Auth never bypasses IdP email_verified checks.
+        // Combined with requireLocalEmailVerified (default: true in better-auth@1.7.32) and
+        // allowDifferentEmails: false, implicit linking requires identical emails verified on
+        // both Google (email_verified === true) and the local auth_user (emailVerified === 1).
+        trustedProviders: [],
         allowDifferentEmails: false,
       },
     },
@@ -112,6 +116,22 @@ export function createV1Auth(
     },
     emailAndPassword: {
       enabled: false,
+      // Fail-closed password hasher/verifier override ensures the upstream @better-auth/utils/password
+      // memory-hard KDF is unreachable and never invoked on Cloudflare Workers Free (10 ms CPU cap).
+      password: {
+        hash: async () => {
+          throw APIError.from("GONE", {
+            code: "PASSWORD_AUTH_DISABLED",
+            message: "Password authentication is disabled",
+          });
+        },
+        verify: async () => {
+          throw APIError.from("GONE", {
+            code: "PASSWORD_AUTH_DISABLED",
+            message: "Password authentication is disabled",
+          });
+        },
+      },
     },
     ...(hasGoogleProvider
       ? {

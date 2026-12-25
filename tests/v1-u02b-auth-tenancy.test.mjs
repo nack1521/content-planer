@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
+import { APIError } from "better-auth/api";
 import { getPlatformProxy } from "wrangler";
 import * as authCatchAllRoute from "@/app/api/auth/[...all]/route";
 import * as authGoogleRoute from "@/app/api/v1/auth/google/route";
@@ -334,6 +335,24 @@ describe("U02b — Passwordless Email OTP, Turnstile, Disabled Password Routes &
     assert.equal(resetOtpTypeRes.status, 410);
     assertPrivateNoStore(resetOtpTypeRes, "otp/send forget-password");
     assert.equal((await resetOtpTypeRes.json()).code, "PASSWORD_AUTH_DISABLED");
+
+    // Fail-closed password hashing guard: Better Auth context password.hash/verify must reject with 410 PASSWORD_AUTH_DISABLED
+    const auth = createV1Auth(bindings);
+    const authCtx = await auth.$context;
+    await assert.rejects(
+      () => authCtx.password.hash("Password!2026"),
+      (err) =>
+        err instanceof APIError &&
+        err.statusCode === 410 &&
+        err.body?.code === "PASSWORD_AUTH_DISABLED"
+    );
+    await assert.rejects(
+      () => authCtx.password.verify({ hash: "a:b", password: "Password!2026" }),
+      (err) =>
+        err instanceof APIError &&
+        err.statusCode === 410 &&
+        err.body?.code === "PASSWORD_AUTH_DISABLED"
+    );
   });
 
   it("enforces Turnstile BEFORE creating OTP or emailing on both /api/v1/auth/otp/send and /api/auth/email-otp/send-verification-otp", async () => {
@@ -1095,6 +1114,22 @@ describe("U02b — Google OAuth (Unconfigured Fail-Closed, Open Redirect Guard, 
         return callbackRes;
       }
 
+      // Helper to verify no Better Auth session cookie was emitted on a rejected OAuth callback
+      function assertNoSessionSetCookie(response, label) {
+        const setCookies = response.headers.getSetCookie
+          ? response.headers.getSetCookie()
+          : [];
+        const sessionCookies = setCookies.filter((header) =>
+          /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=/i.test(header) &&
+          !/Max-Age=0/i.test(header)
+        );
+        assert.equal(
+          sessionCookies.length,
+          0,
+          `Expected no session Set-Cookie on ${label}, got: ${JSON.stringify(setCookies)}`
+        );
+      }
+
       // (a) First-time verified Google user -> 302 to /v1/planner + Set-Cookie + atomic Personal workspace provisioned
       const newGoogleEmail = "google-first@example.test";
       const cbOk = await runGoogleOAuthFlow({
@@ -1121,8 +1156,62 @@ describe("U02b — Google OAuth (Unconfigured Fail-Closed, Open Redirect Guard, 
         .first();
       assert.equal(googlePersonalWs.cnt, 1);
 
-      // (b) Verified-email account linking: existing Email OTP user signs in via Google OAuth
-      //     with the same verified email -> shares identical auth_user.id (auth_subject) & domain user
+      // (b) Existing verified gridQ user (Email OTP) + Google OAuth callback with SAME email
+      //     and email_verified: false -> MUST fail closed (no link, no session cookie, 0 new sessions)
+      const victimEmail = "victim-verified-otp@example.test";
+      const victimOtpUser = await signInWithOtp({
+        email: victimEmail,
+        name: "Verified Victim",
+        ip: "203.0.113.175",
+      });
+      const victimSessionsBefore = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM auth_session WHERE userId = ?")
+        .bind(victimOtpUser.authUserId)
+        .first();
+      assert.equal(victimSessionsBefore.cnt, 1);
+
+      const cbHijackUnverified = await runGoogleOAuthFlow({
+        sub: "google-sub-hijack-unverified",
+        email: victimEmail,
+        name: "Unverified Attacker",
+        emailVerified: false,
+      });
+      assert.equal(cbHijackUnverified.status, 302);
+      assert.match(
+        cbHijackUnverified.headers.get("location") ?? "",
+        /\/v1\/login\?error=/
+      );
+      assertNoSessionSetCookie(
+        cbHijackUnverified,
+        "google callback email_verified=false against verified user"
+      );
+
+      const hijackLinkedBySub = await db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM auth_account WHERE providerId = 'google' AND accountId = ?"
+        )
+        .bind("google-sub-hijack-unverified")
+        .first();
+      assert.equal(hijackLinkedBySub.cnt, 0);
+
+      const hijackLinkedByVictim = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM auth_account WHERE userId = ?")
+        .bind(victimOtpUser.authUserId)
+        .first();
+      assert.equal(hijackLinkedByVictim.cnt, 0);
+
+      const victimSessionsAfter = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM auth_session WHERE userId = ?")
+        .bind(victimOtpUser.authUserId)
+        .first();
+      assert.equal(
+        victimSessionsAfter.cnt,
+        victimSessionsBefore.cnt,
+        "Expected 0 new auth_session rows for victim after unverified Google callback"
+      );
+
+      // (c) Verified-email account linking: existing Email OTP user signs in via Google OAuth
+      //     with the same verified email (email_verified: true) -> shares identical auth_user.id & users.id
       const linkedEmail = "linked-otp-google@example.test";
       const otpUser = await signInWithOtp({
         email: linkedEmail,
@@ -1163,7 +1252,56 @@ describe("U02b — Google OAuth (Unconfigured Fail-Closed, Open Redirect Guard, 
         .first();
       assert.equal(linkedUsersCount.cnt, 1);
 
-      // (c) Unverified Google email -> fail closed: 0 auth_session, 0 users, 0 workspaces
+      // (d) Pre-existing UNVERIFIED local auth_user (emailVerified = 0) + Google OAuth callback
+      //     with email_verified: true -> MUST fail closed (0 auth_account, 0 auth_session, 0 domain users)
+      const unverifiedLocalEmail = "preseeded-unverified-local@example.test";
+      const unverifiedLocalAuthId = `auth-unverified-local-${randomUUID()}`;
+      const seededIso = new Date().toISOString();
+      await db
+        .prepare(
+          `INSERT INTO auth_user (id, name, email, emailVerified, createdAt, updatedAt)
+           VALUES (?, 'Unverified Local Preseed', ?, 0, ?, ?)`
+        )
+        .bind(unverifiedLocalAuthId, unverifiedLocalEmail, seededIso, seededIso)
+        .run();
+
+      const cbPreseededLocal = await runGoogleOAuthFlow({
+        sub: "google-sub-preseeded-004",
+        email: unverifiedLocalEmail,
+        name: "Verified Google User",
+        emailVerified: true,
+      });
+      assert.equal(cbPreseededLocal.status, 302);
+      assert.match(
+        cbPreseededLocal.headers.get("location") ?? "",
+        /\/v1\/login\?error=/
+      );
+      assertNoSessionSetCookie(
+        cbPreseededLocal,
+        "google callback against unverified local auth_user"
+      );
+
+      const preseededLinkedAccounts = await db
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM auth_account WHERE userId = ? OR (providerId = 'google' AND accountId = ?)"
+        )
+        .bind(unverifiedLocalAuthId, "google-sub-preseeded-004")
+        .first();
+      assert.equal(preseededLinkedAccounts.cnt, 0);
+
+      const preseededSessions = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM auth_session WHERE userId = ?")
+        .bind(unverifiedLocalAuthId)
+        .first();
+      assert.equal(preseededSessions.cnt, 0);
+
+      const preseededDomainUsers = await db
+        .prepare("SELECT COUNT(*) AS cnt FROM users WHERE email_normalized = ?")
+        .bind(unverifiedLocalEmail)
+        .first();
+      assert.equal(preseededDomainUsers.cnt, 0);
+
+      // (e) Fresh unverified Google email (no prior local row) -> fail closed: 0 auth_session, 0 users
       const unverifiedGoogleEmail = "google-unverified@example.test";
       const cbUnverified = await runGoogleOAuthFlow({
         sub: "google-sub-unverified-003",
@@ -1173,6 +1311,7 @@ describe("U02b — Google OAuth (Unconfigured Fail-Closed, Open Redirect Guard, 
       });
       assert.equal(cbUnverified.status, 302);
       assert.match(cbUnverified.headers.get("location") ?? "", /\/v1\/login\?error=/);
+      assertNoSessionSetCookie(cbUnverified, "fresh unverified google callback");
       const unverifiedSessions = await db
         .prepare(
           `SELECT COUNT(*) AS cnt FROM auth_session s
