@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { validateRuntimeBindings } from "../src/lib/v1/runtime/cloudflare.ts";
+import {
+  isHttpsUrl,
+  validateRuntimeBindings,
+} from "../src/lib/v1/runtime/cloudflare.ts";
 
 function createValidEnv() {
   return {
@@ -156,7 +159,59 @@ test("validateRuntimeBindings fails closed on http:// URLs or TRUSTED_ORIGINS ou
       true,
       `Expected https:// config to pass for CP_ENV=${String(cpEnv)}`
     );
+
+    // Uppercase / mixed-case HTTP:// must still fail closed outside local/test
+    const upperHttpAuthEnv = {
+      ...createValidEnv(),
+      CP_ENV: cpEnv,
+      BETTER_AUTH_URL: "HTTP://Preview.Example.COM",
+    };
+    const res5 = validateRuntimeBindings(upperHttpAuthEnv);
+    assert.equal(res5.ok, false);
+    if (!res5.ok) {
+      assert.equal(res5.code, "RUNTIME_BINDING_MISSING");
+      assert.ok(res5.missing.includes("BETTER_AUTH_URL"));
+    }
+
+    const upperHttpTrustedOriginEnv = {
+      ...createValidEnv(),
+      CP_ENV: cpEnv,
+      BETTER_AUTH_URL: "HTTPS://Preview.Example.COM",
+      TRUSTED_ORIGINS: "HTTPS://App.Example.COM,HtTp://Insecure.Example.COM",
+    };
+    const res6 = validateRuntimeBindings(upperHttpTrustedOriginEnv);
+    assert.equal(res6.ok, false);
+    if (!res6.ok) {
+      assert.ok(res6.missing.includes("TRUSTED_ORIGINS"));
+    }
+
+    // Uppercase / mixed-case HTTPS:// passes and is normalized to canonical lowercase scheme & host
+    const upperHttpsEnv = {
+      ...createValidEnv(),
+      CP_ENV: cpEnv,
+      BETTER_AUTH_URL: "HTTPS://Preview.Example.COM/App/Auth/",
+      TRUSTED_ORIGINS: "HTTPS://App.Example.COM/ignored, HtTpS://Admin.Example.COM:8443/",
+    };
+    const res7 = validateRuntimeBindings(upperHttpsEnv);
+    assert.equal(res7.ok, true);
+    if (res7.ok) {
+      assert.equal(
+        res7.bindings.betterAuthUrl,
+        "https://preview.example.com/App/Auth"
+      );
+      assert.deepEqual(res7.bindings.trustedOrigins, [
+        "https://preview.example.com",
+        "https://app.example.com",
+        "https://admin.example.com:8443",
+      ]);
+      assert.equal(isHttpsUrl(res7.bindings.betterAuthUrl), true);
+    }
   }
+
+  assert.equal(isHttpsUrl("HTTPS://Preview.Example.COM"), true);
+  assert.equal(isHttpsUrl("HtTpS://Preview.Example.COM:8443/path"), true);
+  assert.equal(isHttpsUrl("HTTP://Preview.Example.COM"), false);
+  assert.equal(isHttpsUrl("not-a-url"), false);
 });
 
 test("v1 proxy bypass isolates /v1, /api/v1, and /api/auth from v0 Supabase proxy", () => {

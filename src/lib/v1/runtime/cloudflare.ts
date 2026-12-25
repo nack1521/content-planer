@@ -51,21 +51,33 @@ function hasR2Shape(value: unknown): value is R2Bucket {
   );
 }
 
-function isValidRuntimeUrl(
+export function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value.trim()).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export function normalizeRuntimeUrl(
   value: unknown,
   requireHttps: boolean
-): value is string {
+): string | null {
   if (typeof value !== "string" || value.trim().length === 0) {
-    return false;
+    return null;
   }
   try {
     const parsed = new URL(value.trim());
-    if (requireHttps) {
-      return parsed.protocol === "https:";
+    const protocolAllowed = requireHttps
+      ? parsed.protocol === "https:"
+      : parsed.protocol === "http:" || parsed.protocol === "https:";
+    if (!protocolAllowed) {
+      return null;
     }
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
+    const normalizedPath = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${normalizedPath}`;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -169,14 +181,18 @@ export function validateRuntimeBindings(
   if (!isValidAuthSecret(env.BETTER_AUTH_SECRET)) {
     missing.push("BETTER_AUTH_SECRET");
   }
-  if (!isValidRuntimeUrl(env.BETTER_AUTH_URL, requireHttps)) {
+  const normalizedBetterAuthUrl = normalizeRuntimeUrl(
+    env.BETTER_AUTH_URL,
+    requireHttps
+  );
+  if (!normalizedBetterAuthUrl) {
     missing.push("BETTER_AUTH_URL");
   }
 
   let parsedOrigins: string[] = [];
-  if (!missing.includes("BETTER_AUTH_URL")) {
+  if (normalizedBetterAuthUrl) {
     const originsResult = parseTrustedOrigins(
-      env.BETTER_AUTH_URL as string,
+      normalizedBetterAuthUrl,
       env.TRUSTED_ORIGINS,
       requireHttps
     );
@@ -207,7 +223,7 @@ export function validateRuntimeBindings(
       flagsKv: env.FLAGS_KV as KVNamespace,
       mediaBucket: env.MEDIA_BUCKET as R2Bucket,
       betterAuthSecret: env.BETTER_AUTH_SECRET as string,
-      betterAuthUrl: (env.BETTER_AUTH_URL as string).trim(),
+      betterAuthUrl: normalizedBetterAuthUrl as string,
       cpEnv,
       turnstileSecretKey: normalizeOptionalSecret(env.TURNSTILE_SECRET_KEY),
       resendApiKey: normalizeOptionalSecret(env.RESEND_API_KEY),

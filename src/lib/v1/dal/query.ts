@@ -108,6 +108,7 @@ export function resolveSortSpec(
 export interface SignedCursorPayload {
   v: 1;
   ws: string;
+  res?: string;
   sf: string;
   sd: SortDirection;
   sv: string | number | null;
@@ -123,6 +124,7 @@ function signCursorPayload(secret: string, encodedPayload: string): string {
 export function encodeSignedCursor(
   scope: Scope,
   params: {
+    resource?: string;
     sortField: string;
     sortDirection: SortDirection;
     sortValue: string | number | null;
@@ -133,6 +135,7 @@ export function encodeSignedCursor(
   const payload: SignedCursorPayload = {
     v: 1,
     ws: scope.workspaceId,
+    ...(params.resource ? { res: params.resource } : {}),
     sf: params.sortField,
     sd: params.sortDirection,
     sv: params.sortValue,
@@ -145,13 +148,14 @@ export function encodeSignedCursor(
 
 /**
  * Verifies HMAC signature, workspace binding, and sort-spec binding of an opaque cursor.
- * Rejects forged, tampered, wrong-sort, or cross-tenant cursors with 422 INVALID_INPUT (SEC28).
+ * Rejects forged, tampered, wrong-sort, wrong-resource, or cross-tenant cursors with 422 INVALID_INPUT (SEC28).
  */
 export function decodeSignedCursor(
   scope: Scope,
   rawCursor: string,
   expectedSortField: string,
-  expectedSortDirection: SortDirection
+  expectedSortDirection: SortDirection,
+  expectedResource?: string
 ): SignedCursorPayload {
   assertValidScope(scope);
   if (typeof rawCursor !== "string" || rawCursor.length === 0 || rawCursor.length > 2048) {
@@ -187,6 +191,8 @@ export function decodeSignedCursor(
     typeof parsed !== "object" ||
     (parsed as SignedCursorPayload).v !== 1 ||
     (parsed as SignedCursorPayload).ws !== scope.workspaceId ||
+    (expectedResource !== undefined &&
+      (parsed as SignedCursorPayload).res !== expectedResource) ||
     (parsed as SignedCursorPayload).sf !== expectedSortField ||
     (parsed as SignedCursorPayload).sd !== expectedSortDirection ||
     typeof (parsed as SignedCursorPayload).id !== "string" ||
@@ -196,6 +202,42 @@ export function decodeSignedCursor(
   }
 
   return parsed as SignedCursorPayload;
+}
+
+function buildKeysetCursorPredicate(
+  scope: Scope,
+  rawCursor: string,
+  sort: ResolvedSort,
+  idColumnSql: string,
+  expectedResource: string
+): { sql: string; bindings: unknown[] } {
+  const decoded = decodeSignedCursor(
+    scope,
+    rawCursor,
+    sort.field,
+    sort.direction,
+    expectedResource
+  );
+  const op = sort.direction === "asc" ? ">" : "<";
+  if (sort.nullable) {
+    if (decoded.sv === null) {
+      return {
+        sql: `(${sort.columnSql} IS NULL AND ${idColumnSql} ${op} ?)`,
+        bindings: [decoded.id],
+      };
+    }
+    return {
+      sql: `((${sort.columnSql} IS NOT NULL AND (${sort.columnSql} ${op} ? OR (${sort.columnSql} = ? AND ${idColumnSql} ${op} ?))) OR ${sort.columnSql} IS NULL)`,
+      bindings: [decoded.sv, decoded.sv, decoded.id],
+    };
+  }
+  if (decoded.sv === null) {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId, "Malformed cursor value");
+  }
+  return {
+    sql: `(${sort.columnSql} ${op} ? OR (${sort.columnSql} = ? AND ${idColumnSql} ${op} ?))`,
+    bindings: [decoded.sv, decoded.sv, decoded.id],
+  };
 }
 
 const ARCHIVABLE_PARENT_TABLES = {
@@ -312,26 +354,15 @@ export async function listScopedContentItems(
   }
 
   if (params?.cursor) {
-    const decoded = decodeSignedCursor(scope, params.cursor, sort.field, sort.direction);
-    const op = sort.direction === "asc" ? ">" : "<";
-    if (sort.nullable) {
-      if (decoded.sv === null) {
-        whereParts.push(`(${sort.columnSql} IS NULL AND c.id ${op} ?)`);
-        bindings.push(decoded.id);
-      } else {
-        whereParts.push(
-          `((${sort.columnSql} IS NOT NULL AND (${sort.columnSql} ${op} ? OR (${sort.columnSql} = ? AND c.id ${op} ?))) OR ${sort.columnSql} IS NULL)`
-        );
-        bindings.push(decoded.sv, decoded.sv, decoded.id);
-      }
-    } else if (decoded.sv === null) {
-      throw new DalError(422, "INVALID_INPUT", scope.requestId, "Malformed cursor value");
-    } else {
-      whereParts.push(
-        `(${sort.columnSql} ${op} ? OR (${sort.columnSql} = ? AND c.id ${op} ?))`
-      );
-      bindings.push(decoded.sv, decoded.sv, decoded.id);
-    }
+    const predicate = buildKeysetCursorPredicate(
+      scope,
+      params.cursor,
+      sort,
+      "c.id",
+      "content_items"
+    );
+    whereParts.push(predicate.sql);
+    bindings.push(...predicate.bindings);
   }
 
   const sql = `
@@ -370,6 +401,7 @@ export async function listScopedContentItems(
             ? last.title
             : last.status;
     nextCursor = encodeSignedCursor(scope, {
+      resource: "content_items",
       sortField: sort.field,
       sortDirection: sort.direction,
       sortValue: sortVal,
@@ -391,11 +423,13 @@ export async function listScopedJobs(
   scope: Scope,
   params?: {
     status?: string;
+    includeArchived?: boolean;
     sortField?: string;
     sortDirection?: string;
     limit?: number;
+    cursor?: string;
   }
-): Promise<RoleScopedJobDto[]> {
+): Promise<PaginatedResult<RoleScopedJobDto>> {
   assertValidScope(scope);
   const limit = normalizePageLimit(params?.limit, scope.requestId);
   const sort = resolveSortSpec(
@@ -407,12 +441,28 @@ export async function listScopedJobs(
     scope.requestId
   );
 
-  const whereParts: string[] = ["j.workspace_id = ?", "j.archived_at IS NULL"];
+  const whereParts: string[] = ["j.workspace_id = ?"];
   const bindings: unknown[] = [scope.workspaceId];
+
+  if (!params?.includeArchived) {
+    whereParts.push("j.archived_at IS NULL");
+  }
 
   if (params?.status) {
     whereParts.push("j.status = ?");
     bindings.push(params.status);
+  }
+
+  if (params?.cursor) {
+    const predicate = buildKeysetCursorPredicate(
+      scope,
+      params.cursor,
+      sort,
+      "j.id",
+      "jobs"
+    );
+    whereParts.push(predicate.sql);
+    bindings.push(...predicate.bindings);
   }
 
   let sql: string;
@@ -430,7 +480,7 @@ export async function listScopedJobs(
       LIMIT ?
     `;
     bindings.unshift(scope.userId);
-    bindings.push(limit);
+    bindings.push(limit + 1);
   } else {
     const selectCols =
       scope.role === "viewer" ? JOB_VIEWER_SELECT_SQL : JOB_STAFF_SELECT_SQL;
@@ -441,7 +491,7 @@ export async function listScopedJobs(
       ORDER BY ${sort.orderBySql}
       LIMIT ?
     `;
-    bindings.push(limit);
+    bindings.push(limit + 1);
   }
 
   let rows: RawJobRow[];
@@ -455,7 +505,31 @@ export async function listScopedJobs(
     throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
   }
 
-  return rows.map((row) => projectJobForRole(scope.role, row));
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const items = pageRows.map((row) => projectJobForRole(scope.role, row));
+
+  let nextCursor: string | null = null;
+  if (hasMore && pageRows.length > 0) {
+    const last = pageRows[pageRows.length - 1];
+    const sortVal =
+      sort.field === "created_at"
+        ? last.created_at
+        : sort.field === "deadline_date"
+          ? last.deadline_date
+          : sort.field === "title"
+            ? last.title
+            : last.status;
+    nextCursor = encodeSignedCursor(scope, {
+      resource: "jobs",
+      sortField: sort.field,
+      sortDirection: sort.direction,
+      sortValue: sortVal,
+      id: last.id,
+    });
+  }
+
+  return { items, nextCursor };
 }
 
 export interface CreateContentItemInput {

@@ -1190,9 +1190,15 @@ describe("U02a: Full P1 D1 Schema & Scoped DAL Contract/Security Harness (Real L
     const viewerScope = await resolveScope(fixtures.V.headers(), fixtures.team1, { bindings });
     const kol1Scope = await resolveScope(fixtures.K1.headers(), fixtures.team1, { bindings });
 
-    const ownerJobs = await listScopedJobs(ownerScope);
-    const viewerJobs = await listScopedJobs(viewerScope);
-    const kol1Jobs = await listScopedJobs(kol1Scope);
+    const ownerJobsPage = await listScopedJobs(ownerScope);
+    const viewerJobsPage = await listScopedJobs(viewerScope);
+    const kol1JobsPage = await listScopedJobs(kol1Scope);
+    const ownerJobs = ownerJobsPage.items;
+    const viewerJobs = viewerJobsPage.items;
+    const kol1Jobs = kol1JobsPage.items;
+    assert.equal(ownerJobsPage.nextCursor, null);
+    assert.equal(viewerJobsPage.nextCursor, null);
+    assert.equal(kol1JobsPage.nextCursor, null);
 
     // Owner sees both J1 and J2 with budgetSatang & privateNotes
     assert.equal(ownerJobs.length, 2);
@@ -1467,6 +1473,250 @@ describe("U02a: Full P1 D1 Schema & Scoped DAL Contract/Security Harness (Real L
       .prepare("UPDATE content_items SET assigned_to = ? WHERE workspace_id = ? AND id = ?")
       .bind(fixtures.K1.domainUserId, fixtures.team1, fixtures.c1)
       .run();
+  });
+
+  it("16. Blocker 1 (SEC28): Keyset pagination on listScopedJobs covers duplicate & NULL deadline_date, other sort columns, KOL role, and rejects tampered/cross-tenant/cross-resource cursors", async () => {
+    const jobPaginationWs = await seedWorkspace({
+      kind: "team",
+      name: "Jobs Pagination Matrix Team",
+      ownerUserId: fixtures.A.domainUserId,
+    });
+    const otherWs = await seedWorkspace({
+      kind: "team",
+      name: "Jobs Pagination Other Team",
+      ownerUserId: fixtures.A.domainUserId,
+    });
+    await addMember(jobPaginationWs, fixtures.K1.domainUserId, "kol");
+
+    const ownerScope = await resolveScope(fixtures.A.headers(), jobPaginationWs, { bindings });
+    const otherScope = await resolveScope(fixtures.A.headers(), otherWs, { bindings });
+    const kolScope = await resolveScope(fixtures.K1.headers(), jobPaginationWs, { bindings });
+    const now = Date.now();
+
+    // Seed 9 jobs: 5 non-NULL deadline_dates (including duplicates) + 4 NULL deadline_dates
+    const seededJobs = [
+      { id: "01-job-null-a", code: "JB01", title: "Delta Job", status: "new", deadline: null, assignKol: true },
+      { id: "02-job-date-1", code: "JB02", title: "Alpha Job", status: "accepted", deadline: "2026-12-01", assignKol: true },
+      { id: "03-job-null-b", code: "JB03", title: "Echo Job", status: "needs_info", deadline: null, assignKol: false },
+      { id: "04-job-date-2a", code: "JB04", title: "Bravo Job", status: "accepted", deadline: "2026-12-05", assignKol: true },
+      { id: "05-job-date-2b", code: "JB05", title: "Charlie Job", status: "completed", deadline: "2026-12-05", assignKol: false },
+      { id: "06-job-null-c", code: "JB06", title: "Foxtrot Job", status: "new", deadline: null, assignKol: true },
+      { id: "07-job-date-3", code: "JB07", title: "Golf Job", status: "accepted", deadline: "2026-12-10", assignKol: false },
+      { id: "08-job-date-4", code: "JB08", title: "Hotel Job", status: "completed", deadline: "2026-12-20", assignKol: true },
+      { id: "09-job-null-d", code: "JB09", title: "India Job", status: "needs_info", deadline: null, assignKol: false },
+    ];
+
+    const seedStmts = [];
+    for (let idx = 0; idx < seededJobs.length; idx++) {
+      const item = seededJobs[idx];
+      seedStmts.push(
+        db
+          .prepare(
+            `INSERT INTO jobs (
+               id, workspace_id, code, title, mode, budget_satang, private_notes,
+               status, deadline_date, created_by, created_at, updated_at, version
+             ) VALUES (?, ?, ?, ?, 'online', 250000, 'TOP_SECRET_JOB_NOTE', ?, ?, ?, ?, ?, 1)`
+          )
+          .bind(
+            item.id,
+            jobPaginationWs,
+            item.code,
+            item.title,
+            item.status,
+            item.deadline,
+            fixtures.A.domainUserId,
+            now + idx * 1000,
+            now + idx * 1000
+          )
+      );
+      if (item.assignKol) {
+        seedStmts.push(
+          db
+            .prepare(
+              `INSERT INTO job_assignments (
+                 id, workspace_id, job_id, user_id, fee_satang, state,
+                 assigned_by, created_at, updated_at, version
+               ) VALUES (?, ?, ?, ?, 50000, 'active', ?, ?, ?, 1)`
+            )
+            .bind(
+              randomUUID(),
+              jobPaginationWs,
+              item.id,
+              fixtures.K1.domainUserId,
+              fixtures.A.domainUserId,
+              now + idx * 1000,
+              now + idx * 1000
+            )
+        );
+      }
+    }
+    await db.batch(seedStmts);
+
+    const expectedDeadlineAsc = [
+      "02-job-date-1",
+      "04-job-date-2a",
+      "05-job-date-2b",
+      "07-job-date-3",
+      "08-job-date-4",
+      "01-job-null-a",
+      "03-job-null-b",
+      "06-job-null-c",
+      "09-job-null-d",
+    ];
+    const expectedDeadlineDesc = [
+      "08-job-date-4",
+      "07-job-date-3",
+      "05-job-date-2b",
+      "04-job-date-2a",
+      "02-job-date-1",
+      "09-job-null-d",
+      "06-job-null-c",
+      "03-job-null-b",
+      "01-job-null-a",
+    ];
+
+    for (const [direction, expectedOrder] of [
+      ["asc", expectedDeadlineAsc],
+      ["desc", expectedDeadlineDesc],
+    ]) {
+      for (const pageSize of [1, 2, 3, 5]) {
+        const collected = [];
+        let cursor = undefined;
+        let lastNextCursor = "unset";
+        let guard = 0;
+        while (guard < 20) {
+          guard++;
+          const page = await listScopedJobs(ownerScope, {
+            sortField: "deadline_date",
+            sortDirection: direction,
+            limit: pageSize,
+            cursor,
+          });
+          collected.push(...page.items.map((item) => item.id));
+          lastNextCursor = page.nextCursor;
+          if (!page.nextCursor) {
+            break;
+          }
+          cursor = page.nextCursor;
+        }
+        assert.equal(lastNextCursor, null, "Final page must return nextCursor === null");
+        assert.deepEqual(
+          collected,
+          expectedOrder,
+          `listScopedJobs pagination mismatch for deadline_date ${direction} limit=${pageSize}`
+        );
+      }
+    }
+
+    // Other supported sort columns (created_at, title, status) paginate completely without skips or duplicates
+    for (const sortField of ["created_at", "title", "status"]) {
+      for (const direction of ["asc", "desc"]) {
+        const allIds = [];
+        let cursor = undefined;
+        let lastNextCursor = "unset";
+        let guard = 0;
+        while (guard < 20) {
+          guard++;
+          const page = await listScopedJobs(ownerScope, {
+            sortField,
+            sortDirection: direction,
+            limit: 2,
+            cursor,
+          });
+          allIds.push(...page.items.map((j) => j.id));
+          lastNextCursor = page.nextCursor;
+          if (!page.nextCursor) {
+            break;
+          }
+          cursor = page.nextCursor;
+        }
+        assert.equal(lastNextCursor, null);
+        assert.equal(allIds.length, 9, `Expected 9 jobs for ${sortField} ${direction}`);
+        assert.equal(new Set(allIds).size, 9, `Expected zero duplicate jobs for ${sortField} ${direction}`);
+      }
+    }
+
+    // KOL role pagination on deadline_date covers all 5 assigned jobs (non-NULL + NULL) without leaking staff fields
+    const expectedKolAsc = [
+      "02-job-date-1",
+      "04-job-date-2a",
+      "08-job-date-4",
+      "01-job-null-a",
+      "06-job-null-c",
+    ];
+    const kolCollected = [];
+    let kolCursor = undefined;
+    let kolLastCursor = "unset";
+    for (let guard = 0; guard < 10; guard++) {
+      const page = await listScopedJobs(kolScope, {
+        sortField: "deadline_date",
+        sortDirection: "asc",
+        limit: 1,
+        cursor: kolCursor,
+      });
+      for (const job of page.items) {
+        assert.equal("budgetSatang" in job, false);
+        assert.equal("privateNotes" in job, false);
+        assert.equal(job.agreedFeeSatang, 50000);
+      }
+      kolCollected.push(...page.items.map((j) => j.id));
+      kolLastCursor = page.nextCursor;
+      if (!page.nextCursor) {
+        break;
+      }
+      kolCursor = page.nextCursor;
+    }
+    assert.equal(kolLastCursor, null);
+    assert.deepEqual(kolCollected, expectedKolAsc);
+
+    // Tampered, cross-tenant, and cross-resource cursors are rejected with 422 INVALID_INPUT
+    const firstJobPage = await listScopedJobs(ownerScope, {
+      sortField: "created_at",
+      sortDirection: "asc",
+      limit: 1,
+    });
+    assert.ok(firstJobPage.nextCursor);
+
+    await assert.rejects(
+      () =>
+        listScopedJobs(ownerScope, {
+          sortField: "created_at",
+          sortDirection: "asc",
+          limit: 1,
+          cursor: `${firstJobPage.nextCursor}tampered`,
+        }),
+      (err) => err instanceof DalError && err.status === 422 && err.code === "INVALID_INPUT"
+    );
+
+    await assert.rejects(
+      () =>
+        listScopedJobs(otherScope, {
+          sortField: "created_at",
+          sortDirection: "asc",
+          limit: 1,
+          cursor: firstJobPage.nextCursor,
+        }),
+      (err) => err instanceof DalError && err.status === 422 && err.code === "INVALID_INPUT"
+    );
+
+    // Cross-resource cursor (content_items cursor replayed on listScopedJobs) -> 422
+    const team1Scope = await resolveScope(fixtures.A.headers(), fixtures.team1, { bindings });
+    const contentPage = await listScopedContentItems(team1Scope, {
+      sortField: "created_at",
+      sortDirection: "asc",
+      limit: 1,
+    });
+    assert.ok(contentPage.nextCursor);
+    await assert.rejects(
+      () =>
+        listScopedJobs(team1Scope, {
+          sortField: "created_at",
+          sortDirection: "asc",
+          limit: 1,
+          cursor: contentPage.nextCursor,
+        }),
+      (err) => err instanceof DalError && err.status === 422 && err.code === "INVALID_INPUT"
+    );
   });
 
   it("15. Blocker 6 (SEC01): Suspended user with an in-flight pre-suspend Scope commits 0 mutations", async () => {

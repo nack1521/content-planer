@@ -1685,4 +1685,96 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
       assert.equal((await res.json()).code, "CSRF_ORIGIN_DENIED");
     }
   });
+
+  it("normalizes uppercase/mixed-case HTTPS:// runtime URLs and enforces Secure cookies on Set-Cookie while rejecting HTTP:// outside local/test (Blocker 2)", async () => {
+    // 1) Uppercase HTTP:// fails closed in preview/production/unset CP_ENV
+    for (const cpEnv of ["preview", "production", undefined]) {
+      const badHttp = validateRuntimeBindings({
+        DB: proxy.env.DB,
+        FLAGS_KV: proxy.env.FLAGS_KV,
+        MEDIA_BUCKET: proxy.env.MEDIA_BUCKET,
+        BETTER_AUTH_SECRET: bindings.betterAuthSecret,
+        BETTER_AUTH_URL: "HTTP://Preview.Example.COM",
+        CP_ENV: cpEnv,
+      });
+      assert.equal(badHttp.ok, false);
+      if (!badHttp.ok) {
+        assert.ok(badHttp.missing.includes("BETTER_AUTH_URL"));
+      }
+    }
+
+    // 2) Uppercase/mixed-case HTTPS:// passes validation and normalizes betterAuthUrl & trustedOrigins
+    const validated = validateRuntimeBindings({
+      DB: proxy.env.DB,
+      FLAGS_KV: proxy.env.FLAGS_KV,
+      MEDIA_BUCKET: proxy.env.MEDIA_BUCKET,
+      BETTER_AUTH_SECRET: bindings.betterAuthSecret,
+      BETTER_AUTH_URL: "HTTPS://Preview.Example.COM/",
+      TRUSTED_ORIGINS: "HtTpS://App.Example.COM/extra",
+      CP_ENV: "preview",
+    });
+    assert.equal(validated.ok, true);
+    if (!validated.ok) {
+      throw new Error("Expected uppercase HTTPS bindings to validate");
+    }
+    assert.equal(validated.bindings.betterAuthUrl, "https://preview.example.com");
+    assert.deepEqual(validated.bindings.trustedOrigins, [
+      "https://preview.example.com",
+      "https://app.example.com",
+    ]);
+
+    // 3) Sign in against createV1Auth with BOTH normalized bindings AND raw mixed-case HTTPS:// URL
+    //    and assert every issued session Set-Cookie carries Secure + HttpOnly
+    const user = await signupVerifyAndSignIn({
+      email: "https-case-cookie@example.test",
+      name: "HTTPS Case Cookie User",
+      ip: "203.0.113.190",
+    });
+
+    const authConfigs = [
+      { label: "validated-normalized", cfg: validated.bindings },
+      {
+        label: "direct-mixed-case-https",
+        cfg: {
+          ...validated.bindings,
+          betterAuthUrl: "HtTpS://Preview.Example.COM",
+          trustedOrigins: ["HTTPS://Preview.Example.COM"],
+        },
+      },
+    ];
+
+    for (const { label, cfg } of authConfigs) {
+      const httpsAuth = createV1Auth(cfg);
+      const signInRes = await httpsAuth.handler(
+        new Request("https://preview.example.com/api/auth/sign-in/email", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://preview.example.com",
+          },
+          body: JSON.stringify({
+            email: user.email,
+            password: user.password,
+          }),
+        })
+      );
+      assert.equal(signInRes.status, 200, `HTTPS sign-in failed (${label})`);
+      const setCookies = signInRes.headers.getSetCookie
+        ? signInRes.headers.getSetCookie()
+        : [];
+      assert.ok(setCookies.length > 0, `Expected Set-Cookie headers (${label})`);
+      for (const cookieHeader of setCookies) {
+        assert.match(
+          cookieHeader,
+          /;\s*Secure(?:;|$)/i,
+          `Expected Secure flag on Set-Cookie (${label}): ${cookieHeader}`
+        );
+        assert.match(
+          cookieHeader,
+          /;\s*HttpOnly(?:;|$)/i,
+          `Expected HttpOnly flag on Set-Cookie (${label}): ${cookieHeader}`
+        );
+      }
+    }
+  });
 });

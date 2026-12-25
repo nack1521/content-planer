@@ -1,7 +1,11 @@
 import { randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { betterAuth } from "better-auth";
 import { APIError } from "better-auth/api";
-import type { V1RuntimeBindings } from "@/lib/v1/runtime/cloudflare";
+import {
+  isHttpsUrl,
+  normalizeRuntimeUrl,
+  type V1RuntimeBindings,
+} from "@/lib/v1/runtime/cloudflare";
 
 // Native node:crypto scrypt under Workers nodejs_compat avoids slow pure-JS hashing.
 const SCRYPT_KEYLEN = 64;
@@ -75,12 +79,15 @@ async function readDomainUserStateAndEpoch(
  * Do not cache instances across requests because Workers bindings are request-scoped.
  */
 export function createV1Auth(bindings: V1RuntimeBindings) {
-  const baseOrigin = new URL(bindings.betterAuthUrl).origin;
+  const normalizedBaseUrl =
+    normalizeRuntimeUrl(bindings.betterAuthUrl, false) ??
+    bindings.betterAuthUrl.trim();
+  const baseOrigin = new URL(normalizedBaseUrl).origin;
   const trustedOrigins =
     bindings.trustedOrigins && bindings.trustedOrigins.length > 0
-      ? bindings.trustedOrigins
+      ? bindings.trustedOrigins.map((origin) => new URL(origin.trim()).origin)
       : [baseOrigin];
-  const useSecureCookies = bindings.betterAuthUrl.startsWith("https://");
+  const useSecureCookies = isHttpsUrl(normalizedBaseUrl);
   const observedEpochByToken = new Map<string, number | null>();
 
   return betterAuth({
@@ -88,7 +95,7 @@ export function createV1Auth(bindings: V1RuntimeBindings) {
     // and disables interactive transactions automatically.
     database: bindings.db as unknown as Parameters<typeof betterAuth>[0]["database"],
     secret: bindings.betterAuthSecret,
-    baseURL: bindings.betterAuthUrl,
+    baseURL: normalizedBaseUrl,
     trustedOrigins,
     user: {
       modelName: "auth_user",
