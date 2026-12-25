@@ -3,9 +3,14 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import type { V1LoginPageState } from "@/lib/v1/auth/login-page";
+
+export type LoginLocale = "th" | "en";
 
 const TURNSTILE_SCRIPT_SRC =
   "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+
+const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface TurnstileRenderOptions {
   sitekey: string;
@@ -103,82 +108,239 @@ function generateLocalMockTurnstileToken(): string {
   return `mock-turnstile-ok-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const LOGIN_COPY: Record<
+  LoginLocale,
+  {
+    languageGroupLabel: string;
+    headingSignIn: string;
+    headingAuthenticated: string;
+    headingUnavailable: string;
+    unavailableMessage: (code: string) => string;
+    signedInAs: string;
+    verifiedMessage: string;
+    continueLabel: string;
+    signOut: string;
+    signingOut: string;
+    emailLabel: string;
+    emailPlaceholder: string;
+    sendCode: string;
+    sendingCode: string;
+    turnstileUnconfigured: string;
+    turnstileAriaLabel: string;
+    turnstileWidgetError: string;
+    localMockLabel: string;
+    localMockGenerate: string;
+    codeSentPrefix: string;
+    codeExpires: (minutes: number) => string;
+    changeEmail: string;
+    otpLabel: string;
+    displayNameLabel: string;
+    displayNamePlaceholder: string;
+    verifyCode: string;
+    verifyingCode: string;
+    googleContinue: string;
+    googleRedirecting: string;
+    googleDisabled: string;
+  }
+> = {
+  th: {
+    languageGroupLabel: "เลือกภาษา",
+    headingSignIn: "เข้าสู่ระบบ",
+    headingAuthenticated: "เข้าสู่ระบบอยู่แล้ว",
+    headingUnavailable: "เข้าสู่ระบบไม่ได้ชั่วคราว",
+    unavailableMessage: (code: string) =>
+      `ระบบยังไม่พร้อมให้บริการในขณะนี้ (${code})`,
+    signedInAs: "บัญชีที่ใช้งาน",
+    verifiedMessage: "ยืนยันตัวตนสำเร็จแล้ว",
+    continueLabel: "ดำเนินการต่อ",
+    signOut: "ออกจากระบบ",
+    signingOut: "กำลังออกจากระบบ...",
+    emailLabel: "อีเมล",
+    emailPlaceholder: "you@example.com",
+    sendCode: "ส่งรหัส 6 หลัก",
+    sendingCode: "กำลังส่งรหัส...",
+    turnstileUnconfigured:
+      "ยังไม่ได้ตั้งค่าการยืนยันตัวตน จึงปิดการส่งรหัสชั่วคราว",
+    turnstileAriaLabel: "การยืนยันตัวตน Cloudflare Turnstile",
+    turnstileWidgetError:
+      "โหลดตัวตรวจสอบไม่สำเร็จ กรุณารีเฟรชหน้าแล้วลองใหม่",
+    localMockLabel: "โทเค็นทดสอบในเครื่อง",
+    localMockGenerate: "สร้างโทเค็น",
+    codeSentPrefix: "ส่งรหัสไปที่",
+    codeExpires: (minutes: number) => `หมดอายุใน ${minutes} นาที`,
+    changeEmail: "เปลี่ยนอีเมล",
+    otpLabel: "รหัส 6 หลัก",
+    displayNameLabel: "ชื่อที่แสดง (ไม่บังคับ)",
+    displayNamePlaceholder: "ชื่อของคุณ",
+    verifyCode: "ยืนยันรหัส",
+    verifyingCode: "กำลังยืนยัน...",
+    googleContinue: "เข้าสู่ระบบด้วย Google",
+    googleRedirecting: "กำลังเชื่อมต่อ Google...",
+    googleDisabled: "Google ยังไม่เปิดใช้งาน",
+  },
+  en: {
+    languageGroupLabel: "Language",
+    headingSignIn: "Sign in",
+    headingAuthenticated: "Already signed in",
+    headingUnavailable: "Sign-in unavailable",
+    unavailableMessage: (code: string) =>
+      `Authentication is temporarily unavailable (${code}).`,
+    signedInAs: "Signed in as",
+    verifiedMessage: "Verification complete.",
+    continueLabel: "Continue",
+    signOut: "Sign out",
+    signingOut: "Signing out...",
+    emailLabel: "Email",
+    emailPlaceholder: "you@example.com",
+    sendCode: "Send 6-digit code",
+    sendingCode: "Sending code...",
+    turnstileUnconfigured:
+      "Verification is not configured. Sending codes is disabled.",
+    turnstileAriaLabel: "Cloudflare Turnstile verification",
+    turnstileWidgetError:
+      "Failed to load verification. Reload the page and try again.",
+    localMockLabel: "Local mock token",
+    localMockGenerate: "Generate token",
+    codeSentPrefix: "Code sent to",
+    codeExpires: (minutes: number) => `Expires in ${minutes} min`,
+    changeEmail: "Change email",
+    otpLabel: "6-digit code",
+    displayNameLabel: "Display name (optional)",
+    displayNamePlaceholder: "Your name",
+    verifyCode: "Verify code",
+    verifyingCode: "Verifying...",
+    googleContinue: "Continue with Google",
+    googleRedirecting: "Redirecting to Google...",
+    googleDisabled: "Google sign-in unavailable",
+  },
+};
+
 const ERROR_MESSAGES: Record<string, { th: string; en: string }> = {
   TURNSTILE_FAILED: {
-    th: "การยืนยันตัวตนป้องกันบอตไม่ผ่านหรือหมดอายุ กรุณาลองใหม่อีกครั้ง",
-    en: "Bot verification failed or expired. Please complete Turnstile again.",
+    th: "การยืนยันตัวตนไม่ผ่านหรือหมดอายุ กรุณาลองใหม่",
+    en: "Verification failed or expired. Complete the check again.",
   },
   RATE_LIMITED: {
-    th: "คุณทำรายการบ่อยเกินไป กรุณารอสักครู่ (อย่างน้อย 60 วินาที) แล้วลองใหม่",
-    en: "Too many requests. Please wait a moment (at least 60 seconds) and try again.",
+    th: "ทำรายการบ่อยเกินไป กรุณารออย่างน้อย 60 วินาทีแล้วลองใหม่",
+    en: "Too many requests. Wait at least 60 seconds and try again.",
   },
   EMAIL_DELIVERY_FAILED: {
-    th: "ไม่สามารถส่งอีเมลรหัส OTP ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง",
-    en: "Unable to deliver the OTP email right now. Please try again shortly.",
+    th: "ส่งอีเมลรหัสยืนยันไม่สำเร็จ กรุณาลองใหม่ในอีกสักครู่",
+    en: "Could not send the verification email. Try again shortly.",
   },
   INVALID_OTP: {
-    th: "รหัส OTP 6 หลักไม่ถูกต้อง กรุณาตรวจสอบและกรอกใหม่",
-    en: "The 6-digit OTP code is invalid. Please check your email and try again.",
+    th: "รหัส 6 หลักไม่ถูกต้อง กรุณาตรวจสอบและกรอกใหม่",
+    en: "The 6-digit code is incorrect. Check your email and try again.",
   },
   OTP_EXPIRED: {
-    th: "รหัส OTP หมดอายุแล้ว กรุณากดขอรหัสใหม่",
-    en: "Your OTP code has expired. Please request a new code.",
+    th: "รหัส 6 หลักหมดอายุแล้ว กรุณาขอรหัสใหม่",
+    en: "This code has expired. Request a new code.",
   },
   TOO_MANY_ATTEMPTS: {
-    th: "กรอกรหัสผิดเกินจำนวนครั้งที่กำหนด กรุณาขอรหัส OTP ใหม่",
-    en: "Too many incorrect attempts. Please request a new OTP code.",
+    th: "กรอกรหัสผิดเกินจำนวนครั้งที่กำหนด กรุณาขอรหัสใหม่",
+    en: "Too many incorrect attempts. Request a new code.",
   },
   USER_SUSPENDED: {
     th: "บัญชีนี้ถูกระงับการใช้งาน ไม่สามารถเข้าสู่ระบบได้",
     en: "This account is suspended and cannot sign in.",
   },
   EMAIL_UNVERIFIED: {
-    th: "อีเมลนี้ยังไม่ได้รับการยืนยัน กรุณาเข้าสู่ระบบด้วยรหัส OTP",
-    en: "This email is not verified. Please sign in using Email OTP.",
+    th: "อีเมลนี้ยังไม่ได้ยืนยัน กรุณาเข้าสู่ระบบด้วยรหัส 6 หลัก",
+    en: "This email is not verified. Sign in with a 6-digit code.",
   },
   CONFLICT: {
     th: "พบข้อมูลบัญชีซ้ำซ้อนสำหรับอีเมลนี้ กรุณาติดต่อผู้ดูแลระบบ",
-    en: "An account conflict occurred for this email. Please contact support.",
+    en: "An account conflict exists for this email. Contact support.",
   },
   CSRF_ORIGIN_DENIED: {
-    th: "ไม่สามารถยืนยันต้นทางของคำขอได้ กรุณารีเฟรชหน้าแล้วลองใหม่",
-    en: "Request origin check failed. Please refresh the page and try again.",
+    th: "ตรวจสอบต้นทางคำขอไม่ผ่าน กรุณารีเฟรชหน้าแล้วลองใหม่",
+    en: "Request origin check failed. Reload the page and try again.",
   },
   INVALID_INPUT: {
-    th: "ข้อมูลที่กรอกไม่ถูกต้อง กรุณาตรวจสอบอีเมลหรือรหัส 6 หลักอีกครั้ง",
-    en: "Invalid input. Please check your email address or 6-digit code.",
+    th: "ข้อมูลไม่ถูกต้อง กรุณาตรวจสอบอีเมลหรือรหัส 6 หลักอีกครั้ง",
+    en: "Invalid input. Check your email address or 6-digit code.",
   },
   SERVICE_UNAVAILABLE: {
-    th: "ระบบขัดข้องชั่วคราว กรุณาลองใหม่อีกครั้งในอีกสักครู่",
-    en: "Service is temporarily unavailable. Please try again in a moment.",
+    th: "ระบบขัดข้องชั่วคราว กรุณาลองใหม่ในอีกสักครู่",
+    en: "Service is temporarily unavailable. Try again in a moment.",
   },
   PROVIDER_NOT_CONFIGURED: {
-    th: "การเข้าสู่ระบบด้วย Google ยังไม่ได้เปิดใช้งานในสภาพแวดล้อมนี้",
+    th: "Google ยังไม่เปิดใช้งานในสภาพแวดล้อมนี้",
     en: "Google sign-in is not configured in this environment.",
   },
   ACCOUNT_NOT_LINKED: {
-    th: "ไม่สามารถเชื่อมบัญชี Google กับอีเมลนี้ได้ เนื่องจากสถานะการยืนยันอีเมลไม่ครบถ้วน",
-    en: "Unable to link this Google account because verified email ownership could not be confirmed.",
+    th: "ไม่สามารถเชื่อมบัญชี Google กับอีเมลนี้ได้",
+    en: "Could not link this Google account to your email.",
   },
   OAUTH_ERROR: {
-    th: "การเข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
-    en: "Google sign-in did not complete. Please try again.",
+    th: "การเข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณาลองใหม่",
+    en: "Google sign-in did not complete. Try again.",
   },
 };
 
-function getErrorCopy(code: string): { th: string; en: string } {
+function getErrorCopy(code: string, locale: LoginLocale): string {
+  const entry = ERROR_MESSAGES[code];
+  if (entry) {
+    return entry[locale];
+  }
+  return locale === "th"
+    ? `เกิดข้อผิดพลาด (${code}) กรุณาลองใหม่อีกครั้ง`
+    : `Something went wrong (${code}). Try again.`;
+}
+
+function V1CardHeader({
+  locale,
+  onLocaleChange,
+}: {
+  locale: LoginLocale;
+  onLocaleChange: (next: LoginLocale) => void;
+}) {
+  const copy = LOGIN_COPY[locale];
+
   return (
-    ERROR_MESSAGES[code] ?? {
-      th: `เกิดข้อผิดพลาด (${code}) กรุณาลองใหม่อีกครั้ง`,
-      en: `Something went wrong (${code}). Please try again.`,
-    }
+    <header className="flex items-center justify-between gap-4">
+      <span className="text-lg font-semibold tracking-tight text-[#17212F]">
+        grid<span className="text-[#1D4ED8]">Q</span>
+      </span>
+      <div
+        role="group"
+        aria-label={copy.languageGroupLabel}
+        className="inline-flex items-center gap-1.5"
+      >
+        {(["th", "en"] as const).map((option) => {
+          const active = locale === option;
+          return (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onLocaleChange(option)}
+              className={
+                active
+                  ? "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#768396] bg-[#E9EDF3] px-3 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color]"
+                  : "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-transparent bg-transparent px-3 text-sm font-medium text-[#526174] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] hover:text-[#17212F] active:bg-[#E9EDF3]"
+              }
+            >
+              {option.toUpperCase()}
+            </button>
+          );
+        })}
+      </div>
+    </header>
   );
 }
 
-export function V1SignOutButton({ onSignedOut }: { onSignedOut?: () => void }) {
+export function V1SignOutButton({
+  locale = "th",
+  onSignedOut,
+}: {
+  locale?: LoginLocale;
+  onSignedOut?: () => void;
+}) {
   const router = useRouter();
   const [signingOut, setSigningOut] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const copy = LOGIN_COPY[locale];
 
   async function handleSignOut() {
     if (signingOut) {
@@ -212,27 +374,24 @@ export function V1SignOutButton({ onSignedOut }: { onSignedOut?: () => void }) {
     }
   }
 
-  const errCopy = errorCode ? getErrorCopy(errorCode) : null;
+  const errorMessage = errorCode ? getErrorCopy(errorCode, locale) : null;
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       <button
         type="button"
         onClick={handleSignOut}
         disabled={signingOut}
-        className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[#D8DEE8] bg-white px-4 py-2.5 text-sm font-semibold text-[#17212F] transition hover:bg-[#F5F7FA] disabled:opacity-60"
+        className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-[#768396] bg-white px-4 py-2.5 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] active:bg-[#E9EDF3] disabled:border-[#D8DEE8] disabled:bg-[#F7F8FA] disabled:text-[#526174]"
       >
-        {signingOut
-          ? "กำลังออกจากระบบ... / Signing out..."
-          : "ออกจากระบบ / Sign Out"}
+        {signingOut ? copy.signingOut : copy.signOut}
       </button>
-      {errCopy && (
+      {errorMessage && (
         <div
           role="alert"
-          className="rounded-xl border border-[#F1C4C4] bg-[#FFF5F5] p-3 text-xs text-[#8F1D1D]"
+          className="rounded-lg border border-[#C93B3B] bg-[#FFF5F5] px-4 py-3 text-sm text-[#B91C1C]"
         >
-          <p>{errCopy.th}</p>
-          <p className="mt-0.5 text-[#A43A3A]">{errCopy.en}</p>
+          {errorMessage}
         </div>
       )}
     </div>
@@ -245,6 +404,7 @@ export interface LoginOtpClientProps {
   googleEnabled: boolean;
   initialError: string | null;
   nextPath: string;
+  locale?: LoginLocale;
 }
 
 type LoginStep = "email" | "otp" | "verified";
@@ -260,11 +420,13 @@ export function LoginOtpClient({
   googleEnabled,
   initialError,
   nextPath,
+  locale = "th",
 }: LoginOtpClientProps) {
   const emailInputId = useId();
   const mockTokenInputId = useId();
   const displayNameInputId = useId();
   const otpInputId = useId();
+  const alertId = useId();
 
   const [step, setStep] = useState<LoginStep>("email");
   const [email, setEmail] = useState("");
@@ -283,17 +445,22 @@ export function LoginOtpClient({
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
 
+  const copy = LOGIN_COPY[locale];
   const useRealTurnstile = Boolean(turnstileSiteKey);
   const useLocalMockTurnstile = !useRealTurnstile && isLocalMock;
   const turnstileUnavailable = !useRealTurnstile && !useLocalMockTurnstile;
 
   const resetTurnstileState = useCallback(() => {
     setTurnstileToken("");
-    if (widgetIdRef.current && typeof window !== "undefined" && window.turnstile) {
+    if (
+      widgetIdRef.current &&
+      typeof window !== "undefined" &&
+      window.turnstile
+    ) {
       try {
         window.turnstile.reset(widgetIdRef.current);
       } catch {
-        // Widget may already be unmounted
+        // Widget may already be unmounted.
       }
     }
   }, []);
@@ -315,7 +482,7 @@ export function LoginOtpClient({
           try {
             api.remove(widgetIdRef.current);
           } catch {
-            // ignore
+            // Ignore cleanup errors for unmounted widgets.
           }
           widgetIdRef.current = null;
         }
@@ -352,11 +519,15 @@ export function LoginOtpClient({
 
     return () => {
       cancelled = true;
-      if (widgetIdRef.current && typeof window !== "undefined" && window.turnstile) {
+      if (
+        widgetIdRef.current &&
+        typeof window !== "undefined" &&
+        window.turnstile
+      ) {
         try {
           window.turnstile.remove(widgetIdRef.current);
         } catch {
-          // ignore
+          // Ignore cleanup errors on unmount.
         }
         widgetIdRef.current = null;
       }
@@ -371,7 +542,7 @@ export function LoginOtpClient({
 
     const trimmedEmail = email.trim();
     const tokenToSend = turnstileToken.trim();
-    if (!trimmedEmail) {
+    if (!SIMPLE_EMAIL_PATTERN.test(trimmedEmail)) {
       setErrorCode("INVALID_INPUT");
       return;
     }
@@ -405,7 +576,9 @@ export function LoginOtpClient({
       if (response.ok && data?.ok && data.sent) {
         setEmail(trimmedEmail);
         setExpiresInSeconds(
-          typeof data.expiresInSeconds === "number" ? data.expiresInSeconds : 300
+          typeof data.expiresInSeconds === "number"
+            ? data.expiresInSeconds
+            : 300
         );
         setOtp("");
         setStep("otp");
@@ -521,62 +694,58 @@ export function LoginOtpClient({
     }
   }
 
-  const errCopy = errorCode ? getErrorCopy(errorCode) : null;
+  const errorMessage = errorCode ? getErrorCopy(errorCode, locale) : null;
 
   if (step === "verified" && verifiedInfo) {
     return (
       <div
-        className="mt-5 space-y-4"
+        className="mt-6 space-y-4"
         data-v1-login-state="verified"
+        data-v1-workspace-id={verifiedInfo.personalWorkspaceId}
       >
-        <div className="rounded-xl border border-[#B7E4C7] bg-[#F1FAF5] p-4 text-sm text-[#1B4332]">
-          <p className="font-semibold">
-            เข้าสู่ระบบสำเร็จแล้ว / Signed in successfully
-          </p>
-          <dl className="mt-2 space-y-1 text-xs">
-            <div>
-              <dt className="inline font-medium">อีเมล / Email:</dt>{" "}
-              <dd className="inline break-all">{verifiedInfo.email}</dd>
-            </div>
-            <div>
-              <dt className="inline font-medium">Personal Workspace:</dt>{" "}
-              <dd className="inline font-mono">
-                {verifiedInfo.personalWorkspaceId}
-              </dd>
-            </div>
-          </dl>
+        <div
+          role="status"
+          className="rounded-lg border border-[#15803D] bg-[#F1FAF5] px-4 py-3 text-sm text-[#166534]"
+        >
+          <p className="font-semibold">{copy.verifiedMessage}</p>
+          <p className="mt-1 break-all text-[#17212F]">{verifiedInfo.email}</p>
         </div>
 
-        <Link
-          href={nextPath}
-          className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#17212F] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#243247]"
-        >
-          ดำเนินการต่อ / Continue to {nextPath}
-        </Link>
+        <div className="space-y-3">
+          <Link
+            href={nextPath}
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white transition-[color,background-color,border-color] hover:bg-[#1E40AF] active:bg-[#1E3A8A]"
+          >
+            {copy.continueLabel}
+          </Link>
 
-        <V1SignOutButton
-          onSignedOut={() => {
-            setVerifiedInfo(null);
-            setOtp("");
-            setStep("email");
-            setErrorCode(null);
-          }}
-        />
+          <V1SignOutButton
+            locale={locale}
+            onSignedOut={() => {
+              setVerifiedInfo(null);
+              setOtp("");
+              setStep("email");
+              setErrorCode(null);
+            }}
+          />
+        </div>
       </div>
     );
   }
 
+  const expiryMinutes = Math.max(1, Math.round(expiresInSeconds / 60));
+
   return (
-    <div className="mt-5 space-y-5">
-      {errCopy && (
+    <div className="mt-6 space-y-5">
+      {errorMessage && (
         <div
+          id={alertId}
           role="alert"
           aria-live="polite"
           data-v1-login-error={errorCode ?? undefined}
-          className="rounded-xl border border-[#F1C4C4] bg-[#FFF5F5] p-3.5 text-sm text-[#8F1D1D]"
+          className="rounded-lg border border-[#C93B3B] bg-[#FFF5F5] px-4 py-3 text-sm text-[#B91C1C]"
         >
-          <p className="font-medium">{errCopy.th}</p>
-          <p className="mt-1 text-xs text-[#A43A3A]">{errCopy.en}</p>
+          {errorMessage}
         </div>
       )}
 
@@ -592,7 +761,7 @@ export function LoginOtpClient({
               htmlFor={emailInputId}
               className="block text-sm font-medium text-[#17212F]"
             >
-              อีเมล / Email address
+              {copy.emailLabel}
             </label>
             <input
               id={emailInputId}
@@ -600,10 +769,14 @@ export function LoginOtpClient({
               type="email"
               autoComplete="email"
               required
+              aria-invalid={errorCode === "INVALID_INPUT" ? "true" : undefined}
+              aria-describedby={
+                errorCode === "INVALID_INPUT" ? alertId : undefined
+              }
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="name@example.com"
-              className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-base text-[#17212F] placeholder:text-[#94A3B8] focus:border-[#17212F] focus:outline-none"
+              placeholder={copy.emailPlaceholder}
+              className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-[#768396] bg-white px-3.5 py-2.5 text-base text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
             />
           </div>
 
@@ -611,14 +784,9 @@ export function LoginOtpClient({
             <div
               role="alert"
               data-v1-turnstile-state="unconfigured"
-              className="rounded-xl border border-[#F1C4C4] bg-[#FFF5F5] p-3 text-xs text-[#8F1D1D]"
+              className="rounded-lg border border-[#C93B3B] bg-[#FFF5F5] px-4 py-3 text-sm text-[#B91C1C]"
             >
-              <p className="font-medium">
-                ยังไม่ได้ตั้งค่า Cloudflare Turnstile สำหรับหน้านี้ จึงปิดการส่งรหัส OTP ชั่วคราว
-              </p>
-              <p className="mt-1 text-[#A43A3A]">
-                Cloudflare Turnstile site key is not configured. Sending OTP is disabled (fail-closed).
-              </p>
+              {copy.turnstileUnconfigured}
             </div>
           )}
 
@@ -627,35 +795,32 @@ export function LoginOtpClient({
               <div
                 ref={turnstileContainerRef}
                 className="min-h-[65px]"
-                aria-label="Cloudflare Turnstile verification"
+                aria-label={copy.turnstileAriaLabel}
               />
               {turnstileWidgetError && (
-                <p className="text-xs text-[#8F1D1D]" role="alert">
-                  โหลดวิดเจ็ต Turnstile ไม่สำเร็จ กรุณารีเฟรชหน้าแล้วลองใหม่ / Failed to load Turnstile widget. Please reload and try again.
+                <p className="text-sm text-[#B91C1C]" role="alert">
+                  {copy.turnstileWidgetError}
                 </p>
               )}
             </div>
           )}
 
           {useLocalMockTurnstile && (
-            <div
-              className="space-y-2 rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] p-3"
-              data-v1-turnstile-state="local-mock"
-            >
+            <div className="space-y-2" data-v1-turnstile-state="local-mock">
               <label
                 htmlFor={mockTokenInputId}
-                className="block text-xs font-medium text-[#334155]"
+                className="block text-sm font-medium text-[#17212F]"
               >
-                Local Mock Turnstile Token (สำหรับพัฒนาในเครื่องเท่านั้น / Local dev only)
+                {copy.localMockLabel}
               </label>
-              <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="flex flex-col gap-2.5 sm:flex-row">
                 <input
                   id={mockTokenInputId}
                   type="text"
                   value={turnstileToken}
                   onChange={(event) => setTurnstileToken(event.target.value)}
                   placeholder="mock-turnstile-ok-..."
-                  className="min-h-[44px] flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-sm text-[#17212F] placeholder:text-[#94A3B8] focus:border-[#17212F] focus:outline-none"
+                  className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-[#768396] bg-white px-3.5 py-2 text-sm text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
                 />
                 <button
                   type="button"
@@ -663,9 +828,9 @@ export function LoginOtpClient({
                     setTurnstileToken(generateLocalMockTurnstileToken());
                     setErrorCode(null);
                   }}
-                  className="min-h-[44px] shrink-0 rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#17212F] transition hover:bg-[#F1F5F9]"
+                  className="min-h-[44px] shrink-0 rounded-lg border border-[#768396] bg-white px-4 py-2 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] active:bg-[#E9EDF3]"
                 >
-                  สร้าง Mock Token
+                  {copy.localMockGenerate}
                 </button>
               </div>
             </div>
@@ -679,11 +844,9 @@ export function LoginOtpClient({
               email.trim().length === 0 ||
               turnstileToken.trim().length === 0
             }
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#17212F] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#243247] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white transition-[color,background-color,border-color] hover:bg-[#1E40AF] active:bg-[#1E3A8A] disabled:border disabled:border-[#D8DEE8] disabled:bg-[#E9EDF3] disabled:text-[#526174]"
           >
-            {submitting
-              ? "กำลังส่งรหัส 6 หลัก... / Sending 6-digit code..."
-              : "ส่งรหัส OTP 6 หลักทางอีเมล / Send 6-digit Email OTP"}
+            {submitting ? copy.sendingCode : copy.sendCode}
           </button>
         </form>
       ) : (
@@ -693,17 +856,14 @@ export function LoginOtpClient({
           data-v1-login-form="otp-verify"
           noValidate
         >
-          <div className="rounded-xl border border-[#D8DEE8] bg-[#F8FAFC] p-3.5 text-sm text-[#334155]">
-            <p>
-              ส่งรหัส 6 หลักไปที่{" "}
+          <div className="space-y-1">
+            <p className="text-sm leading-6 text-[#526174]">
+              {copy.codeSentPrefix}{" "}
               <span className="font-semibold text-[#17212F] break-all">
                 {email}
-              </span>{" "}
-              แล้ว (มีอายุ {Math.max(1, Math.round(expiresInSeconds / 60))} นาที)
-            </p>
-            <p className="mt-1 text-xs text-[#64748B]">
-              We sent a 6-digit code to {email} (valid for{" "}
-              {Math.max(1, Math.round(expiresInSeconds / 60))} minutes).
+              </span>
+              {" · "}
+              {copy.codeExpires(expiryMinutes)}
             </p>
             <button
               type="button"
@@ -714,9 +874,9 @@ export function LoginOtpClient({
                 setTurnstileWidgetError(false);
                 resetTurnstileState();
               }}
-              className="mt-2 inline-flex min-h-[44px] items-center text-xs font-semibold text-[#17212F] underline underline-offset-4 hover:text-[#334155]"
+              className="inline-flex min-h-[44px] items-center rounded-lg text-sm font-medium text-[#1D4ED8] underline underline-offset-4 transition-[color,background-color,border-color] hover:text-[#1E40AF] active:text-[#1E3A8A]"
             >
-              เปลี่ยนอีเมลหรือขอรหัสใหม่ / Change email or request a new code
+              {copy.changeEmail}
             </button>
           </div>
 
@@ -725,7 +885,7 @@ export function LoginOtpClient({
               htmlFor={otpInputId}
               className="block text-sm font-medium text-[#17212F]"
             >
-              รหัสยืนยัน 6 หลัก / 6-digit OTP code
+              {copy.otpLabel}
             </label>
             <input
               id={otpInputId}
@@ -736,12 +896,22 @@ export function LoginOtpClient({
               maxLength={6}
               autoComplete="one-time-code"
               required
+              aria-invalid={
+                errorCode === "INVALID_INPUT" || errorCode === "INVALID_OTP"
+                  ? "true"
+                  : undefined
+              }
+              aria-describedby={
+                errorCode === "INVALID_INPUT" || errorCode === "INVALID_OTP"
+                  ? alertId
+                  : undefined
+              }
               value={otp}
               onChange={(event) =>
                 setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))
               }
               placeholder="000000"
-              className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-center font-mono text-lg tracking-[0.35em] text-[#17212F] placeholder:text-[#94A3B8] focus:border-[#17212F] focus:outline-none"
+              className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-[#768396] bg-white px-3.5 py-2.5 text-center font-mono tabular-nums text-lg tracking-[0.3em] text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
             />
           </div>
 
@@ -750,7 +920,7 @@ export function LoginOtpClient({
               htmlFor={displayNameInputId}
               className="block text-sm font-medium text-[#17212F]"
             >
-              ชื่อแสดงผล (ไม่บังคับ) / Display name (optional)
+              {copy.displayNameLabel}
             </label>
             <input
               id={displayNameInputId}
@@ -760,44 +930,114 @@ export function LoginOtpClient({
               maxLength={120}
               value={displayName}
               onChange={(event) => setDisplayName(event.target.value)}
-              placeholder="ใช้สำหรับสร้างบัญชีครั้งแรก / Used for first-time setup"
-              className="mt-1.5 block min-h-[44px] w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 py-2.5 text-base text-[#17212F] placeholder:text-[#94A3B8] focus:border-[#17212F] focus:outline-none"
+              placeholder={copy.displayNamePlaceholder}
+              className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-[#768396] bg-white px-3.5 py-2.5 text-base text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
             />
           </div>
 
           <button
             type="submit"
             disabled={submitting || otp.length !== 6}
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-[#17212F] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#243247] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white transition-[color,background-color,border-color] hover:bg-[#1E40AF] active:bg-[#1E3A8A] disabled:border disabled:border-[#D8DEE8] disabled:bg-[#E9EDF3] disabled:text-[#526174]"
           >
-            {submitting
-              ? "กำลังยืนยันรหัส... / Verifying code..."
-              : "ยืนยันและเข้าสู่ระบบ / Verify & Sign In"}
+            {submitting ? copy.verifyingCode : copy.verifyCode}
           </button>
         </form>
       )}
 
-      <div className="border-t border-[#E2E8F0] pt-4">
+      <div className="border-t border-[#D8DEE8] pt-5">
         {googleEnabled ? (
           <button
             type="button"
             onClick={handleGoogleSignIn}
             disabled={googleSubmitting}
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-[#CBD5E1] bg-white px-4 py-2.5 text-sm font-semibold text-[#17212F] transition hover:bg-[#F8FAFC] disabled:opacity-60"
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-[#768396] bg-white px-4 py-2.5 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] active:bg-[#E9EDF3] disabled:border-[#D8DEE8] disabled:bg-[#F7F8FA] disabled:text-[#526174]"
           >
-            {googleSubmitting
-              ? "กำลังเชื่อมต่อ Google... / Redirecting to Google..."
-              : "เข้าสู่ระบบด้วย Google / Continue with Google"}
+            {googleSubmitting ? copy.googleRedirecting : copy.googleContinue}
           </button>
         ) : (
           <p
-            className="text-center text-xs text-[#6B7A8C]"
+            className="text-center text-sm text-[#526174]"
             data-v1-google-state="disabled"
           >
-            การเข้าสู่ระบบด้วย Google ปิดไว้ชั่วคราวสำหรับ Preview รอบนี้ · Google sign-in is disabled for this Preview rollout.
+            {copy.googleDisabled}
           </p>
         )}
       </div>
     </div>
+  );
+}
+
+export function V1LoginCard({ state }: { state: V1LoginPageState }) {
+  const [locale, setLocale] = useState<LoginLocale>("th");
+  const copy = LOGIN_COPY[locale];
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  const cardClassName =
+    "w-full max-w-[420px] rounded-xl border border-[#D8DEE8] bg-white p-6 shadow-[0_2px_8px_rgb(15_23_42/0.06)] sm:p-8";
+
+  if (state.kind === "unavailable") {
+    return (
+      <section className={cardClassName}>
+        <V1CardHeader locale={locale} onLocaleChange={setLocale} />
+        <h1 className="mt-6 text-2xl leading-8 font-semibold tracking-tight text-[#17212F]">
+          {copy.headingUnavailable}
+        </h1>
+        <div
+          role="alert"
+          className="mt-5 rounded-lg border border-[#C93B3B] bg-[#FFF5F5] px-4 py-3 text-sm text-[#B91C1C]"
+        >
+          {copy.unavailableMessage(state.code)}
+        </div>
+      </section>
+    );
+  }
+
+  if (state.kind === "authenticated") {
+    return (
+      <section className={cardClassName}>
+        <V1CardHeader locale={locale} onLocaleChange={setLocale} />
+        <h1 className="mt-6 text-2xl leading-8 font-semibold tracking-tight text-[#17212F]">
+          {copy.headingAuthenticated}
+        </h1>
+        <p className="mt-2 text-sm leading-6 text-[#526174]">
+          {copy.signedInAs}{" "}
+          <span className="font-semibold text-[#17212F] break-all">
+            {state.email}
+          </span>
+        </p>
+
+        <div className="mt-6 space-y-3">
+          <Link
+            href={state.nextPath}
+            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white transition-[color,background-color,border-color] hover:bg-[#1E40AF] active:bg-[#1E3A8A]"
+          >
+            {copy.continueLabel}
+          </Link>
+          <V1SignOutButton locale={locale} />
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className={cardClassName}>
+      <V1CardHeader locale={locale} onLocaleChange={setLocale} />
+      <h1 className="mt-6 text-2xl leading-8 font-semibold tracking-tight text-[#17212F]">
+        {copy.headingSignIn}
+      </h1>
+
+      <LoginOtpClient
+        turnstileSiteKey={state.turnstileSiteKey}
+        isLocalMock={state.isLocalMock}
+        googleEnabled={state.googleEnabled}
+        initialError={state.initialError}
+        nextPath={state.nextPath}
+        locale={locale}
+      />
+    </section>
   );
 }

@@ -2304,13 +2304,16 @@ describe("U02b — Minimal /v1/login Page (Sanitization, Fail-Closed Unavailable
     });
     const authState = await resolveV1LoginPageState({
       requestHeaders: new Headers({ Cookie: loginUser.cookie }),
-      rawNext: "/v1/invites/accept?token=preview-test",
+      rawNext: "/v1/invites/accept?token=secret-preview-token",
       bindingResult: { ok: true, bindings },
     });
     assert.equal(authState.kind, "authenticated");
     if (authState.kind === "authenticated") {
       assert.equal(authState.email, loginUser.email);
-      assert.equal(authState.nextPath, "/v1/invites/accept?token=preview-test");
+      assert.equal(
+        authState.nextPath,
+        "/v1/invites/accept?token=secret-preview-token"
+      );
     }
   });
 });

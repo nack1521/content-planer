@@ -581,18 +581,43 @@ async function main() {
     assert.match(verifiedHtml, /data-runtime-spike-state="verified"/);
     assert.match(verifiedHtml, new RegExp(testEmail));
 
-    const loginAuthRes = await fetch(`${baseUrlB}/v1/login`, {
-      headers: { Cookie: sessionCookie },
-    });
+    const loginAuthNext = "/v1/invites/accept?token=secret-preview-token";
+    const loginAuthRes = await fetch(
+      `${baseUrlB}/v1/login?next=${encodeURIComponent(loginAuthNext)}`,
+      {
+        headers: { Cookie: sessionCookie },
+      }
+    );
     assert.equal(loginAuthRes.status, 200);
     assert.equal(
       loginAuthRes.headers.get("cache-control"),
       "private, no-store"
     );
+    assert.equal(loginAuthRes.headers.get("referrer-policy"), "no-referrer");
     const loginAuthHtml = await loginAuthRes.text();
     assert.match(loginAuthHtml, /data-v1-page="login"/);
     assert.match(loginAuthHtml, /data-v1-login-state="authenticated"/);
     assert.match(loginAuthHtml, new RegExp(testEmail));
+    const continueLinkMatch = loginAuthHtml.match(
+      /<a\b[^>]*href="\/v1\/invites\/accept\?token=secret-preview-token"[^>]*>([\s\S]*?)<\/a>/
+    );
+    assert.ok(
+      continueLinkMatch,
+      "Expected Continue link to preserve href=/v1/invites/accept?token=secret-preview-token"
+    );
+    const continueLinkText = continueLinkMatch[1]
+      .replace(/<[^>]+>/g, "")
+      .trim();
+    assert.equal(
+      continueLinkText,
+      "ดำเนินการต่อ",
+      `Expected Continue link label to be strictly 'ดำเนินการต่อ', got ${JSON.stringify(continueLinkText)}`
+    );
+    assert.equal(
+      continueLinkText.includes("secret-preview-token"),
+      false,
+      "Continue link visible text must not expose raw invite tokens"
+    );
 
     const verifiedAction = await invokeSpikeServerAction(
       baseUrlB,
