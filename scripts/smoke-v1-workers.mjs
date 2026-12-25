@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 
 const REPO_ROOT = process.cwd();
 const DEV_VARS_PATH = resolve(REPO_ROOT, ".dev.vars");
@@ -14,6 +15,7 @@ const SERVER_REF_MANIFEST_PATH = resolve(
 
 let activeChild = null;
 let createdDevVars = false;
+let tempPersistDir = null;
 
 function cleanupAll() {
   if (activeChild && !activeChild.killed) {
@@ -40,6 +42,14 @@ function cleanupAll() {
       // ignore
     }
     createdDevVars = false;
+  }
+  if (tempPersistDir) {
+    try {
+      rmSync(tempPersistDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    tempPersistDir = null;
   }
 }
 
@@ -87,7 +97,7 @@ function runWranglerSync(args) {
   return res.stdout;
 }
 
-async function startWorker(port) {
+async function startWorker(port, persistDir) {
   const logs = [];
   const child = spawn(
     "npx",
@@ -95,6 +105,8 @@ async function startWorker(port) {
       "wrangler",
       "dev",
       "--local",
+      "--persist-to",
+      persistDir,
       "--port",
       String(port),
       "--ip",
@@ -232,17 +244,26 @@ async function main() {
 
   const actionId = getRunRuntimeSpikeActionId();
 
-  // Ensure clean local D1 state with migration 0001 applied
-  console.log("=== Setup: Reset local .wrangler state and apply D1 migrations ===");
-  rmSync(resolve(REPO_ROOT, ".wrangler"), { recursive: true, force: true });
-  runWranglerSync(["d1", "migrations", "apply", "DB", "--local", "-y"]);
+  // Use an isolated temporary Wrangler persistence directory (never wipe repo .wrangler)
+  tempPersistDir = mkdtempSync(join(tmpdir(), "cp-v1-smoke-"));
+  console.log("=== Setup: Apply D1 migrations into isolated temp --persist-to state ===");
+  runWranglerSync([
+    "d1",
+    "migrations",
+    "apply",
+    "DB",
+    "--local",
+    "--persist-to",
+    tempPersistDir,
+    "-y",
+  ]);
 
   // ---------------------------------------------------------------------------
   // Case (a): Missing binding / missing .dev.vars -> 503 RUNTIME_BINDING_MISSING
   // ---------------------------------------------------------------------------
   console.log("=== Case (a): Missing .dev.vars / bindings -> 503 RUNTIME_BINDING_MISSING ===");
   const portA = await getFreePort();
-  const workerA = await startWorker(portA);
+  const workerA = await startWorker(portA, tempPersistDir);
   try {
     const apiRes = await fetch(`${workerA.baseUrl}/api/v1/runtime-spike`);
     assert.equal(apiRes.status, 503);
@@ -286,7 +307,7 @@ async function main() {
   );
   createdDevVars = true;
 
-  const workerB = await startWorker(portB);
+  const workerB = await startWorker(portB, tempPersistDir);
   try {
     // Case (b): No session -> 401 UNAUTHENTICATED
     console.log("=== Case (b): Unauthenticated -> 401 UNAUTHENTICATED ===");
@@ -356,6 +377,8 @@ async function main() {
       "execute",
       "DB",
       "--local",
+      "--persist-to",
+      tempPersistDir,
       "--command",
       `UPDATE auth_user SET emailVerified = 1 WHERE id = '${authUserId}';`,
     ]);
@@ -383,6 +406,8 @@ async function main() {
       "execute",
       "DB",
       "--local",
+      "--persist-to",
+      tempPersistDir,
       "--command",
       `UPDATE auth_user SET emailVerified = 0 WHERE id = '${authUserId}';`,
     ]);
@@ -406,6 +431,8 @@ async function main() {
       "execute",
       "DB",
       "--local",
+      "--persist-to",
+      tempPersistDir,
       "--command",
       `UPDATE auth_user SET emailVerified = 1 WHERE id = '${authUserId}';`,
     ]);
@@ -470,6 +497,8 @@ async function main() {
       "execute",
       "DB",
       "--local",
+      "--persist-to",
+      tempPersistDir,
       "--command",
       `INSERT INTO users (id, auth_issuer, auth_subject, display_name, email_normalized, email_verified_at, state, created_at, updated_at, version) VALUES ('${domainUserId}', 'better-auth', '${authUserId}', 'U01 Spike Tester', '${testEmail}', ${now}, 'suspended', ${now}, ${now}, 1);`,
     ]);
@@ -502,6 +531,8 @@ async function main() {
       "execute",
       "DB",
       "--local",
+      "--persist-to",
+      tempPersistDir,
       "--command",
       `UPDATE users SET state = 'active' WHERE id = '${domainUserId}';`,
     ]);
@@ -522,6 +553,10 @@ async function main() {
     if (createdDevVars) {
       rmSync(DEV_VARS_PATH, { force: true });
       createdDevVars = false;
+    }
+    if (tempPersistDir) {
+      rmSync(tempPersistDir, { recursive: true, force: true });
+      tempPersistDir = null;
     }
   }
 

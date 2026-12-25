@@ -12,7 +12,7 @@ export async function GET(request: Request): Promise<NextResponse> {
   const resolution = await resolveVerifiedIdentity(request.headers);
   if (!resolution.ok) {
     return NextResponse.json(
-      resolution.status === 503
+      resolution.code === "RUNTIME_BINDING_MISSING"
         ? { ok: false, code: resolution.code, missing: resolution.missing }
         : { ok: false, code: resolution.code },
       {
@@ -45,7 +45,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   const resolution = await resolveVerifiedIdentity(request.headers);
   if (!resolution.ok) {
     return NextResponse.json(
-      resolution.status === 503
+      resolution.code === "RUNTIME_BINDING_MISSING"
         ? { ok: false, code: resolution.code, missing: resolution.missing }
         : { ok: false, code: resolution.code },
       {

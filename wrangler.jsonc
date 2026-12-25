@@ -56,14 +56,14 @@
         {
           "binding": "DB",
           "database_name": "content-planner-v1-preview",
-          "database_id": "REPLACE_WITH_PREVIEW_D1_ID",
+          "database_id": "d68c3d2c-74a9-4764-a301-441a75000f08",
           "migrations_dir": "d1/migrations"
         }
       ],
       "kv_namespaces": [
         {
           "binding": "FLAGS_KV",
-          "id": "REPLACE_WITH_PREVIEW_KV_ID"
+          "id": "786aa904165a4ab0baae21a053dca04e"
         }
       ],
       "r2_buckets": [

@@ -1,0 +1,779 @@
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { buildAuditEventStatement } from "@/lib/v1/dal/audit";
+import {
+  ACTIVE_WORKSPACE_EXISTS_SQL,
+  buildActiveMemberWithRolesSql,
+  buildBatchGuardStatement,
+  buildInvariantGuardStatement,
+  executeGuardedBatch,
+} from "@/lib/v1/dal/batch";
+import {
+  CONTENT_ITEM_SELECT_SQL,
+  JOB_KOL_SELECT_SQL,
+  JOB_STAFF_SELECT_SQL,
+  JOB_VIEWER_SELECT_SQL,
+  projectContentItem,
+  projectJobForRole,
+  type ContentItemDto,
+  type RawContentItemRow,
+  type RawJobRow,
+  type RoleScopedJobDto,
+} from "@/lib/v1/dal/dto";
+import { assertNoForbiddenFields, DalError } from "@/lib/v1/dal/errors";
+import {
+  buildIdempotencyStatements,
+  checkIdempotencyReplay,
+} from "@/lib/v1/dal/idempotency";
+import { buildOutboxEventStatement } from "@/lib/v1/dal/outbox";
+import {
+  assertValidScope,
+  type Scope,
+  type WorkspaceRole,
+} from "@/lib/v1/dal/scope";
+
+export const DEFAULT_PAGE_SIZE = 25;
+export const MAX_PAGE_SIZE = 100;
+
+export type SortDirection = "asc" | "desc";
+
+export interface ResolvedSort {
+  field: string;
+  columnSql: string;
+  direction: SortDirection;
+  orderBySql: string;
+}
+
+export function normalizePageLimit(
+  rawLimit: number | undefined,
+  requestId: string
+): number {
+  if (rawLimit === undefined) {
+    return DEFAULT_PAGE_SIZE;
+  }
+  if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > MAX_PAGE_SIZE) {
+    throw new DalError(422, "INVALID_INPUT", requestId, "Invalid page limit");
+  }
+  return rawLimit;
+}
+
+/**
+ * Validates requested sort field & direction against a strict static allowlist (SEC28).
+ * Always appends deterministic `id` tiebreaker for stable pagination.
+ */
+export function resolveSortSpec(
+  rawField: string | undefined,
+  rawDirection: string | undefined,
+  allowlist: Readonly<Record<string, string>>,
+  defaultSpec: { field: string; direction: SortDirection },
+  idColumnSql: string,
+  requestId: string
+): ResolvedSort {
+  const field = rawField ?? defaultSpec.field;
+  const directionRaw = (rawDirection ?? defaultSpec.direction).toLowerCase();
+
+  if (!Object.prototype.hasOwnProperty.call(allowlist, field)) {
+    throw new DalError(422, "INVALID_INPUT", requestId, "Disallowed sort field");
+  }
+  if (directionRaw !== "asc" && directionRaw !== "desc") {
+    throw new DalError(422, "INVALID_INPUT", requestId, "Disallowed sort direction");
+  }
+
+  const direction = directionRaw as SortDirection;
+  const columnSql = allowlist[field];
+  const dirSql = direction.toUpperCase();
+
+  return {
+    field,
+    columnSql,
+    direction,
+    orderBySql: `${columnSql} ${dirSql}, ${idColumnSql} ${dirSql}`,
+  };
+}
+
+export interface SignedCursorPayload {
+  v: 1;
+  ws: string;
+  sf: string;
+  sd: SortDirection;
+  sv: string | number | null;
+  id: string;
+}
+
+function signCursorPayload(secret: string, encodedPayload: string): string {
+  return createHmac("sha256", secret)
+    .update(`v1-cursor:${encodedPayload}`)
+    .digest("base64url");
+}
+
+export function encodeSignedCursor(
+  scope: Scope,
+  params: {
+    sortField: string;
+    sortDirection: SortDirection;
+    sortValue: string | number | null;
+    id: string;
+  }
+): string {
+  assertValidScope(scope);
+  const payload: SignedCursorPayload = {
+    v: 1,
+    ws: scope.workspaceId,
+    sf: params.sortField,
+    sd: params.sortDirection,
+    sv: params.sortValue,
+    id: params.id,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sig = signCursorPayload(scope.bindings.betterAuthSecret, encoded);
+  return `${encoded}.${sig}`;
+}
+
+/**
+ * Verifies HMAC signature, workspace binding, and sort-spec binding of an opaque cursor.
+ * Rejects forged, tampered, wrong-sort, or cross-tenant cursors with 422 INVALID_INPUT (SEC28).
+ */
+export function decodeSignedCursor(
+  scope: Scope,
+  rawCursor: string,
+  expectedSortField: string,
+  expectedSortDirection: SortDirection
+): SignedCursorPayload {
+  assertValidScope(scope);
+  if (typeof rawCursor !== "string" || rawCursor.length === 0 || rawCursor.length > 2048) {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId, "Malformed cursor");
+  }
+
+  const parts = rawCursor.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId, "Malformed cursor");
+  }
+
+  const [encoded, providedSig] = parts;
+  const expectedSig = signCursorPayload(scope.bindings.betterAuthSecret, encoded);
+  const providedBuf = Buffer.from(providedSig, "utf8");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+
+  if (
+    providedBuf.length !== expectedBuf.length ||
+    !timingSafeEqual(providedBuf, expectedBuf)
+  ) {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId, "Invalid cursor signature");
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+  } catch {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId, "Corrupt cursor");
+  }
+
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    (parsed as SignedCursorPayload).v !== 1 ||
+    (parsed as SignedCursorPayload).ws !== scope.workspaceId ||
+    (parsed as SignedCursorPayload).sf !== expectedSortField ||
+    (parsed as SignedCursorPayload).sd !== expectedSortDirection ||
+    typeof (parsed as SignedCursorPayload).id !== "string" ||
+    (parsed as SignedCursorPayload).id.length === 0
+  ) {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId, "Cursor scope mismatch");
+  }
+
+  return parsed as SignedCursorPayload;
+}
+
+const ARCHIVABLE_PARENT_TABLES = {
+  jobs: "jobs",
+  content_items: "content_items",
+  content_pillars: "content_pillars",
+  items: "items",
+  expenses: "expenses",
+  finances: "finances",
+} as const;
+
+export type ArchivableParentTable = keyof typeof ARCHIVABLE_PARENT_TABLES;
+
+/**
+ * Verifies a parent record exists in the caller's workspace and is NOT archived (SEC28).
+ * Missing/cross-tenant parent -> 404 NOT_FOUND; archived parent -> 422 INVALID_INPUT.
+ */
+export async function assertActiveParentInWorkspace(
+  scope: Scope,
+  parentTable: ArchivableParentTable,
+  parentId: string
+): Promise<void> {
+  assertValidScope(scope);
+  const safeTable = ARCHIVABLE_PARENT_TABLES[parentTable];
+  if (!safeTable) {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId);
+  }
+
+  let row: { id: string; archived_at: number | null } | null;
+  try {
+    row = await scope.bindings.db
+      .prepare(
+        `SELECT id, archived_at
+         FROM "${safeTable}"
+         WHERE workspace_id = ? AND id = ?
+         LIMIT 1`
+      )
+      .bind(scope.workspaceId, parentId)
+      .first<{ id: string; archived_at: number | null }>();
+  } catch {
+    throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
+  }
+
+  if (!row) {
+    throw new DalError(404, "NOT_FOUND", scope.requestId);
+  }
+  if (row.archived_at !== null) {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId, "Parent record is archived");
+  }
+}
+
+// =============================================================================
+// Reference Scoped DAL Operations (reused by U02a harness and U02b–U05 routes)
+// =============================================================================
+
+const CONTENT_SORT_ALLOWLIST: Readonly<Record<string, string>> = {
+  created_at: "c.created_at",
+  publish_date: "c.publish_date",
+  title: "c.title",
+  status: "c.status",
+};
+
+export interface PaginatedResult<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export async function listScopedContentItems(
+  scope: Scope,
+  params?: {
+    status?: string;
+    includeArchived?: boolean;
+    sortField?: string;
+    sortDirection?: string;
+    limit?: number;
+    cursor?: string;
+  }
+): Promise<PaginatedResult<ContentItemDto>> {
+  assertValidScope(scope);
+  const limit = normalizePageLimit(params?.limit, scope.requestId);
+  const sort = resolveSortSpec(
+    params?.sortField,
+    params?.sortDirection,
+    CONTENT_SORT_ALLOWLIST,
+    { field: "created_at", direction: "desc" },
+    "c.id",
+    scope.requestId
+  );
+
+  const whereParts: string[] = ["c.workspace_id = ?"];
+  const bindings: unknown[] = [scope.workspaceId];
+
+  if (!params?.includeArchived) {
+    whereParts.push("c.archived_at IS NULL");
+  }
+
+  if (params?.status) {
+    whereParts.push("c.status = ?");
+    bindings.push(params.status);
+  }
+
+  // KOL visibility invariant (§3.1 / SEC05): assigned_to = self AND active job_assignment on that job.
+  if (scope.role === "kol") {
+    whereParts.push(
+      `c.assigned_to = ? AND c.job_id IS NOT NULL AND EXISTS (
+         SELECT 1 FROM job_assignments ja
+         WHERE ja.workspace_id = c.workspace_id
+           AND ja.job_id = c.job_id
+           AND ja.user_id = ?
+           AND ja.state = 'active'
+       )`
+    );
+    bindings.push(scope.userId, scope.userId);
+  }
+
+  if (params?.cursor) {
+    const decoded = decodeSignedCursor(scope, params.cursor, sort.field, sort.direction);
+    const op = sort.direction === "asc" ? ">" : "<";
+    if (decoded.sv === null) {
+      whereParts.push(`(${sort.columnSql} IS NULL AND c.id ${op} ?)`);
+      bindings.push(decoded.id);
+    } else {
+      whereParts.push(
+        `(${sort.columnSql} ${op} ? OR (${sort.columnSql} = ? AND c.id ${op} ?))`
+      );
+      bindings.push(decoded.sv, decoded.sv, decoded.id);
+    }
+  }
+
+  const sql = `
+    SELECT ${CONTENT_ITEM_SELECT_SQL}
+    FROM content_items c
+    WHERE ${whereParts.join(" AND ")}
+    ORDER BY ${sort.orderBySql}
+    LIMIT ?
+  `;
+  bindings.push(limit + 1);
+
+  let rows: RawContentItemRow[];
+  try {
+    const res = await scope.bindings.db
+      .prepare(sql)
+      .bind(...bindings)
+      .all<RawContentItemRow>();
+    rows = res.results ?? [];
+  } catch {
+    throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
+  }
+
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const items = pageRows.map(projectContentItem);
+
+  let nextCursor: string | null = null;
+  if (hasMore && pageRows.length > 0) {
+    const last = pageRows[pageRows.length - 1];
+    const sortVal =
+      sort.field === "created_at"
+        ? last.created_at
+        : sort.field === "publish_date"
+          ? last.publish_date
+          : sort.field === "title"
+            ? last.title
+            : last.status;
+    nextCursor = encodeSignedCursor(scope, {
+      sortField: sort.field,
+      sortDirection: sort.direction,
+      sortValue: sortVal,
+      id: last.id,
+    });
+  }
+
+  return { items, nextCursor };
+}
+
+const JOB_SORT_ALLOWLIST: Readonly<Record<string, string>> = {
+  created_at: "j.created_at",
+  deadline_date: "j.deadline_date",
+  status: "j.status",
+  title: "j.title",
+};
+
+export async function listScopedJobs(
+  scope: Scope,
+  params?: {
+    status?: string;
+    sortField?: string;
+    sortDirection?: string;
+    limit?: number;
+  }
+): Promise<RoleScopedJobDto[]> {
+  assertValidScope(scope);
+  const limit = normalizePageLimit(params?.limit, scope.requestId);
+  const sort = resolveSortSpec(
+    params?.sortField,
+    params?.sortDirection,
+    JOB_SORT_ALLOWLIST,
+    { field: "created_at", direction: "desc" },
+    "j.id",
+    scope.requestId
+  );
+
+  const whereParts: string[] = ["j.workspace_id = ?", "j.archived_at IS NULL"];
+  const bindings: unknown[] = [scope.workspaceId];
+
+  if (params?.status) {
+    whereParts.push("j.status = ?");
+    bindings.push(params.status);
+  }
+
+  let sql: string;
+  if (scope.role === "kol") {
+    sql = `
+      SELECT ${JOB_KOL_SELECT_SQL}
+      FROM jobs j
+      INNER JOIN job_assignments ja
+        ON ja.workspace_id = j.workspace_id
+       AND ja.job_id = j.id
+       AND ja.user_id = ?
+       AND ja.state = 'active'
+      WHERE ${whereParts.join(" AND ")}
+      ORDER BY ${sort.orderBySql}
+      LIMIT ?
+    `;
+    bindings.unshift(scope.userId);
+    bindings.push(limit);
+  } else {
+    const selectCols =
+      scope.role === "viewer" ? JOB_VIEWER_SELECT_SQL : JOB_STAFF_SELECT_SQL;
+    sql = `
+      SELECT ${selectCols}
+      FROM jobs j
+      WHERE ${whereParts.join(" AND ")}
+      ORDER BY ${sort.orderBySql}
+      LIMIT ?
+    `;
+    bindings.push(limit);
+  }
+
+  let rows: RawJobRow[];
+  try {
+    const res = await scope.bindings.db
+      .prepare(sql)
+      .bind(...bindings)
+      .all<RawJobRow>();
+    rows = res.results ?? [];
+  } catch {
+    throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
+  }
+
+  return rows.map((row) => projectJobForRole(scope.role, row));
+}
+
+export interface CreateContentItemInput {
+  code: string;
+  title: string;
+  jobId?: string | null;
+  pillarId?: string | null;
+  assignedTo?: string | null;
+  links?: Array<{
+    linkType: "idea_source" | "asset" | "published" | "note";
+    platform?: "tiktok" | "instagram" | "youtube" | "facebook" | "x" | null;
+    url: string;
+    label?: string | null;
+  }>;
+}
+
+export interface CreateContentItemResult {
+  id: string;
+  code: string;
+  title: string;
+  version: number;
+  replayed: boolean;
+}
+
+const CONTENT_CREATE_ROLES: readonly WorkspaceRole[] = [
+  "owner",
+  "manager",
+  "secretary",
+];
+
+export async function createContentItemGuarded(
+  scope: Scope,
+  rawInput: unknown,
+  meta: { idempotencyKey: string; nowMs?: number; extraBatchStatements?: D1PreparedStatement[] }
+): Promise<CreateContentItemResult> {
+  assertValidScope(scope);
+  assertNoForbiddenFields(rawInput, scope.requestId);
+
+  if (!CONTENT_CREATE_ROLES.includes(scope.role)) {
+    throw new DalError(403, "FORBIDDEN", scope.requestId);
+  }
+
+  const input = rawInput as CreateContentItemInput;
+  if (
+    !input ||
+    typeof input.title !== "string" ||
+    input.title.trim().length === 0 ||
+    typeof input.code !== "string" ||
+    input.code.trim().length === 0
+  ) {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId);
+  }
+
+  const nowMs = meta.nowMs ?? Date.now();
+  const replay = await checkIdempotencyReplay<Omit<CreateContentItemResult, "replayed">>(
+    scope,
+    {
+      operation: "content.create",
+      requestKey: meta.idempotencyKey,
+      payload: input,
+      nowMs,
+    }
+  );
+  if (replay.replayed) {
+    return {
+      ...replay.result,
+      replayed: true,
+    };
+  }
+
+  if (input.jobId) {
+    await assertActiveParentInWorkspace(scope, "jobs", input.jobId);
+  }
+  if (input.pillarId) {
+    await assertActiveParentInWorkspace(scope, "content_pillars", input.pillarId);
+  }
+
+  const id = randomUUID();
+  const title = input.title.trim();
+  const code = input.code.trim();
+  const resultPayload = { id, code, title, version: 1 };
+  const db = scope.bindings.db;
+
+  const statements: D1PreparedStatement[] = [
+    buildInvariantGuardStatement(db, {
+      workspaceId: scope.workspaceId,
+      requestId: scope.requestId,
+      conditionSql: `${ACTIVE_WORKSPACE_EXISTS_SQL} AND ${buildActiveMemberWithRolesSql(CONTENT_CREATE_ROLES)}`,
+      conditionBindings: [scope.workspaceId, scope.workspaceId, scope.userId],
+      nowMs,
+    }),
+    db
+      .prepare(
+        `INSERT INTO content_items (
+           id, workspace_id, code, job_id, assigned_to, pillar_id,
+           title, created_by, created_at, updated_at, version
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+      )
+      .bind(
+        id,
+        scope.workspaceId,
+        code,
+        input.jobId ?? null,
+        input.assignedTo ?? null,
+        input.pillarId ?? null,
+        title,
+        scope.userId,
+        nowMs,
+        nowMs
+      ),
+  ];
+
+  for (let i = 0; i < (input.links?.length ?? 0); i++) {
+    const link = input.links![i];
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO content_links (
+             id, workspace_id, content_id, link_type, platform,
+             url, label, sort_order, created_by, created_at, updated_at, version
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`
+        )
+        .bind(
+          randomUUID(),
+          scope.workspaceId,
+          id,
+          link.linkType,
+          link.platform ?? null,
+          link.url,
+          link.label ?? null,
+          i,
+          scope.userId,
+          nowMs,
+          nowMs
+        )
+    );
+  }
+
+  statements.push(
+    buildAuditEventStatement(scope, {
+      action: "content.create",
+      entityType: "content_item",
+      entityId: id,
+      diff: { code, title },
+      occurredAt: nowMs,
+    }),
+    buildOutboxEventStatement(scope, {
+      eventKey: `content.created:${id}:v1`,
+      eventType: "content.created",
+      entityId: id,
+      payload: { code, title },
+      nowMs,
+    }),
+    ...buildIdempotencyStatements(scope, {
+      operation: "content.create",
+      requestKey: replay.requestKey,
+      payloadHash: replay.payloadHash,
+      resourceId: id,
+      result: resultPayload,
+      nowMs,
+    })
+  );
+
+  if (meta.extraBatchStatements?.length) {
+    statements.push(...meta.extraBatchStatements);
+  }
+
+  await executeGuardedBatch(scope, statements, {
+    onGuardFailStatus: 403,
+    onGuardFailCode: "FORBIDDEN",
+  });
+
+  return {
+    ...resultPayload,
+    replayed: false,
+  };
+}
+
+export interface UpdateContentItemInput {
+  title: string;
+}
+
+export interface UpdateContentItemResult {
+  id: string;
+  title: string;
+  version: number;
+  replayed: boolean;
+}
+
+const CONTENT_UPDATE_STAFF_ROLES: readonly WorkspaceRole[] = [
+  "owner",
+  "manager",
+  "secretary",
+];
+
+export async function updateContentItemGuarded(
+  scope: Scope,
+  contentId: string,
+  rawInput: unknown,
+  meta: { expectedVersion: number; idempotencyKey: string; nowMs?: number }
+): Promise<UpdateContentItemResult> {
+  assertValidScope(scope);
+  assertNoForbiddenFields(rawInput, scope.requestId);
+
+  if (scope.role === "viewer") {
+    throw new DalError(403, "FORBIDDEN", scope.requestId);
+  }
+
+  const input = rawInput as UpdateContentItemInput;
+  if (
+    !input ||
+    typeof input.title !== "string" ||
+    input.title.trim().length === 0 ||
+    !Number.isInteger(meta.expectedVersion) ||
+    meta.expectedVersion < 1
+  ) {
+    throw new DalError(422, "INVALID_INPUT", scope.requestId);
+  }
+
+  const nowMs = meta.nowMs ?? Date.now();
+  const replay = await checkIdempotencyReplay<Omit<UpdateContentItemResult, "replayed">>(
+    scope,
+    {
+      operation: `content.update:${contentId}`,
+      requestKey: meta.idempotencyKey,
+      payload: { ...input, expectedVersion: meta.expectedVersion },
+      nowMs,
+    }
+  );
+  if (replay.replayed) {
+    return {
+      ...replay.result,
+      replayed: true,
+    };
+  }
+
+  const title = input.title.trim();
+  const nextVersion = meta.expectedVersion + 1;
+  const db = scope.bindings.db;
+
+  const updateStmt =
+    scope.role === "kol"
+      ? db
+          .prepare(
+            `UPDATE content_items
+             SET title = ?, updated_at = ?, version = version + 1
+             WHERE workspace_id = ?
+               AND id = ?
+               AND version = ?
+               AND archived_at IS NULL
+               AND assigned_to = ?
+               AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
+               AND ${buildActiveMemberWithRolesSql(["kol"])}
+               AND EXISTS (
+                 SELECT 1 FROM job_assignments ja
+                 WHERE ja.workspace_id = content_items.workspace_id
+                   AND ja.job_id = content_items.job_id
+                   AND ja.user_id = ?
+                   AND ja.state = 'active'
+               )`
+          )
+          .bind(
+            title,
+            nowMs,
+            scope.workspaceId,
+            contentId,
+            meta.expectedVersion,
+            scope.userId,
+            scope.workspaceId,
+            scope.workspaceId,
+            scope.userId,
+            scope.userId
+          )
+      : db
+          .prepare(
+            `UPDATE content_items
+             SET title = ?, updated_at = ?, version = version + 1
+             WHERE workspace_id = ?
+               AND id = ?
+               AND version = ?
+               AND archived_at IS NULL
+               AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
+               AND ${buildActiveMemberWithRolesSql(CONTENT_UPDATE_STAFF_ROLES)}`
+          )
+          .bind(
+            title,
+            nowMs,
+            scope.workspaceId,
+            contentId,
+            meta.expectedVersion,
+            scope.workspaceId,
+            scope.workspaceId,
+            scope.userId
+          );
+
+  const resultPayload = {
+    id: contentId,
+    title,
+    version: nextVersion,
+  };
+
+  await executeGuardedBatch(
+    scope,
+    [
+      updateStmt,
+      buildBatchGuardStatement(db, {
+        workspaceId: scope.workspaceId,
+        requestId: scope.requestId,
+        expectedChanges: 1,
+        nowMs,
+      }),
+      buildAuditEventStatement(scope, {
+        action: "content.update",
+        entityType: "content_item",
+        entityId: contentId,
+        diff: { title, version: nextVersion },
+        occurredAt: nowMs,
+      }),
+      buildOutboxEventStatement(scope, {
+        eventKey: `content.updated:${contentId}:v${nextVersion}`,
+        eventType: "content.updated",
+        entityId: contentId,
+        payload: { title, version: nextVersion },
+        nowMs,
+      }),
+      ...buildIdempotencyStatements(scope, {
+        operation: `content.update:${contentId}`,
+        requestKey: replay.requestKey,
+        payloadHash: replay.payloadHash,
+        resourceId: contentId,
+        result: resultPayload,
+        nowMs,
+      }),
+    ],
+    {
+      onGuardFailStatus: 409,
+      onGuardFailCode: "VERSION_CONFLICT",
+    }
+  );
+
+  return {
+    ...resultPayload,
+    replayed: false,
+  };
+}
