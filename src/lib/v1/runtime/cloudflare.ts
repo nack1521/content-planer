@@ -7,6 +7,7 @@ export interface V1RuntimeBindings {
   betterAuthSecret: string;
   betterAuthUrl: string;
   cpEnv: string;
+  turnstileSiteKey?: string;
   turnstileSecretKey?: string;
   resendApiKey?: string;
   emailFrom?: string;
@@ -96,7 +97,7 @@ function normalizeOptionalSecret(value: unknown): string | undefined {
     return undefined;
   }
   const trimmed = value.trim();
-  if (trimmed.length === 0 || trimmed.startsWith("replace-with-")) {
+  if (trimmed.length === 0 || /^replace[-_]with[-_]/i.test(trimmed)) {
     return undefined;
   }
   return trimmed;
@@ -227,6 +228,7 @@ export function validateRuntimeBindings(
       betterAuthSecret: env.BETTER_AUTH_SECRET as string,
       betterAuthUrl: normalizedBetterAuthUrl as string,
       cpEnv,
+      turnstileSiteKey: normalizeOptionalSecret(env.TURNSTILE_SITE_KEY),
       turnstileSecretKey: normalizeOptionalSecret(env.TURNSTILE_SECRET_KEY),
       resendApiKey: normalizeOptionalSecret(env.RESEND_API_KEY),
       emailFrom: normalizeOptionalSecret(env.EMAIL_FROM),

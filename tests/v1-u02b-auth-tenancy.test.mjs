@@ -27,6 +27,12 @@ import * as workspaceMemberRoute from "@/app/api/v1/workspaces/[workspaceId]/mem
 import * as workspaceTransferRoute from "@/app/api/v1/workspaces/[workspaceId]/transfer-owner/route";
 import * as workspacesRoute from "@/app/api/v1/workspaces/route";
 import { createV1Auth } from "@/lib/v1/auth/better-auth";
+import {
+  DEFAULT_V1_LOGIN_NEXT,
+  resolveV1LoginPageState,
+  sanitizeV1LoginError,
+  sanitizeV1LoginNext,
+} from "@/lib/v1/auth/login-page";
 import { provisionVerifiedUserAtomic } from "@/lib/v1/auth/provisioning";
 import { enforceRateLimit } from "@/lib/v1/auth/rate-limit";
 import { suspendUserAtomic, unsuspendUserAtomic } from "@/lib/v1/auth/suspension";
@@ -2203,6 +2209,108 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
           `Expected HttpOnly flag on Set-Cookie (${label}): ${cookieHeader}`
         );
       }
+    }
+  });
+});
+
+describe("U02b — Minimal /v1/login Page (Sanitization, Fail-Closed Unavailable & Auth States)", () => {
+  it("sanitizes next and error query params strictly and resolves unavailable, unauthenticated, and authenticated login states", async () => {
+    // 1) next parameter sanitization: allow only single-slash /v1 relative paths
+    const rejectedNextValues = [
+      undefined,
+      "",
+      "   ",
+      "//evil.example",
+      "//evil.example/v1",
+      "https://evil.example/v1/runtime-spike",
+      "http://127.0.0.1:8787/v1",
+      "/\\evil.example",
+      "/v1\\evil",
+      "/v1evil",
+      "/th/planner",
+      "/v1/runtime-spike\nSet-Cookie: a=1",
+      "javascript:alert(1)",
+    ];
+    for (const badNext of rejectedNextValues) {
+      assert.equal(
+        sanitizeV1LoginNext(badNext),
+        DEFAULT_V1_LOGIN_NEXT,
+        `Expected rejected next value ${JSON.stringify(badNext)} to fall back to ${DEFAULT_V1_LOGIN_NEXT}`
+      );
+    }
+
+    assert.equal(sanitizeV1LoginNext("/v1"), "/v1");
+    assert.equal(sanitizeV1LoginNext("/v1/runtime-spike"), "/v1/runtime-spike");
+    assert.equal(
+      sanitizeV1LoginNext("/v1/invites/accept?token=abc123"),
+      "/v1/invites/accept?token=abc123"
+    );
+    assert.equal(
+      sanitizeV1LoginNext(["/v1/invites/accept?token=first", "//evil.example"]),
+      "/v1/invites/accept?token=first"
+    );
+
+    // 2) error parameter allowlist sanitization (never echo untrusted text/HTML)
+    assert.equal(sanitizeV1LoginError("turnstile_failed"), "TURNSTILE_FAILED");
+    assert.equal(sanitizeV1LoginError("account_not_linked"), "ACCOUNT_NOT_LINKED");
+    assert.equal(sanitizeV1LoginError("rate-limited"), "RATE_LIMITED");
+    assert.equal(sanitizeV1LoginError("<script>alert(1)</script>"), null);
+    assert.equal(sanitizeV1LoginError("arbitrary_untrusted_msg"), null);
+    assert.equal(sanitizeV1LoginError(undefined), null);
+
+    // 3) Missing runtime bindings -> fail closed unavailable state
+    const unavailableState = await resolveV1LoginPageState({
+      requestHeaders: new Headers(),
+      bindingResult: {
+        ok: false,
+        code: "RUNTIME_BINDING_MISSING",
+        missing: ["BETTER_AUTH_SECRET", "BETTER_AUTH_URL"],
+      },
+    });
+    assert.deepEqual(unavailableState, {
+      kind: "unavailable",
+      code: "RUNTIME_BINDING_MISSING",
+    });
+
+    // 4) Unauthenticated state sanitizes next/error and exposes only non-secret config props
+    const unauthState = await resolveV1LoginPageState({
+      requestHeaders: new Headers(),
+      rawNext: "//evil.example",
+      rawError: "<script>alert(1)</script>",
+      bindingResult: {
+        ok: true,
+        bindings: {
+          ...bindings,
+          turnstileSiteKey: "0x4AAAAAAHBCQ6eMI9XlSfuc",
+        },
+      },
+    });
+    assert.equal(unauthState.kind, "unauthenticated");
+    if (unauthState.kind === "unauthenticated") {
+      assert.equal(unauthState.turnstileSiteKey, "0x4AAAAAAHBCQ6eMI9XlSfuc");
+      assert.equal(unauthState.isLocalMock, true);
+      assert.equal(unauthState.googleEnabled, false);
+      assert.equal(unauthState.initialError, null);
+      assert.equal(unauthState.nextPath, "/v1/runtime-spike");
+      assert.equal("turnstileSecretKey" in unauthState, false);
+      assert.equal("betterAuthSecret" in unauthState, false);
+    }
+
+    // 5) Authenticated active user resolves to authenticated state with email + sanitized nextPath
+    const loginUser = await signInWithOtp({
+      email: "login-page-state@example.test",
+      name: "Login Page Tester",
+      ip: "203.0.113.210",
+    });
+    const authState = await resolveV1LoginPageState({
+      requestHeaders: new Headers({ Cookie: loginUser.cookie }),
+      rawNext: "/v1/invites/accept?token=preview-test",
+      bindingResult: { ok: true, bindings },
+    });
+    assert.equal(authState.kind, "authenticated");
+    if (authState.kind === "authenticated") {
+      assert.equal(authState.email, loginUser.email);
+      assert.equal(authState.nextPath, "/v1/invites/accept?token=preview-test");
     }
   });
 });

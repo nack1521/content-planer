@@ -57,7 +57,8 @@
         }
       ],
       "vars": {
-        "CP_ENV": "preview"
+        "CP_ENV": "preview",
+        "TURNSTILE_SITE_KEY": "0x4AAAAAAHBCQ6eMI9XlSfuc"
       },
       "d1_databases": [
         {
@@ -96,7 +97,8 @@
         }
       ],
       "vars": {
-        "CP_ENV": "production"
+        "CP_ENV": "production",
+        "TURNSTILE_SITE_KEY": "REPLACE_WITH_PRODUCTION_TURNSTILE_SITE_KEY"
       },
       "d1_databases": [
         {

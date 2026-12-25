@@ -214,39 +214,56 @@ test("validateRuntimeBindings fails closed on http:// URLs or TRUSTED_ORIGINS ou
   assert.equal(isHttpsUrl("not-a-url"), false);
 });
 
-test("validateRuntimeBindings normalizes optional Google OAuth credentials and ignores replace-with placeholders", () => {
+test("validateRuntimeBindings normalizes optional Google OAuth credentials and TURNSTILE_SITE_KEY while ignoring placeholders", () => {
   const placeholderEnv = {
     ...createValidEnv(),
     GOOGLE_CLIENT_ID: "replace-with-google-client-id",
-    GOOGLE_CLIENT_SECRET: "replace-with-google-client-secret",
+    GOOGLE_CLIENT_SECRET: "REPLACE_WITH_GOOGLE_CLIENT_SECRET",
+    TURNSTILE_SITE_KEY: "REPLACE_WITH_PRODUCTION_TURNSTILE_SITE_KEY",
+    TURNSTILE_SECRET_KEY: "replace-with-turnstile-secret-key",
   };
   const r1 = validateRuntimeBindings(placeholderEnv);
   assert.equal(r1.ok, true);
   if (r1.ok) {
     assert.equal(r1.bindings.googleClientId, undefined);
     assert.equal(r1.bindings.googleClientSecret, undefined);
+    assert.equal(r1.bindings.turnstileSiteKey, undefined);
+    assert.equal(r1.bindings.turnstileSecretKey, undefined);
+  }
+
+  const lowerPlaceholderEnv = {
+    ...createValidEnv(),
+    TURNSTILE_SITE_KEY: "replace-with-turnstile-site-key",
+  };
+  const r1b = validateRuntimeBindings(lowerPlaceholderEnv);
+  assert.equal(r1b.ok, true);
+  if (r1b.ok) {
+    assert.equal(r1b.bindings.turnstileSiteKey, undefined);
   }
 
   const configuredEnv = {
     ...createValidEnv(),
     GOOGLE_CLIENT_ID: "  123456.apps.googleusercontent.com  ",
     GOOGLE_CLIENT_SECRET: "  GOCSPX-test-secret-value  ",
+    TURNSTILE_SITE_KEY: "  0x4AAAAAAHBCQ6eMI9XlSfuc  ",
   };
   const r2 = validateRuntimeBindings(configuredEnv);
   assert.equal(r2.ok, true);
   if (r2.ok) {
     assert.equal(r2.bindings.googleClientId, "123456.apps.googleusercontent.com");
     assert.equal(r2.bindings.googleClientSecret, "GOCSPX-test-secret-value");
+    assert.equal(r2.bindings.turnstileSiteKey, "0x4AAAAAAHBCQ6eMI9XlSfuc");
   }
 });
 
-test("wrangler.jsonc configures gridQ worker names, custom domains under costudio.live, and no top-level routes", () => {
+test("wrangler.jsonc configures gridQ worker names, custom domains under costudio.live, Turnstile sitekeys, and no top-level routes", () => {
   const wranglerConfig = JSON.parse(
     readFileSync(resolve(process.cwd(), "wrangler.jsonc"), "utf8")
   );
   assert.equal(wranglerConfig.name, "gridq-local");
   assert.equal(wranglerConfig.routes, undefined);
   assert.equal(wranglerConfig.services?.[0]?.service, "gridq-local");
+  assert.equal(wranglerConfig.vars?.TURNSTILE_SITE_KEY, undefined);
 
   const preview = wranglerConfig.env?.preview;
   assert.equal(preview?.name, "gridq-dev");
@@ -255,6 +272,10 @@ test("wrangler.jsonc configures gridQ worker names, custom domains under costudi
   assert.deepEqual(preview?.routes, [
     { pattern: "gridq-dev.costudio.live", custom_domain: true },
   ]);
+  assert.equal(
+    preview?.vars?.TURNSTILE_SITE_KEY,
+    "0x4AAAAAAHBCQ6eMI9XlSfuc"
+  );
   assert.equal(
     preview?.d1_databases?.[0]?.database_id,
     "d68c3d2c-74a9-4764-a301-441a75000f08"
@@ -275,6 +296,10 @@ test("wrangler.jsonc configures gridQ worker names, custom domains under costudi
   assert.deepEqual(production?.routes, [
     { pattern: "gridq.costudio.live", custom_domain: true },
   ]);
+  assert.equal(
+    production?.vars?.TURNSTILE_SITE_KEY,
+    "REPLACE_WITH_PRODUCTION_TURNSTILE_SITE_KEY"
+  );
 });
 
 test("v1 proxy bypass isolates /v1, /api/v1, and /api/auth from v0 Supabase proxy", () => {

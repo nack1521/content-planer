@@ -387,6 +387,21 @@ async function main() {
     assert.match(ssrHtml, /data-runtime-spike-status="503"/);
     assert.match(ssrHtml, /data-runtime-spike-code="RUNTIME_BINDING_MISSING"/);
 
+    const loginUnavailableRes = await fetch(`${workerA.baseUrl}/v1/login`);
+    assert.equal(loginUnavailableRes.status, 200);
+    assert.equal(
+      loginUnavailableRes.headers.get("cache-control"),
+      "private, no-store"
+    );
+    const loginUnavailableHtml = await loginUnavailableRes.text();
+    assert.match(loginUnavailableHtml, /data-v1-page="login"/);
+    assert.match(loginUnavailableHtml, /data-v1-login-state="unavailable"/);
+    assert.match(
+      loginUnavailableHtml,
+      /data-v1-login-code="RUNTIME_BINDING_MISSING"/
+    );
+    assert.doesNotMatch(loginUnavailableHtml, /data-v1-login-form=/);
+
     const actionMissing = await invokeSpikeServerAction(workerA.baseUrl, actionId, null);
     assert.equal(actionMissing.status, 200);
     assert.match(actionMissing.text, /"httpStatus":503/);
@@ -427,6 +442,19 @@ async function main() {
     assert.match(unauthHtml, /data-runtime-spike-state="denied"/);
     assert.match(unauthHtml, /data-runtime-spike-status="401"/);
     assert.match(unauthHtml, /data-runtime-spike-code="UNAUTHENTICATED"/);
+
+    const loginUnauthRes = await fetch(
+      `${baseUrlB}/v1/login?next=//evil.example&error=%3Cscript%3Ealert(1)%3C/script%3E`
+    );
+    assert.equal(loginUnauthRes.status, 200);
+    assert.equal(
+      loginUnauthRes.headers.get("cache-control"),
+      "private, no-store"
+    );
+    const loginUnauthHtml = await loginUnauthRes.text();
+    assert.match(loginUnauthHtml, /data-v1-page="login"/);
+    assert.match(loginUnauthHtml, /data-v1-login-state="unauthenticated"/);
+    assert.doesNotMatch(loginUnauthHtml, /<script>alert\(1\)<\/script>/i);
 
     const unauthAction = await invokeSpikeServerAction(baseUrlB, actionId, null);
     assert.equal(unauthAction.status, 200);
@@ -552,6 +580,19 @@ async function main() {
     const verifiedHtml = await verifiedSsr.text();
     assert.match(verifiedHtml, /data-runtime-spike-state="verified"/);
     assert.match(verifiedHtml, new RegExp(testEmail));
+
+    const loginAuthRes = await fetch(`${baseUrlB}/v1/login`, {
+      headers: { Cookie: sessionCookie },
+    });
+    assert.equal(loginAuthRes.status, 200);
+    assert.equal(
+      loginAuthRes.headers.get("cache-control"),
+      "private, no-store"
+    );
+    const loginAuthHtml = await loginAuthRes.text();
+    assert.match(loginAuthHtml, /data-v1-page="login"/);
+    assert.match(loginAuthHtml, /data-v1-login-state="authenticated"/);
+    assert.match(loginAuthHtml, new RegExp(testEmail));
 
     const verifiedAction = await invokeSpikeServerAction(
       baseUrlB,
