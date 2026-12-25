@@ -13,11 +13,12 @@ export async function resolve(specifier, context, nextResolve) {
   }
   if (specifier.startsWith("@/")) {
     const p = specifier.replace("@/", "./src/");
+    const resolved =
+      p.endsWith(".ts") || p.endsWith(".tsx") || p.endsWith(".json")
+        ? p
+        : `${p}.ts`;
     return nextResolve(
-      new URL(
-        p.endsWith(".ts") || p.endsWith(".tsx") ? p : p + ".ts",
-        "file://" + process.cwd() + "/"
-      ).href,
+      new URL(resolved, "file://" + process.cwd() + "/").href,
       context
     );
   }
