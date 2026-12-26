@@ -61,6 +61,8 @@ export async function GET(
       contentId: url.searchParams.get("contentId") || undefined,
       dueFrom: url.searchParams.get("dueFrom") || undefined,
       dueTo: url.searchParams.get("dueTo") || undefined,
+      receivedFrom: url.searchParams.get("receivedFrom") || undefined,
+      receivedTo: url.searchParams.get("receivedTo") || undefined,
       archived: archivedParam,
       sortField: url.searchParams.get("sortField") || undefined,
       sortDirection: url.searchParams.get("sortDirection") || undefined,

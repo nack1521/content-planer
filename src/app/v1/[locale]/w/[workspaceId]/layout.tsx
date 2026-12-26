@@ -1,6 +1,5 @@
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { Suspense } from "react";
 import { V1AppShell } from "@/components/v1/shell/V1AppShell";
 import type { V1ShellInitialData } from "@/components/v1/shell/V1ShellContext";
 import { resolveVerifiedIdentity } from "@/lib/v1/auth/identity-adapter";
@@ -102,9 +101,5 @@ export default async function V1WorkspaceLayout({
     sidebarCollapsed: workspaceContext.preferences.sidebarCollapsed,
   };
 
-  return (
-    <Suspense fallback={null}>
-      <V1AppShell initial={initial}>{children}</V1AppShell>
-    </Suspense>
-  );
+  return <V1AppShell initial={initial}>{children}</V1AppShell>;
 }

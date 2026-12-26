@@ -16,6 +16,10 @@ import type {
   WorkspaceFinanceSummaryDto,
 } from "@/lib/v1/dal/finances";
 import {
+  createIdempotencyKeyManager,
+  type IdempotencyKeyManager,
+} from "@/lib/v1/ui/idempotency";
+import {
   computeFinancePreview,
   formatSatangCurrency,
   parseThbToSatang,
@@ -33,6 +37,8 @@ interface FinanceInitialFilters {
   status: string;
   dueFrom: string;
   dueTo: string;
+  receivedFrom: string;
+  receivedTo: string;
   archived: "active" | "archived" | "all";
   sortKey: string;
   detail: string | null;
@@ -141,6 +147,12 @@ export function FinanceWorkspaceClient({
   const [statusFilter, setStatusFilter] = useState(initialFilters.status);
   const [dueFromFilter, setDueFromFilter] = useState(initialFilters.dueFrom);
   const [dueToFilter, setDueToFilter] = useState(initialFilters.dueTo);
+  const [receivedFromFilter, setReceivedFromFilter] = useState(
+    initialFilters.receivedFrom
+  );
+  const [receivedToFilter, setReceivedToFilter] = useState(
+    initialFilters.receivedTo
+  );
   const [archivedFilter, setArchivedFilter] = useState<
     "active" | "archived" | "all"
   >(initialFilters.archived);
@@ -173,6 +185,9 @@ export function FinanceWorkspaceClient({
   } | null>(null);
 
   // Append-only receipt form state
+  const [defaultReceiptDate, setDefaultReceiptDate] = useState(() =>
+    getTodayBangkokDateOnly()
+  );
   const [receiptAmountThb, setReceiptAmountThb] = useState("");
   const [receiptDate, setReceiptDate] = useState(() =>
     getTodayBangkokDateOnly()
@@ -194,6 +209,25 @@ export function FinanceWorkspaceClient({
   const abortRef = useRef<AbortController | null>(null);
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
+  const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
+
+  const getIdempotencyManager = useCallback((): IdempotencyKeyManager => {
+    if (!idempotencyRef.current) {
+      idempotencyRef.current = createIdempotencyKeyManager();
+    }
+    return idempotencyRef.current;
+  }, []);
+
+  const resetReceiptDraft = useCallback(() => {
+    const today = getTodayBangkokDateOnly();
+    setDefaultReceiptDate(today);
+    setReceiptDate(today);
+    setReceiptAmountThb("");
+    setReceiptSlipFileId(null);
+    setVoidingReceiptId(null);
+    setVoidReceiptReason("");
+    setReceiptError(null);
+  }, []);
 
   const contentSelectId = useId();
   const feeInputId = useId();
@@ -205,13 +239,32 @@ export function FinanceWorkspaceClient({
   const receiptAmountId = useId();
   const receiptDateId = useId();
   const receiptSlipUploadId = useId();
+  const dueFromFilterId = useId();
+  const dueToFilterId = useId();
+  const receivedFromFilterId = useId();
+  const receivedToFilterId = useId();
 
   const activeFinance = activeDetail?.finance ?? null;
 
   const isDirty = useMemo(() => {
     if (!activeDetailKey) return false;
-    return JSON.stringify(form) !== JSON.stringify(baseline);
-  }, [activeDetailKey, form, baseline]);
+    const coreDirty = JSON.stringify(form) !== JSON.stringify(baseline);
+    const receiptDraftDirty =
+      receiptAmountThb.trim() !== "" ||
+      receiptSlipFileId !== null ||
+      receiptDate !== defaultReceiptDate ||
+      voidReceiptReason.trim() !== "";
+    return coreDirty || receiptDraftDirty;
+  }, [
+    activeDetailKey,
+    form,
+    baseline,
+    receiptAmountThb,
+    receiptSlipFileId,
+    receiptDate,
+    defaultReceiptDate,
+    voidReceiptReason,
+  ]);
 
   const livePreview = useMemo(() => {
     const feeSatang = parseThbToSatang(form.feeThb, { allowZero: true }) ?? 0;
@@ -259,6 +312,8 @@ export function FinanceWorkspaceClient({
       if (statusFilter) next.set("status", statusFilter);
       if (dueFromFilter) next.set("dueFrom", dueFromFilter);
       if (dueToFilter) next.set("dueTo", dueToFilter);
+      if (receivedFromFilter) next.set("receivedFrom", receivedFromFilter);
+      if (receivedToFilter) next.set("receivedTo", receivedToFilter);
       if (archivedFilter !== "active") next.set("archived", archivedFilter);
       if (sortKey !== "due_date:asc") next.set("sort", sortKey);
       if (targetPage > 1) next.set("page", String(targetPage));
@@ -273,6 +328,8 @@ export function FinanceWorkspaceClient({
       statusFilter,
       dueFromFilter,
       dueToFilter,
+      receivedFromFilter,
+      receivedToFilter,
       archivedFilter,
       sortKey,
       page,
@@ -293,6 +350,8 @@ export function FinanceWorkspaceClient({
       if (statusFilter) qs.set("status", statusFilter);
       if (dueFromFilter) qs.set("dueFrom", dueFromFilter);
       if (dueToFilter) qs.set("dueTo", dueToFilter);
+      if (receivedFromFilter) qs.set("receivedFrom", receivedFromFilter);
+      if (receivedToFilter) qs.set("receivedTo", receivedToFilter);
       if (archivedFilter !== "active") qs.set("archived", archivedFilter);
       if (sortField) qs.set("sortField", sortField);
       if (sortDirection) qs.set("sortDirection", sortDirection);
@@ -355,6 +414,8 @@ export function FinanceWorkspaceClient({
       statusFilter,
       dueFromFilter,
       dueToFilter,
+      receivedFromFilter,
+      receivedToFilter,
       archivedFilter,
     ]
   );
@@ -430,6 +491,8 @@ export function FinanceWorkspaceClient({
     statusFilter,
     dueFromFilter,
     dueToFilter,
+    receivedFromFilter,
+    receivedToFilter,
     archivedFilter,
     sortKey,
   ]);
@@ -440,6 +503,8 @@ export function FinanceWorkspaceClient({
     }
     lastSyncedDetailRef.current = urlDetailParam;
     const timer = window.setTimeout(() => {
+      idempotencyRef.current?.clearAll();
+      resetReceiptDraft();
       if (!urlDetailParam) {
         setActiveDetailKey(null);
         return;
@@ -456,7 +521,7 @@ export function FinanceWorkspaceClient({
       void loadFinanceDetail(urlDetailParam);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [urlDetailParam, loadFinanceDetail]);
+  }, [urlDetailParam, loadFinanceDetail, resetReceiptDraft]);
 
   const openCreateDrawer = (triggerEl?: HTMLElement | null) => {
     if (triggerEl) returnFocusRef.current = triggerEl;
@@ -466,9 +531,8 @@ export function FinanceWorkspaceClient({
     setForm(blank);
     setDrawerError(null);
     setInvoiceError(null);
-    setReceiptError(null);
-    setReceiptAmountThb("");
-    setReceiptSlipFileId(null);
+    resetReceiptDraft();
+    idempotencyRef.current?.clearAll();
     setActiveDetailKey("new");
     lastSyncedDetailRef.current = "new";
     router.replace(buildFinanceUrl({ detailKey: "new" }), { scroll: false });
@@ -485,11 +549,8 @@ export function FinanceWorkspaceClient({
     setForm(snap);
     setDrawerError(null);
     setInvoiceError(null);
-    setReceiptError(null);
-    setReceiptAmountThb("");
-    setReceiptSlipFileId(null);
-    setVoidingReceiptId(null);
-    setVoidReceiptReason("");
+    resetReceiptDraft();
+    idempotencyRef.current?.clearAll();
     setActiveDetailKey(finance.id);
     lastSyncedDetailRef.current = finance.id;
     router.replace(buildFinanceUrl({ detailKey: finance.id }), {
@@ -502,8 +563,8 @@ export function FinanceWorkspaceClient({
     setActiveDetailKey(null);
     setDrawerError(null);
     setInvoiceError(null);
-    setReceiptError(null);
-    setReceiptSlipFileId(null);
+    resetReceiptDraft();
+    idempotencyRef.current?.clearAll();
     lastSyncedDetailRef.current = null;
     router.replace(buildFinanceUrl({ detailKey: null }), { scroll: false });
   };
@@ -527,6 +588,8 @@ export function FinanceWorkspaceClient({
     setStatusFilter("");
     setDueFromFilter("");
     setDueToFilter("");
+    setReceivedFromFilter("");
+    setReceivedToFilter("");
     setArchivedFilter("active");
     setSortKey("due_date:asc");
   };
@@ -557,6 +620,18 @@ export function FinanceWorkspaceClient({
     setDrawerError(null);
     try {
       if (!activeFinance) {
+        const createPayload = {
+          contentId: form.contentId.trim(),
+          feeSatang,
+          commissionIncomeSatang,
+          withholdingBps: form.withholdingBps,
+          withholdingBase: form.withholdingBase,
+          dueDate: form.dueDate.trim() || null,
+        };
+        const idempotencyKey = getIdempotencyManager().getOrCreateKey(
+          "finance:create",
+          createPayload
+        );
         const res = await fetch(
           `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/finances`,
           {
@@ -564,16 +639,9 @@ export function FinanceWorkspaceClient({
             credentials: "same-origin",
             headers: {
               "Content-Type": "application/json",
-              "Idempotency-Key": crypto.randomUUID(),
+              "Idempotency-Key": idempotencyKey,
             },
-            body: JSON.stringify({
-              contentId: form.contentId.trim(),
-              feeSatang,
-              commissionIncomeSatang,
-              withholdingBps: form.withholdingBps,
-              withholdingBase: form.withholdingBase,
-              dueDate: form.dueDate.trim() || null,
-            }),
+            body: JSON.stringify(createPayload),
           }
         );
         const data = (await res.json().catch(() => null)) as {
@@ -590,6 +658,7 @@ export function FinanceWorkspaceClient({
           });
           return;
         }
+        getIdempotencyManager().clear("finance:create");
         const createdId = data.finance.id;
         setActiveDetailKey(createdId);
         lastSyncedDetailRef.current = createdId;
@@ -882,6 +951,16 @@ export function FinanceWorkspaceClient({
 
     setMutating(true);
     setReceiptError(null);
+    const receiptScope = `finance:receipt:create:${activeFinance.id}`;
+    const receiptPayload = {
+      amountSatang,
+      receivedDate: receiptDate,
+      receiveFileId: receiptSlipFileId,
+    };
+    const idempotencyKey = getIdempotencyManager().getOrCreateKey(
+      receiptScope,
+      receiptPayload
+    );
     try {
       const res = await fetch(
         `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/finances/${encodeURIComponent(activeFinance.id)}/receipts`,
@@ -890,13 +969,9 @@ export function FinanceWorkspaceClient({
           credentials: "same-origin",
           headers: {
             "Content-Type": "application/json",
-            "Idempotency-Key": crypto.randomUUID(),
+            "Idempotency-Key": idempotencyKey,
           },
-          body: JSON.stringify({
-            amountSatang,
-            receivedDate: receiptDate,
-            receiveFileId: receiptSlipFileId,
-          }),
+          body: JSON.stringify(receiptPayload),
         }
       );
       const data = (await res.json().catch(() => null)) as
@@ -914,8 +989,8 @@ export function FinanceWorkspaceClient({
         });
         return;
       }
-      setReceiptAmountThb("");
-      setReceiptSlipFileId(null);
+      getIdempotencyManager().clear(receiptScope);
+      resetReceiptDraft();
       applyFinanceDetail({
         finance: data.finance,
         receipts: data.receipts,
@@ -940,6 +1015,12 @@ export function FinanceWorkspaceClient({
     }
     setMutating(true);
     setReceiptError(null);
+    const voidScope = `finance:receipt:void:${activeFinance.id}:${receiptId}`;
+    const voidPayload = { voidReason: trimmed };
+    const idempotencyKey = getIdempotencyManager().getOrCreateKey(
+      voidScope,
+      voidPayload
+    );
     try {
       const res = await fetch(
         `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/finances/${encodeURIComponent(activeFinance.id)}/receipts/${encodeURIComponent(receiptId)}/void`,
@@ -948,9 +1029,9 @@ export function FinanceWorkspaceClient({
           credentials: "same-origin",
           headers: {
             "Content-Type": "application/json",
-            "Idempotency-Key": crypto.randomUUID(),
+            "Idempotency-Key": idempotencyKey,
           },
-          body: JSON.stringify({ voidReason: trimmed }),
+          body: JSON.stringify(voidPayload),
         }
       );
       const data = (await res.json().catch(() => null)) as
@@ -968,6 +1049,7 @@ export function FinanceWorkspaceClient({
         });
         return;
       }
+      getIdempotencyManager().clear(voidScope);
       applyFinanceDetail({
         finance: data.finance,
         receipts: data.receipts,
@@ -990,6 +1072,8 @@ export function FinanceWorkspaceClient({
     statusFilter.length > 0 ||
     dueFromFilter.length > 0 ||
     dueToFilter.length > 0 ||
+    receivedFromFilter.length > 0 ||
+    receivedToFilter.length > 0 ||
     archivedFilter !== "active";
 
   const summaryMetrics = [
@@ -1122,21 +1206,71 @@ export function FinanceWorkspaceClient({
           ))}
         </select>
 
-        <input
-          type="date"
-          aria-label={messages.finance.filterDueFrom}
-          value={dueFromFilter}
-          onChange={(event) => setDueFromFilter(event.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
-        />
+        <div className="flex flex-wrap items-end gap-2">
+          <div>
+            <label
+              htmlFor={dueFromFilterId}
+              className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
+            >
+              {messages.finance.filterDueFrom}
+            </label>
+            <input
+              id={dueFromFilterId}
+              type="date"
+              value={dueFromFilter}
+              onChange={(event) => setDueFromFilter(event.target.value)}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            />
+          </div>
 
-        <input
-          type="date"
-          aria-label={messages.finance.filterDueTo}
-          value={dueToFilter}
-          onChange={(event) => setDueToFilter(event.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
-        />
+          <div>
+            <label
+              htmlFor={dueToFilterId}
+              className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
+            >
+              {messages.finance.filterDueTo}
+            </label>
+            <input
+              id={dueToFilterId}
+              type="date"
+              value={dueToFilter}
+              onChange={(event) => setDueToFilter(event.target.value)}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor={receivedFromFilterId}
+              className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
+            >
+              {messages.finance.filterReceivedFrom}
+            </label>
+            <input
+              id={receivedFromFilterId}
+              type="date"
+              value={receivedFromFilter}
+              onChange={(event) => setReceivedFromFilter(event.target.value)}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor={receivedToFilterId}
+              className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
+            >
+              {messages.finance.filterReceivedTo}
+            </label>
+            <input
+              id={receivedToFilterId}
+              type="date"
+              value={receivedToFilter}
+              onChange={(event) => setReceivedToFilter(event.target.value)}
+              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            />
+          </div>
+        </div>
 
         <select
           aria-label={messages.finance.filterArchived}

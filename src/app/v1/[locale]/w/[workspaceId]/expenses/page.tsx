@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { ExpensesWorkspaceClient } from "@/components/v1/expenses/ExpensesWorkspaceClient";
-import {
-  V1ModuleDisabledCard,
-  V1PageErrorCard,
-} from "@/components/v1/ui/ModuleStateCard";
+import { V1PageErrorCard } from "@/components/v1/ui/ModuleStateCard";
 import {
   DalError,
   DEFAULT_PAGE_SIZE,
@@ -155,12 +153,7 @@ export default async function V1ExpensesPage({
   });
 
   if (guard.kind === "module-disabled") {
-    return (
-      <V1ModuleDisabledCard
-        locale={guard.locale}
-        workspaceId={guard.workspaceId}
-      />
-    );
+    notFound();
   }
   if (guard.kind === "error") {
     const messages = getV1Messages(guard.locale);
@@ -258,12 +251,7 @@ export default async function V1ExpensesPage({
   } catch (error) {
     if (error instanceof DalError) {
       if (error.code === "MODULE_DISABLED") {
-        return (
-          <V1ModuleDisabledCard
-            locale={guard.locale}
-            workspaceId={scope.workspaceId}
-          />
-        );
+        notFound();
       }
       loadError = { code: error.code, requestId: error.requestId };
     } else {

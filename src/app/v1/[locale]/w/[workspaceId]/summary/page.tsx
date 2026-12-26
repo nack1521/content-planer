@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { SummaryDashboardClient } from "@/components/v1/summary/SummaryDashboardClient";
-import {
-  V1ModuleDisabledCard,
-  V1PageErrorCard,
-} from "@/components/v1/ui/ModuleStateCard";
+import { V1PageErrorCard } from "@/components/v1/ui/ModuleStateCard";
 import {
   DalError,
   getScopedDashboard,
@@ -59,12 +57,7 @@ export default async function V1SummaryPage({
   });
 
   if (guard.kind === "module-disabled") {
-    return (
-      <V1ModuleDisabledCard
-        locale={guard.locale}
-        workspaceId={guard.workspaceId}
-      />
-    );
+    notFound();
   }
   if (guard.kind === "error") {
     const messages = getV1Messages(guard.locale);
@@ -94,12 +87,7 @@ export default async function V1SummaryPage({
     const messages = getV1Messages(guard.locale);
     if (error instanceof DalError) {
       if (error.code === "MODULE_DISABLED") {
-        return (
-          <V1ModuleDisabledCard
-            locale={guard.locale}
-            workspaceId={guard.scope.workspaceId}
-          />
-        );
+        notFound();
       }
       return (
         <V1PageErrorCard

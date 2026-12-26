@@ -272,6 +272,154 @@ function hasTwoDistinctSlotCandidates(
   return false;
 }
 
+interface RevisionFeasibilityResult {
+  validCandidatesBySlot: Map<1 | 2, Set<string>>;
+  openSlots: Array<1 | 2>;
+  decidedSlots: Set<1 | 2>;
+  decidedApproverIds: Set<string>;
+  needsRevisionReset: boolean;
+  isSlotFeasibleForApproval: (slot: 1 | 2, userId: string) => boolean;
+  getFeasibleApprovalSlots: (userId: string) => Array<1 | 2>;
+}
+
+function evaluateRevisionFeasibility(params: {
+  expenseStatus: ExpenseStatus;
+  archivedAt: number | null;
+  requesterId: string;
+  currentRevisionSlots: ExpenseRevisionSlotDto[];
+  currentSlots: ApprovalSlotDto[];
+  currentRevApprovals: ExpenseApprovalDto[];
+}): RevisionFeasibilityResult {
+  const {
+    expenseStatus,
+    archivedAt,
+    requesterId,
+    currentRevisionSlots,
+    currentSlots,
+    currentRevApprovals,
+  } = params;
+
+  const decidedSlots = new Set<1 | 2>(currentRevApprovals.map((a) => a.slot));
+  const decidedApproverIds = new Set<string>(
+    currentRevApprovals.map((a) => a.approverId)
+  );
+  const currentSlotByNum = new Map<1 | 2, ApprovalSlotDto>(
+    currentSlots.map((s) => [s.slot, s])
+  );
+
+  const validCandidatesBySlot = new Map<1 | 2, Set<string>>([
+    [1, new Set<string>()],
+    [2, new Set<string>()],
+  ]);
+
+  for (const rs of currentRevisionSlots) {
+    const curSlot = currentSlotByNum.get(rs.slot);
+    const slotCandidates = validCandidatesBySlot.get(rs.slot)!;
+    const rawCandidates = [rs.primaryUserId, rs.backupUserId].filter(
+      (u): u is string => typeof u === "string" && u.length > 0
+    );
+
+    for (const candidate of rawCandidates) {
+      if (candidate === requesterId) {
+        continue;
+      }
+      if (decidedApproverIds.has(candidate)) {
+        continue;
+      }
+      const stillActiveInCurrentSlot = Boolean(
+        curSlot &&
+          ((curSlot.primaryUserId === candidate && curSlot.primaryActive) ||
+            (curSlot.backupUserId === candidate && curSlot.backupActive))
+      );
+      if (stillActiveInCurrentSlot) {
+        slotCandidates.add(candidate);
+      }
+    }
+  }
+
+  const openSlots: Array<1 | 2> = currentRevisionSlots
+    .filter((rs) => !decidedSlots.has(rs.slot))
+    .map((rs) => rs.slot);
+
+  let needsRevisionReset = false;
+  if (expenseStatus === "pending" && archivedAt === null) {
+    if (currentRevisionSlots.length < 2) {
+      needsRevisionReset = true;
+    } else if (openSlots.length === 1) {
+      const onlyOpen = openSlots[0];
+      const candidates = validCandidatesBySlot.get(onlyOpen) ?? new Set<string>();
+      needsRevisionReset = candidates.size < 1;
+    } else if (openSlots.length === 2) {
+      const c1 = validCandidatesBySlot.get(1) ?? new Set<string>();
+      const c2 = validCandidatesBySlot.get(2) ?? new Set<string>();
+      let hasDistinctPair = false;
+      for (const u1 of c1) {
+        for (const u2 of c2) {
+          if (u1 !== u2) {
+            hasDistinctPair = true;
+            break;
+          }
+        }
+        if (hasDistinctPair) break;
+      }
+      needsRevisionReset = !hasDistinctPair;
+    }
+  }
+
+  const isSlotFeasibleForApproval = (slot: 1 | 2, userId: string): boolean => {
+    if (expenseStatus !== "pending" || archivedAt !== null) {
+      return false;
+    }
+    if (userId === requesterId || decidedApproverIds.has(userId)) {
+      return false;
+    }
+    if (!openSlots.includes(slot)) {
+      return false;
+    }
+    const slotCandidates = validCandidatesBySlot.get(slot);
+    if (!slotCandidates || !slotCandidates.has(userId)) {
+      return false;
+    }
+    if (openSlots.length === 1) {
+      return true;
+    }
+    if (openSlots.length === 2) {
+      const otherSlot: 1 | 2 = slot === 1 ? 2 : 1;
+      const otherCandidates = validCandidatesBySlot.get(otherSlot);
+      if (!otherCandidates) {
+        return false;
+      }
+      for (const otherUser of otherCandidates) {
+        if (otherUser !== userId) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return false;
+  };
+
+  const getFeasibleApprovalSlots = (userId: string): Array<1 | 2> => {
+    const result: Array<1 | 2> = [];
+    for (const slot of openSlots) {
+      if (isSlotFeasibleForApproval(slot, userId)) {
+        result.push(slot);
+      }
+    }
+    return result;
+  };
+
+  return {
+    validCandidatesBySlot,
+    openSlots,
+    decidedSlots,
+    decidedApproverIds,
+    needsRevisionReset,
+    isSlotFeasibleForApproval,
+    getFeasibleApprovalSlots,
+  };
+}
+
 async function assertExpensesModuleAndRole(scope: Scope): Promise<void> {
   assertValidScope(scope);
   await assertKvFlagEnabled(scope, "expenses");
@@ -953,55 +1101,18 @@ export async function getScopedExpenseDetail(
   }));
 
   const currentRevApprovals = approvals.filter((a) => a.revision === expense.revision);
-  const decidedSlots = new Set<number>(currentRevApprovals.map((a) => a.slot));
-  const actorAlreadyDecided = currentRevApprovals.some(
-    (a) => a.approverId === scope.userId
+  const feasibility = evaluateRevisionFeasibility({
+    expenseStatus: expense.status,
+    archivedAt: expense.archivedAt,
+    requesterId: expense.requesterId,
+    currentRevisionSlots,
+    currentSlots,
+    currentRevApprovals,
+  });
+
+  const eligibleSlotsForCurrentUser = feasibility.getFeasibleApprovalSlots(
+    scope.userId
   );
-
-  const currentSlotByNum = new Map<1 | 2, ApprovalSlotDto>(
-    currentSlots.map((s) => [s.slot, s])
-  );
-
-  const eligibleSlotsForCurrentUser: Array<1 | 2> = [];
-  let needsRevisionReset = false;
-
-  if (expense.status === "pending" && expense.archivedAt === null) {
-    for (const rs of currentRevisionSlots) {
-      const curSlot = currentSlotByNum.get(rs.slot);
-      const primaryStillValid = Boolean(
-        curSlot &&
-          ((curSlot.primaryUserId === rs.primaryUserId && curSlot.primaryActive) ||
-            (curSlot.backupUserId === rs.primaryUserId && curSlot.backupActive))
-      );
-      const backupStillValid = Boolean(
-        rs.backupUserId &&
-          curSlot &&
-          ((curSlot.primaryUserId === rs.backupUserId && curSlot.primaryActive) ||
-            (curSlot.backupUserId === rs.backupUserId && curSlot.backupActive))
-      );
-
-      if (!decidedSlots.has(rs.slot) && !primaryStillValid && !backupStillValid) {
-        needsRevisionReset = true;
-      }
-
-      if (
-        !actorAlreadyDecided &&
-        !decidedSlots.has(rs.slot) &&
-        expense.requesterId !== scope.userId
-      ) {
-        const actorInSnapshot =
-          rs.primaryUserId === scope.userId || rs.backupUserId === scope.userId;
-        const actorInCurrentSlot = Boolean(
-          curSlot &&
-            ((curSlot.primaryUserId === scope.userId && curSlot.primaryActive) ||
-              (curSlot.backupUserId === scope.userId && curSlot.backupActive))
-        );
-        if (actorInSnapshot && actorInCurrentSlot) {
-          eligibleSlotsForCurrentUser.push(rs.slot);
-        }
-      }
-    }
-  }
 
   return {
     expense,
@@ -1009,7 +1120,7 @@ export async function getScopedExpenseDetail(
     approvals,
     eligibleSlotsForCurrentUser,
     canCurrentUserApprove: eligibleSlotsForCurrentUser.length > 0,
-    needsRevisionReset,
+    needsRevisionReset: feasibility.needsRevisionReset,
   };
 }
 
@@ -1989,6 +2100,28 @@ export async function decideScopedExpenseApproval(
   }
 
   const decidedSlotSet = new Set<number>(currentRevApprovals.map((a) => a.slot));
+  const slotsState = await getScopedApprovalSlots(scope);
+  const currentSlotByNum = new Map<1 | 2, ApprovalSlotDto>(
+    slotsState.slots.map((s) => [s.slot, s])
+  );
+  const feasibility = evaluateRevisionFeasibility({
+    expenseStatus: exp.status,
+    archivedAt: exp.archivedAt,
+    requesterId: exp.requesterId,
+    currentRevisionSlots: current.currentRevisionSlots,
+    currentSlots: slotsState.slots,
+    currentRevApprovals,
+  });
+
+  const isActorActiveInCurrentSlot = (slotNum: 1 | 2): boolean => {
+    const curSlot = currentSlotByNum.get(slotNum);
+    return Boolean(
+      curSlot &&
+        ((curSlot.primaryUserId === scope.userId && curSlot.primaryActive) ||
+          (curSlot.backupUserId === scope.userId && curSlot.backupActive))
+    );
+  };
+
   let targetSlot: 1 | 2;
   if (requestedSlot !== null) {
     const matched = actorSnapshotSlots.find((s) => s.slot === requestedSlot);
@@ -2008,10 +2141,31 @@ export async function decideScopedExpenseApproval(
         "Requested approval slot already has a decision"
       );
     }
+    if (!isActorActiveInCurrentSlot(requestedSlot)) {
+      throw new DalError(
+        403,
+        "FORBIDDEN",
+        scope.requestId,
+        "Approver removed from current approval slots; owner must reset revision"
+      );
+    }
+    if (
+      decision === "approved" &&
+      !feasibility.isSlotFeasibleForApproval(requestedSlot, scope.userId)
+    ) {
+      throw new DalError(
+        409,
+        "CONFLICT",
+        scope.requestId,
+        "Approving this slot would leave no distinct eligible approver for the other slot"
+      );
+    }
     targetSlot = requestedSlot;
   } else {
-    const openSlot = actorSnapshotSlots.find((s) => !decidedSlotSet.has(s.slot));
-    if (!openSlot) {
+    const openActorSlots = actorSnapshotSlots.filter(
+      (s) => !decidedSlotSet.has(s.slot)
+    );
+    if (openActorSlots.length === 0) {
       throw new DalError(
         409,
         "CONFLICT",
@@ -2019,31 +2173,33 @@ export async function decideScopedExpenseApproval(
         "Assigned approval slot already has a decision"
       );
     }
-    targetSlot = openSlot.slot;
-  }
-
-  // SEC27: Approver must STILL be designated in current workspace approval_slots for targetSlot.
-  const currentSlotRow = await db
-    .prepare(
-      `SELECT primary_user_id, backup_user_id
-       FROM approval_slots
-       WHERE workspace_id = ? AND slot = ?
-       LIMIT 1`
-    )
-    .bind(scope.workspaceId, targetSlot)
-    .first<{ primary_user_id: string; backup_user_id: string | null }>();
-
-  if (
-    !currentSlotRow ||
-    (currentSlotRow.primary_user_id !== scope.userId &&
-      currentSlotRow.backup_user_id !== scope.userId)
-  ) {
-    throw new DalError(
-      403,
-      "FORBIDDEN",
-      scope.requestId,
-      "Approver removed from current approval slots; owner must reset revision"
+    const activeOpenActorSlots = openActorSlots.filter((s) =>
+      isActorActiveInCurrentSlot(s.slot)
     );
+    if (activeOpenActorSlots.length === 0) {
+      throw new DalError(
+        403,
+        "FORBIDDEN",
+        scope.requestId,
+        "Approver removed from current approval slots; owner must reset revision"
+      );
+    }
+    if (decision === "approved") {
+      const feasibleSlot = activeOpenActorSlots.find((s) =>
+        feasibility.isSlotFeasibleForApproval(s.slot, scope.userId)
+      );
+      if (!feasibleSlot) {
+        throw new DalError(
+          409,
+          "CONFLICT",
+          scope.requestId,
+          "Approving cannot complete two distinct approvers; owner must reset revision"
+        );
+      }
+      targetSlot = feasibleSlot.slot;
+    } else {
+      targetSlot = activeOpenActorSlots[0].slot;
+    }
   }
 
   const approvalId = randomUUID();

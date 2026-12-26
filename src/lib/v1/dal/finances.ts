@@ -582,6 +582,8 @@ export async function listScopedFinances(
     contentId?: string;
     dueFrom?: string;
     dueTo?: string;
+    receivedFrom?: string;
+    receivedTo?: string;
     archived?: "active" | "archived" | "all";
     sortField?: string;
     sortDirection?: string;
@@ -638,6 +640,39 @@ export async function listScopedFinances(
       whereParts.push("fin.due_date <= ?");
       bindings.push(dueTo);
     }
+  }
+
+  const receivedFrom = params?.receivedFrom
+    ? assertValidOptionalDateOnly(
+        params.receivedFrom,
+        scope.requestId,
+        "receivedFrom"
+      )
+    : null;
+  const receivedTo = params?.receivedTo
+    ? assertValidOptionalDateOnly(
+        params.receivedTo,
+        scope.requestId,
+        "receivedTo"
+      )
+    : null;
+  if (receivedFrom || receivedTo) {
+    const receiptConditions: string[] = [
+      "fr.workspace_id = fin.workspace_id",
+      "fr.finance_id = fin.id",
+      "fr.voided_at IS NULL",
+    ];
+    if (receivedFrom) {
+      receiptConditions.push("fr.received_date >= ?");
+      bindings.push(receivedFrom);
+    }
+    if (receivedTo) {
+      receiptConditions.push("fr.received_date <= ?");
+      bindings.push(receivedTo);
+    }
+    whereParts.push(
+      `EXISTS (SELECT 1 FROM finance_receipts fr WHERE ${receiptConditions.join(" AND ")})`
+    );
   }
 
   if (params?.status) {

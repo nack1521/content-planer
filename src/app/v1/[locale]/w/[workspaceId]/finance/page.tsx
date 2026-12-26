@@ -1,10 +1,8 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { Suspense } from "react";
 import { FinanceWorkspaceClient } from "@/components/v1/finance/FinanceWorkspaceClient";
-import {
-  V1ModuleDisabledCard,
-  V1PageErrorCard,
-} from "@/components/v1/ui/ModuleStateCard";
+import { V1PageErrorCard } from "@/components/v1/ui/ModuleStateCard";
 import {
   DalError,
   DEFAULT_PAGE_SIZE,
@@ -70,6 +68,12 @@ function parseFinanceSearchParams(sp: RawSearchParams) {
   const dueToRaw = pickSearchParam(sp, "dueTo")?.trim() ?? "";
   const dueTo = isValidDateOnly(dueToRaw) ? dueToRaw : "";
 
+  const receivedFromRaw = pickSearchParam(sp, "receivedFrom")?.trim() ?? "";
+  const receivedFrom = isValidDateOnly(receivedFromRaw) ? receivedFromRaw : "";
+
+  const receivedToRaw = pickSearchParam(sp, "receivedTo")?.trim() ?? "";
+  const receivedTo = isValidDateOnly(receivedToRaw) ? receivedToRaw : "";
+
   const archivedRaw = pickSearchParam(sp, "archived")?.trim() ?? "active";
   const archived: "active" | "archived" | "all" =
     archivedRaw === "archived" || archivedRaw === "all"
@@ -121,6 +125,8 @@ function parseFinanceSearchParams(sp: RawSearchParams) {
     status,
     dueFrom,
     dueTo,
+    receivedFrom,
+    receivedTo,
     archived,
     sortField,
     sortDirection,
@@ -167,12 +173,7 @@ export default async function V1FinancePage({
   });
 
   if (guard.kind === "module-disabled") {
-    return (
-      <V1ModuleDisabledCard
-        locale={guard.locale}
-        workspaceId={guard.workspaceId}
-      />
-    );
+    notFound();
   }
   if (guard.kind === "error") {
     const messages = getV1Messages(guard.locale);
@@ -227,6 +228,8 @@ export default async function V1FinancePage({
         status: parsed.status || undefined,
         dueFrom: parsed.dueFrom || undefined,
         dueTo: parsed.dueTo || undefined,
+        receivedFrom: parsed.receivedFrom || undefined,
+        receivedTo: parsed.receivedTo || undefined,
         archived: parsed.archived,
         sortField: parsed.sortField,
         sortDirection: parsed.sortDirection,
@@ -266,12 +269,7 @@ export default async function V1FinancePage({
   } catch (error) {
     if (error instanceof DalError) {
       if (error.code === "MODULE_DISABLED") {
-        return (
-          <V1ModuleDisabledCard
-            locale={guard.locale}
-            workspaceId={scope.workspaceId}
-          />
-        );
+        notFound();
       }
       loadError = { code: error.code, requestId: error.requestId };
     } else {
@@ -299,6 +297,8 @@ export default async function V1FinancePage({
           status: parsed.status,
           dueFrom: parsed.dueFrom,
           dueTo: parsed.dueTo,
+          receivedFrom: parsed.receivedFrom,
+          receivedTo: parsed.receivedTo,
           archived: parsed.archived,
           sortKey: parsed.sortKey,
           detail: initialDetailNotFound ? null : parsed.detail,

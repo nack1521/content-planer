@@ -210,7 +210,10 @@ export function SummaryDashboardClient({
   const expensesBase = buildWorkspacePath(locale, workspace.id, "expenses");
   const ideasBase = buildWorkspacePath(locale, workspace.id, "ideas");
 
-  const financePeriodHref = `${financeBase}?dueFrom=${encodeURIComponent(
+  const financeReceivedPeriodHref = `${financeBase}?receivedFrom=${encodeURIComponent(
+    dashboard.period.from
+  )}&receivedTo=${encodeURIComponent(dashboard.period.to)}`;
+  const financeDuePeriodHref = `${financeBase}?dueFrom=${encodeURIComponent(
     dashboard.period.from
   )}&dueTo=${encodeURIComponent(dashboard.period.to)}`;
 
@@ -508,7 +511,7 @@ export function SummaryDashboardClient({
               </div>
               <div className="mt-3">
                 <Link
-                  href={financePeriodHref}
+                  href={financeReceivedPeriodHref}
                   className="inline-flex min-h-[44px] items-center text-sm font-medium text-[var(--v1-accent)] hover:underline"
                 >
                   {messages.summary.drillFinance}
@@ -544,7 +547,7 @@ export function SummaryDashboardClient({
               </div>
               <div className="mt-3">
                 <Link
-                  href={financePeriodHref}
+                  href={financeDuePeriodHref}
                   className="inline-flex min-h-[44px] items-center text-sm font-medium text-[var(--v1-accent)] hover:underline"
                 >
                   {messages.summary.drillFinance}

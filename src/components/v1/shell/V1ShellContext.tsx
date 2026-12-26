@@ -1,6 +1,6 @@
 "use client";
 
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   createContext,
   useCallback,
@@ -174,7 +174,6 @@ export function V1ShellProvider({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useSearchParams();
 
   const [themeOverride, setThemeOverride] = useState<{
     base: V1Theme;
@@ -298,7 +297,10 @@ export function V1ShellProvider({
         return true;
       }
       writeDraftsToBrowserStorage(initial.userId, initial.workspace.id, drafts);
-      const queryStr = searchParams?.toString() ?? "";
+      const queryStr =
+        typeof window !== "undefined"
+          ? window.location.search.replace(/^\?/, "")
+          : "";
       const nextUrl = replaceLocaleInV1Path(pathname, nextLocale, queryStr);
 
       let persisted = true;
@@ -324,7 +326,6 @@ export function V1ShellProvider({
       initial.workspace.id,
       pathname,
       router,
-      searchParams,
     ]
   );
 
@@ -516,6 +517,10 @@ export function V1ShellProvider({
   return (
     <V1ShellContext.Provider value={value}>{children}</V1ShellContext.Provider>
   );
+}
+
+export function useOptionalV1Shell(): V1ShellContextValue | null {
+  return useContext(V1ShellContext);
 }
 
 export function useV1Shell(): V1ShellContextValue {

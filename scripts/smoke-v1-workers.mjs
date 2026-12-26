@@ -1142,6 +1142,66 @@ async function main() {
     );
     console.log("PASS Case (j): U05 SSR pages verified (unauth 307, owner 200, KOL restricted & summary disclaimer).");
 
+    // Case (k): T-032 Disabled U05 modules return real HTTP 404 on direct SSR URLs
+    console.log("=== Case (k): T-032 Disabled U05 modules return real HTTP 404 on SSR ===");
+    runWranglerSync([
+      "d1",
+      "execute",
+      "DB",
+      "--local",
+      "--persist-to",
+      tempPersistDir,
+      "--command",
+      `UPDATE workspace_modules SET enabled = 0 WHERE workspace_id = '${smokeTeamId}' AND module_key IN ('expenses', 'finance', 'summary');`,
+    ]);
+    for (const section of ["expenses", "finance", "summary"]) {
+      const disabledSsrRes = await fetch(
+        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        { headers: { Cookie: ownerSession.cookie }, redirect: "manual" }
+      );
+      assert.equal(
+        disabledSsrRes.status,
+        404,
+        `Disabled module /${section} SSR must return HTTP 404, got ${disabledSsrRes.status}`
+      );
+      const disabledCc = disabledSsrRes.headers.get("cache-control") ?? "";
+      assert.ok(
+        disabledCc.includes("private") && disabledCc.includes("no-store"),
+        `Disabled module /${section} 404 must include private and no-store, got ${disabledCc}`
+      );
+      assert.equal(
+        disabledSsrRes.headers.get("referrer-policy"),
+        "no-referrer"
+      );
+      const disabledHtml = await disabledSsrRes.text();
+      assert.ok(
+        disabledHtml.includes('name="robots" content="noindex"') ||
+          disabledHtml.includes('data-v1-not-found="true"'),
+        `Disabled module /${section} 404 response must include noindex/not-found markup`
+      );
+      assert.equal(
+        disabledHtml.includes(`data-v1-${section}-workspace="true"`),
+        false,
+        `Disabled module /${section} must not leak workspace HTML`
+      );
+      assert.equal(
+        disabledHtml.includes('data-v1-summary-dashboard="true"'),
+        false,
+        `Disabled module /${section} must not leak summary dashboard HTML`
+      );
+    }
+    runWranglerSync([
+      "d1",
+      "execute",
+      "DB",
+      "--local",
+      "--persist-to",
+      tempPersistDir,
+      "--command",
+      `UPDATE workspace_modules SET enabled = 1 WHERE workspace_id = '${smokeTeamId}' AND module_key IN ('expenses', 'finance', 'summary');`,
+    ]);
+    console.log("PASS Case (k): Disabled /expenses, /finance, /summary SSR routes all returned real HTTP 404.");
+
     // Bonus: Verify v0 route boots cleanly without touching v0 external services
     const legacyLogin = await fetch(`${baseUrlB}/th/login`, { redirect: "manual" });
     assert.equal(legacyLogin.status, 200);

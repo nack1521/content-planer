@@ -54,6 +54,7 @@ import { computeFinanceNumbers } from "@/lib/v1/dal/finances";
 import { getEffectiveKvFlags } from "@/lib/v1/dal/flags";
 import { resolveScope } from "@/lib/v1/dal/scope";
 import { readLocalMockEmailsForRecipient } from "@/lib/v1/email/index";
+import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
 import {
   computeFinancePreview,
   parseThbToSatang,
@@ -2444,5 +2445,514 @@ describe("U05 Part 1 — Role-Based Dashboard A1 (§7.3), Template Security (SEC
         finPageSrc.indexOf("listScopedFinances("),
       "finance/page.tsx must guard KOL/Viewer before calling listScopedFinances"
     );
+  });
+});
+
+describe("U05 QA Regression Fixes (T-028 to T-032)", () => {
+  it("T-028: prevents dual-approval deadlock, auto-selects feasible slot, rejects deadlocking slot 409, and allows owner reset-revision with 1 approval present", async () => {
+    const owner = await signInWithOtp({
+      email: "u05-t028-owner@example.test",
+      name: "T028 Owner",
+    });
+    const manager = await signInWithOtp({
+      email: "u05-t028-mgr@example.test",
+      name: "T028 Manager",
+    });
+    const secretary = await signInWithOtp({
+      email: "u05-t028-sec@example.test",
+      name: "T028 Secretary",
+    });
+    const manager2 = await signInWithOtp({
+      email: "u05-t028-mgr2@example.test",
+      name: "T028 Manager 2",
+    });
+
+    const teamId = await createTeamWorkspace(owner, "U05 T028 Deadlock Team");
+    await addWorkspaceMember(teamId, manager.userId, "manager");
+    await addWorkspaceMember(teamId, secretary.userId, "secretary");
+    await addWorkspaceMember(teamId, manager2.userId, "manager");
+
+    // Slot 1: { Owner, Secretary }, Slot 2: { Owner, null }
+    const slotsRes = await approvalSlotsRoute.PUT(
+      makeRequest(`/api/v1/workspaces/${teamId}/approval-slots`, {
+        method: "PUT",
+        cookie: owner.cookie,
+        json: {
+          slots: [
+            { slot: 1, primaryUserId: owner.userId, backupUserId: secretary.userId },
+            { slot: 2, primaryUserId: owner.userId, backupUserId: null },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal(slotsRes.status, 200);
+
+    // Manager creates & submits expense #1
+    const c1 = await expensesRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses`, {
+        method: "POST",
+        cookie: manager.cookie,
+        json: { category: "item", amountSatang: 40000, payee: "T028 Props" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal(c1.status, 201);
+    const exp1 = (await c1.json()).expense;
+
+    const sub1 = await expenseSubmitRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp1.id}/submit`, {
+        method: "POST",
+        cookie: manager.cookie,
+        json: { expectedVersion: exp1.version },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp1.id }) }
+    );
+    assert.equal(sub1.status, 200);
+
+    // Owner detail MUST expose ONLY slot 2 as feasible (never slot 1, which would deadlock slot 2)
+    const ownerDetRes = await expenseDetailRoute.GET(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp1.id}`, {
+        cookie: owner.cookie,
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp1.id }) }
+    );
+    assert.equal(ownerDetRes.status, 200);
+    const ownerDet = await ownerDetRes.json();
+    assert.deepEqual(ownerDet.eligibleSlotsForCurrentUser, [2]);
+    assert.equal(ownerDet.canCurrentUserApprove, true);
+    assert.equal(ownerDet.needsRevisionReset, false);
+
+    // Secretary detail exposes slot 1 as feasible
+    const secDetRes = await expenseDetailRoute.GET(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp1.id}`, {
+        cookie: secretary.cookie,
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp1.id }) }
+    );
+    const secDet = await secDetRes.json();
+    assert.deepEqual(secDet.eligibleSlotsForCurrentUser, [1]);
+    assert.equal(secDet.canCurrentUserApprove, true);
+
+    // Explicitly requesting deadlocking Slot 1 as Owner MUST return 409 CONFLICT
+    const deadlockSlotReq = await expenseApprovalsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp1.id}/approvals`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { decision: "approved", expectedRevision: 1, slot: 1 },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp1.id }) }
+    );
+    assert.equal(deadlockSlotReq.status, 409);
+    assert.equal((await deadlockSlotReq.json()).code, "CONFLICT");
+
+    // Auto-selecting slot (omitting slot) as Owner MUST choose Slot 2
+    const ownerAutoApp = await expenseApprovalsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp1.id}/approvals`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { decision: "approved", expectedRevision: 1 },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp1.id }) }
+    );
+    assert.equal(ownerAutoApp.status, 201);
+    const afterOwnerApp = await ownerAutoApp.json();
+    assert.equal(afterOwnerApp.approval.slot, 2);
+    assert.equal(afterOwnerApp.expense.status, "pending");
+
+    // Secretary approves Slot 1 -> expense becomes approved!
+    const secApp = await expenseApprovalsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp1.id}/approvals`, {
+        method: "POST",
+        cookie: secretary.cookie,
+        json: { decision: "approved", expectedRevision: 1 },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp1.id }) }
+    );
+    assert.equal(secApp.status, 201);
+    const afterSecApp = await secApp.json();
+    assert.equal(afterSecApp.approval.slot, 1);
+    assert.equal(afterSecApp.expense.status, "approved");
+
+    // Deadlock case with 1 existing approval:
+    // Slot 1 = { Owner, Manager2 }, Slot 2 = { Owner, Secretary }
+    await approvalSlotsRoute.PUT(
+      makeRequest(`/api/v1/workspaces/${teamId}/approval-slots`, {
+        method: "PUT",
+        cookie: owner.cookie,
+        json: {
+          slots: [
+            { slot: 1, primaryUserId: owner.userId, backupUserId: manager2.userId },
+            { slot: 2, primaryUserId: owner.userId, backupUserId: secretary.userId },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+
+    const c2 = await expensesRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses`, {
+        method: "POST",
+        cookie: manager.cookie,
+        json: { category: "other", amountSatang: 30000, payee: "T028 Deadlock Reset" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    const exp2 = (await c2.json()).expense;
+    await expenseSubmitRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp2.id}/submit`, {
+        method: "POST",
+        cookie: manager.cookie,
+        json: { expectedVersion: exp2.version },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp2.id }) }
+    );
+
+    // Owner approves Slot 1 (feasible while Secretary is active in Slot 2)
+    const exp2App1 = await expenseApprovalsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp2.id}/approvals`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { decision: "approved", expectedRevision: 1, slot: 1 },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp2.id }) }
+    );
+    assert.equal(exp2App1.status, 201);
+
+    // Owner removes Secretary from Slot 2 (leaving only Owner in Slot 2, who already decided Slot 1)
+    const dropSecRes = await approvalSlotsRoute.PUT(
+      makeRequest(`/api/v1/workspaces/${teamId}/approval-slots`, {
+        method: "PUT",
+        cookie: owner.cookie,
+        json: {
+          slots: [
+            { slot: 1, primaryUserId: owner.userId, backupUserId: manager2.userId },
+            { slot: 2, primaryUserId: owner.userId, backupUserId: null },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal(dropSecRes.status, 200);
+
+    // Remaining open Slot 2 has 0 valid candidates distinct from decided approver (Owner) -> needsRevisionReset = true
+    const deadlockedDetRes = await expenseDetailRoute.GET(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp2.id}`, {
+        cookie: owner.cookie,
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp2.id }) }
+    );
+    const deadlockedDet = await deadlockedDetRes.json();
+    assert.equal(deadlockedDet.expense.status, "pending");
+    assert.equal(deadlockedDet.expense.approvalsCount, 1);
+    assert.equal(deadlockedDet.needsRevisionReset, true);
+    assert.equal(deadlockedDet.canCurrentUserApprove, false);
+
+    // Owner unlocks via reset-revision even with 1 approval present -> draft rev 2
+    const resetRes = await expenseResetRevisionRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${exp2.id}/reset-revision`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { expectedVersion: deadlockedDet.expense.version, reason: "Unlock deadlocked revision" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: exp2.id }) }
+    );
+    assert.equal(resetRes.status, 200);
+    const resetBody = await resetRes.json();
+    assert.equal(resetBody.expense.status, "draft");
+    assert.equal(resetBody.expense.revision, 2);
+    assert.equal(resetBody.needsRevisionReset, false);
+  });
+
+  it("T-029: IdempotencyKeyManager preserves key across retries, replays 200 with 1 D1 row, and rotates on payload change or 2xx clear", async () => {
+    let seq = 0;
+    const manager = createIdempotencyKeyManager(() => {
+      seq += 1;
+      return `idem-test-key-${seq}`;
+    });
+
+    const payloadA = { amountSatang: 50000, receivedDate: "2026-12-18", receiveFileId: null };
+    const payloadASameOrderDiff = { receiveFileId: null, receivedDate: "2026-12-18", amountSatang: 50000 };
+    const k1 = manager.getOrCreateKey("finance:receipt:create:f1", payloadA);
+    assert.equal(k1, "idem-test-key-1");
+
+    // Retrying same payload after dropped response returns exact same key
+    const k1Retry = manager.getOrCreateKey("finance:receipt:create:f1", payloadASameOrderDiff);
+    assert.equal(k1Retry, k1);
+
+    // Changing payload rotates key automatically (prevents 409 IDEMPOTENCY_PAYLOAD_MISMATCH)
+    const k2 = manager.getOrCreateKey("finance:receipt:create:f1", {
+      ...payloadA,
+      amountSatang: 60000,
+    });
+    assert.equal(k2, "idem-test-key-2");
+
+    // Clearing on confirmed 2xx allocates fresh key for next distinct submission
+    manager.clear("finance:receipt:create:f1");
+    assert.equal(manager.peek("finance:receipt:create:f1"), null);
+    const k3 = manager.getOrCreateKey("finance:receipt:create:f1", payloadA);
+    assert.equal(k3, "idem-test-key-3");
+
+    manager.clearAll();
+    assert.equal(manager.peek("finance:receipt:create:f1"), null);
+
+    // End-to-end replay test against POST /finances/[id]/receipts
+    const owner = await signInWithOtp({
+      email: "u05-t029-owner@example.test",
+      name: "T029 Owner",
+    });
+    const teamId = await createTeamWorkspace(owner, "U05 T029 Idempotency Team");
+    const cRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { title: "T029 Replay Campaign" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    const contentId = (await cRes.json()).item.id;
+    const finRes = await financesRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/finances`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          contentId,
+          feeSatang: 100000,
+          commissionIncomeSatang: 0,
+          withholdingBps: 0,
+          withholdingBase: "fee",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    const finId = (await finRes.json()).finance.id;
+
+    const liveKey = manager.getOrCreateKey(`finance:receipt:create:${finId}`, payloadA);
+    const firstTry = await financeReceiptsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/finances/${finId}/receipts`, {
+        method: "POST",
+        cookie: owner.cookie,
+        idempotencyKey: liveKey,
+        json: payloadA,
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, financeId: finId }) }
+    );
+    assert.equal(firstTry.status, 201);
+
+    // Simulate response drop: client retries with same manager key
+    const retryKey = manager.getOrCreateKey(`finance:receipt:create:${finId}`, payloadA);
+    assert.equal(retryKey, liveKey);
+    const retryRes = await financeReceiptsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/finances/${finId}/receipts`, {
+        method: "POST",
+        cookie: owner.cookie,
+        idempotencyKey: retryKey,
+        json: payloadA,
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, financeId: finId }) }
+    );
+    assert.equal(retryRes.status, 200);
+    const retryBody = await retryRes.json();
+    assert.equal(retryBody.replayed, true);
+    assert.equal(retryBody.receipts.length, 1);
+
+    const dbCount = await db
+      .prepare(`SELECT COUNT(*) AS cnt FROM finance_receipts WHERE workspace_id = ? AND finance_id = ?`)
+      .bind(teamId, finId)
+      .first();
+    assert.equal(Number(dbCount.cnt), 1);
+  });
+
+  it("T-030: receivedFrom/receivedTo filters finances by non-void receipt received_date even when due_date is next month", async () => {
+    const owner = await signInWithOtp({
+      email: "u05-t030-owner@example.test",
+      name: "T030 Owner",
+    });
+    const teamId = await createTeamWorkspace(owner, "U05 T030 Received Filter Team");
+
+    const c1 = (
+      await (
+        await contentRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/content`, {
+            method: "POST",
+            cookie: owner.cookie,
+            json: { title: "T030 Early Paid Next-Month Due" },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId }) }
+        )
+      ).json()
+    ).item;
+
+    const c2 = (
+      await (
+        await contentRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/content`, {
+            method: "POST",
+            cookie: owner.cookie,
+            json: { title: "T030 Unpaid Current-Month Due" },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId }) }
+        )
+      ).json()
+    ).item;
+
+    // F1: due next month (2027-01-15), received this month (2026-12-20)
+    const f1 = (
+      await (
+        await financesRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/finances`, {
+            method: "POST",
+            cookie: owner.cookie,
+            json: {
+              contentId: c1.id,
+              feeSatang: 100000,
+              commissionIncomeSatang: 0,
+              withholdingBps: 0,
+              withholdingBase: "fee",
+              dueDate: "2027-01-15",
+            },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId }) }
+        )
+      ).json()
+    ).finance;
+
+    // F2: due this month (2026-12-25), unpaid
+    const f2 = (
+      await (
+        await financesRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/finances`, {
+            method: "POST",
+            cookie: owner.cookie,
+            json: {
+              contentId: c2.id,
+              feeSatang: 80000,
+              commissionIncomeSatang: 0,
+              withholdingBps: 0,
+              withholdingBase: "fee",
+              dueDate: "2026-12-25",
+            },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId }) }
+        )
+      ).json()
+    ).finance;
+
+    const recRes = await financeReceiptsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/finances/${f1.id}/receipts`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { amountSatang: 50000, receivedDate: "2026-12-20" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, financeId: f1.id }) }
+    );
+    assert.equal(recRes.status, 201);
+    const receiptId = (await recRes.json()).receipt.id;
+
+    // Filtering by receivedFrom/receivedTo returns ONLY f1 (even though f1.dueDate is 2027-01-15)
+    const byRecRes = await financesRoute.GET(
+      makeRequest(
+        `/api/v1/workspaces/${teamId}/finances?receivedFrom=2026-12-01&receivedTo=2026-12-31`,
+        { cookie: owner.cookie }
+      ),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal(byRecRes.status, 200);
+    const byRec = await byRecRes.json();
+    assert.deepEqual(
+      byRec.items.map((x) => x.id),
+      [f1.id]
+    );
+
+    // Filtering by dueFrom/dueTo returns ONLY f2
+    const byDueRes = await financesRoute.GET(
+      makeRequest(
+        `/api/v1/workspaces/${teamId}/finances?dueFrom=2026-12-01&dueTo=2026-12-31`,
+        { cookie: owner.cookie }
+      ),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    const byDue = await byDueRes.json();
+    assert.deepEqual(
+      byDue.items.map((x) => x.id),
+      [f2.id]
+    );
+
+    // Voiding the receipt removes f1 from receivedFrom/receivedTo filter
+    const voidRes = await financeReceiptVoidRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${teamId}/finances/${f1.id}/receipts/${receiptId}/void`,
+        {
+          method: "POST",
+          cookie: owner.cookie,
+          json: { voidReason: "Reversed transfer" },
+        }
+      ),
+      { params: Promise.resolve({ workspaceId: teamId, financeId: f1.id, receiptId }) }
+    );
+    assert.equal(voidRes.status, 200);
+
+    const afterVoidRec = await financesRoute.GET(
+      makeRequest(
+        `/api/v1/workspaces/${teamId}/finances?receivedFrom=2026-12-01&receivedTo=2026-12-31`,
+        { cookie: owner.cookie }
+      ),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal((await afterVoidRec.json()).items.length, 0);
+
+    // Dashboard drill-down links: received uses receivedFrom/receivedTo, outstanding uses dueFrom/dueTo
+    const summarySrc = readFileSync(
+      resolve(process.cwd(), "src/components/v1/summary/SummaryDashboardClient.tsx"),
+      "utf8"
+    );
+    assert.ok(summarySrc.includes("?receivedFrom="), "Received KPI must drill with receivedFrom");
+    assert.ok(summarySrc.includes("&receivedTo="), "Received KPI must drill with receivedTo");
+    assert.ok(summarySrc.includes("?dueFrom="), "Outstanding KPI must drill with dueFrom");
+  });
+
+  it("T-031 & T-032: receipt draft fields guard isDirty and disabled module SSR pages call notFound()", () => {
+    const finClientSrc = readFileSync(
+      resolve(process.cwd(), "src/components/v1/finance/FinanceWorkspaceClient.tsx"),
+      "utf8"
+    );
+    assert.ok(finClientSrc.includes('receiptAmountThb.trim() !== ""'));
+    assert.ok(finClientSrc.includes("receiptSlipFileId !== null"));
+    assert.ok(finClientSrc.includes("receiptDate !== defaultReceiptDate"));
+    assert.ok(finClientSrc.includes('voidReceiptReason.trim() !== ""'));
+    assert.equal(
+      /crypto\.randomUUID\(/.test(finClientSrc),
+      false,
+      "FinanceWorkspaceClient must not generate fresh randomUUID per request"
+    );
+
+    const expClientSrc = readFileSync(
+      resolve(process.cwd(), "src/components/v1/expenses/ExpensesWorkspaceClient.tsx"),
+      "utf8"
+    );
+    assert.equal(
+      /crypto\.randomUUID\(/.test(expClientSrc),
+      false,
+      "ExpensesWorkspaceClient must not generate fresh randomUUID per request"
+    );
+
+    for (const relPath of [
+      "src/app/v1/[locale]/w/[workspaceId]/expenses/page.tsx",
+      "src/app/v1/[locale]/w/[workspaceId]/finance/page.tsx",
+      "src/app/v1/[locale]/w/[workspaceId]/summary/page.tsx",
+    ]) {
+      const src = readFileSync(resolve(process.cwd(), relPath), "utf8");
+      assert.ok(
+        src.includes('from "next/navigation"') && src.includes("notFound()"),
+        `${relPath} must call notFound() when module is disabled`
+      );
+    }
+
+    const notFoundSrc = readFileSync(
+      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/not-found.tsx"),
+      "utf8"
+    );
+    assert.ok(notFoundSrc.includes("useOptionalV1Shell"));
+    assert.ok(notFoundSrc.includes('data-v1-not-found="true"'));
   });
 });

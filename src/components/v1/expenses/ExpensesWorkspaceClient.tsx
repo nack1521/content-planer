@@ -17,6 +17,10 @@ import type {
   ExpenseDto,
 } from "@/lib/v1/dal/expenses";
 import {
+  createIdempotencyKeyManager,
+  type IdempotencyKeyManager,
+} from "@/lib/v1/ui/idempotency";
+import {
   formatSatangCurrency,
   parseThbToSatang,
   satangToThbInput,
@@ -220,6 +224,14 @@ export function ExpensesWorkspaceClient({
   const abortRef = useRef<AbortController | null>(null);
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
+  const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
+
+  const getIdempotencyManager = useCallback((): IdempotencyKeyManager => {
+    if (!idempotencyRef.current) {
+      idempotencyRef.current = createIdempotencyKeyManager();
+    }
+    return idempotencyRef.current;
+  }, []);
 
   const categoryInputId = useId();
   const contentInputId = useId();
@@ -526,6 +538,7 @@ export function ExpensesWorkspaceClient({
     }
     lastSyncedDetailRef.current = urlDetailParam;
     const timer = window.setTimeout(() => {
+      idempotencyRef.current?.clearAll();
       if (!urlDetailParam) {
         setActiveDetailKey(null);
         setSignedSlipUrl(null);
@@ -571,6 +584,7 @@ export function ExpensesWorkspaceClient({
     setUploadError(null);
     setDecisionComment("");
     setVoidReason("");
+    idempotencyRef.current?.clearAll();
     setActiveDetailKey("new");
     lastSyncedDetailRef.current = "new";
     router.replace(buildExpensesUrl({ detailKey: "new" }), { scroll: false });
@@ -585,6 +599,7 @@ export function ExpensesWorkspaceClient({
     setUploadError(null);
     setSignedSlipUrl(null);
     setPendingFirstSlipId(null);
+    idempotencyRef.current?.clearAll();
     const snap = buildExpenseBaseline(expense);
     setBaseline(snap);
     setForm(snap);
@@ -610,6 +625,7 @@ export function ExpensesWorkspaceClient({
     setUploadError(null);
     setSignedSlipUrl(null);
     setPendingFirstSlipId(null);
+    idempotencyRef.current?.clearAll();
     lastSyncedDetailRef.current = null;
     router.replace(buildExpensesUrl({ detailKey: null }), { scroll: false });
   };
@@ -739,6 +755,18 @@ export function ExpensesWorkspaceClient({
       const descValue = form.description.trim() || null;
 
       if (!activeExpense) {
+        const createPayload = {
+          category: form.category,
+          contentId: contentIdValue,
+          amountSatang,
+          payee: payeeTrimmed,
+          description: descValue,
+          replacementOf: form.replacementOf.trim() || null,
+        };
+        const idempotencyKey = getIdempotencyManager().getOrCreateKey(
+          "expense:create",
+          createPayload
+        );
         const res = await fetch(
           `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/expenses`,
           {
@@ -746,16 +774,9 @@ export function ExpensesWorkspaceClient({
             credentials: "same-origin",
             headers: {
               "Content-Type": "application/json",
-              "Idempotency-Key": crypto.randomUUID(),
+              "Idempotency-Key": idempotencyKey,
             },
-            body: JSON.stringify({
-              category: form.category,
-              contentId: contentIdValue,
-              amountSatang,
-              payee: payeeTrimmed,
-              description: descValue,
-              replacementOf: form.replacementOf.trim() || null,
-            }),
+            body: JSON.stringify(createPayload),
           }
         );
         const data = (await res.json().catch(() => null)) as {
@@ -774,6 +795,7 @@ export function ExpensesWorkspaceClient({
           return;
         }
 
+        getIdempotencyManager().clear("expense:create");
         const createdId = data.expense.id;
         setActiveDetailKey(createdId);
         lastSyncedDetailRef.current = createdId;
@@ -1042,12 +1064,16 @@ export function ExpensesWorkspaceClient({
     if (!activeExpense || mutating) return;
     setMutating(true);
     setDrawerError(null);
+    const actionScope = `expense:action:${activeExpense.id}:${endpoint}`;
     try {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
       };
       if (withIdempotency) {
-        headers["Idempotency-Key"] = crypto.randomUUID();
+        headers["Idempotency-Key"] = getIdempotencyManager().getOrCreateKey(
+          actionScope,
+          payload
+        );
       }
       const res = await fetch(
         `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/expenses/${encodeURIComponent(activeExpense.id)}/${endpoint}`,
@@ -1084,6 +1110,9 @@ export function ExpensesWorkspaceClient({
         return;
       }
 
+      if (withIdempotency) {
+        getIdempotencyManager().clear(actionScope);
+      }
       applyExpenseDetail({
         expense: data.expense,
         currentRevisionSlots: data.currentRevisionSlots,
@@ -2163,10 +2192,11 @@ export function ExpensesWorkspaceClient({
                 </button>
               )}
 
-              {/* SEC27 Revision reset notice */}
+              {/* SEC27 / Deadlock Revision reset notice */}
               {activeDetail.needsRevisionReset && (
                 <div
                   role="alert"
+                  data-v1-needs-revision-reset="true"
                   className="space-y-2.5 rounded-[var(--v1-radius-control)] border border-[var(--v1-warning-border)] bg-[var(--v1-warning-bg)] p-3 text-sm text-[var(--v1-warning)]"
                 >
                   <p>{messages.expenses.resetRevisionNotice}</p>
