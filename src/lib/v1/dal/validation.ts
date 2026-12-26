@@ -1,5 +1,5 @@
 import { DalError } from "@/lib/v1/dal/errors";
-import { V1_PLATFORMS, type V1Platform } from "@/lib/v1/dal/preferences";
+import { V1_PLATFORMS, type V1Platform } from "@/lib/v1/dal/constants";
 
 export const BANGKOK_OFFSET_MS = 7 * 60 * 60 * 1000;
 

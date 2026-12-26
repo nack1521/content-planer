@@ -6,7 +6,7 @@ import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
-import { V1_PLATFORMS } from "@/lib/v1/dal/preferences";
+import { V1_PLATFORMS } from "@/lib/v1/dal/constants";
 import {
   CONTENT_FORMATS,
   CONTENT_GOALS,

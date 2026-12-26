@@ -29,6 +29,8 @@ export type V1WorkspaceSection =
   | "tasks"
   | "calendar"
   | "ideas"
+  | "jobs"
+  | "items"
   | "settings";
 
 export function buildWorkspacePath(

@@ -6,7 +6,7 @@ import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
-import { V1_PLATFORMS, type V1Platform } from "@/lib/v1/dal/preferences";
+import { V1_PLATFORMS, type V1Platform } from "@/lib/v1/dal/constants";
 import type { ReferenceAccountDto } from "@/lib/v1/dal/references";
 import type { ContentPillarDto } from "@/lib/v1/dal/workspace-settings";
 

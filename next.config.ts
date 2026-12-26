@@ -1,9 +1,43 @@
+import { createRequire } from "node:module";
 import type { NextConfig } from "next";
 import { initOpenNextCloudflareForDev } from "@opennextjs/cloudflare";
 
 initOpenNextCloudflareForDev();
 
+const require = createRequire(import.meta.url);
+const webpDecWasmPath = require.resolve("@jsquash/webp/codec/dec/webp_dec.wasm");
+const webpEncWasmPath = require.resolve("@jsquash/webp/codec/enc/webp_enc.wasm");
+
 const nextConfig: NextConfig = {
+  experimental: {
+    cpus: 1,
+    workerThreads: false,
+  },
+  webpack(config, { isServer }) {
+    if (isServer) {
+      const existingExternals = Array.isArray(config.externals)
+        ? config.externals
+        : config.externals
+          ? [config.externals]
+          : [];
+      config.externals = [
+        ...existingExternals,
+        (
+          data: { request?: string },
+          callback: (err?: Error | null, result?: string) => void
+        ) => {
+          if (data.request === "@jsquash/webp/codec/dec/webp_dec.wasm?module") {
+            return callback(null, `module ${webpDecWasmPath}?module`);
+          }
+          if (data.request === "@jsquash/webp/codec/enc/webp_enc.wasm?module") {
+            return callback(null, `module ${webpEncWasmPath}?module`);
+          }
+          return callback();
+        },
+      ];
+    }
+    return config;
+  },
   async headers() {
     return [
       {

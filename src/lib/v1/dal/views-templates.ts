@@ -13,6 +13,7 @@ import {
   getScopedContentDetail,
 } from "@/lib/v1/dal/content";
 import { assertNoForbiddenFields, DalError } from "@/lib/v1/dal/errors";
+import { createScopedJob } from "@/lib/v1/dal/jobs";
 import {
   listReauthorizedFavourites,
   V1_PLATFORMS,
@@ -1454,5 +1455,15 @@ export async function applyScopedTemplate(
     return { kind: "task" as const, ...created };
   }
 
-  throw new DalError(422, "INVALID_INPUT", scope.requestId, "Job template apply is handled in U04");
+  if (template.moduleKey === "job") {
+    const merged = {
+      ...restDefaults,
+      ...overrides,
+      title: rawTitle,
+    };
+    const created = await createScopedJob(scope, merged, meta);
+    return { kind: "job" as const, ...created };
+  }
+
+  throw new DalError(422, "INVALID_INPUT", scope.requestId, "Unsupported template module");
 }

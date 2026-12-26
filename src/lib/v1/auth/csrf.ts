@@ -72,6 +72,8 @@ export function jsonNoStore(
 ): NextResponse {
   const headers = new Headers(init?.headers);
   headers.set("Cache-Control", "private, no-store");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Vary", "Cookie, Origin");
   return NextResponse.json(body, {
     status: init?.status ?? 200,
@@ -82,6 +84,8 @@ export function jsonNoStore(
 export function withNoStoreHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
   headers.set("Cache-Control", "private, no-store");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Vary", "Cookie, Origin");
   return new Response(response.body, {
     status: response.status,

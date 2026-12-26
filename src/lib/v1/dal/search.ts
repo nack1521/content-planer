@@ -15,7 +15,7 @@ export interface ScopedSearchResultDto {
   code: string | null;
   title: string;
   status: string;
-  section: "planner" | "tasks";
+  section: "planner" | "tasks" | "jobs" | "items";
   queryDetail: string | null;
   updatedAt: number;
 }
@@ -255,8 +255,8 @@ export async function searchWorkspaceScoped(
           code: row.code,
           title: row.title,
           status: row.status,
-          section: "planner",
-          queryDetail: null,
+          section: "jobs",
+          queryDetail: row.id,
           updatedAt: row.updated_at,
         });
       }
@@ -319,8 +319,8 @@ export async function searchWorkspaceScoped(
           code: row.code,
           title: row.title,
           status: row.status,
-          section: "planner",
-          queryDetail: null,
+          section: "items",
+          queryDetail: row.id,
           updatedAt: row.updated_at,
         });
       }

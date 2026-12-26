@@ -9,7 +9,7 @@ import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import type { ContentDetailDto, ContentLinkDto } from "@/lib/v1/dal/content";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
-import { V1_PLATFORMS } from "@/lib/v1/dal/preferences";
+import { V1_PLATFORMS } from "@/lib/v1/dal/constants";
 import {
   CONTENT_FORMATS,
   CONTENT_GOALS,

@@ -4,22 +4,21 @@ import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import {
+  MODULE_KEYS,
+  TEMPLATE_AUDIENCES,
+  TEMPLATE_MODULES,
   V1_PLATFORMS,
+  type ModuleKey,
+  type TemplateAudience,
+  type TemplateModuleKey,
   type V1Platform,
   type V1Theme,
-} from "@/lib/v1/dal/preferences";
-import { MODULE_KEYS, type ModuleKey } from "@/lib/v1/dal/scope";
+} from "@/lib/v1/dal/constants";
 import {
   PILLAR_COLOR_TOKENS,
   type PillarColorToken,
 } from "@/lib/v1/dal/validation";
-import {
-  TEMPLATE_AUDIENCES,
-  TEMPLATE_MODULES,
-  type TemplateAudience,
-  type TemplateDto,
-  type TemplateModuleKey,
-} from "@/lib/v1/dal/views-templates";
+import type { TemplateDto } from "@/lib/v1/dal/views-templates";
 import type {
   ContentPillarDto,
   PendingInviteItemDto,

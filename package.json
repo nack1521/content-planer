@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
@@ -18,19 +18,24 @@
     "test:v1:u02b": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u02b-auth-tenancy.test.mjs",
     "test:v1:u03a": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u03a-shell-tokens.test.mjs",
     "test:v1:u03b": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u03b-core-planner.test.mjs",
+    "test:v1:u04": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u04-kol-items-r2.test.mjs",
     "test": "node tests/run-tests.mjs",
     "test:db": "node tests/run-db-tests.mjs",
     "audit:sources": "node scripts/audit-sources.mjs",
     "audit:private-import": "node scripts/prepare-hosted-import.mjs"
   },
   "dependencies": {
+    "@jsquash/webp": "^1.5.0",
     "@opennextjs/cloudflare": "1.21.2",
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.116.0",
     "better-auth": "1.7.32",
+    "jose": "^6.3.1",
+    "jpeg-js": "^0.4.4",
     "next": "16.5.3",
     "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "react-dom": "19.2.8",
+    "upng-js": "^2.1.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

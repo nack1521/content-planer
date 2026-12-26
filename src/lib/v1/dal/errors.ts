@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-
 export type DalHttpStatus = 401 | 403 | 404 | 409 | 410 | 422 | 429 | 503;
 
 export type DalErrorCode =
@@ -20,6 +18,8 @@ export type DalErrorCode =
   | "CONFLICT"
   | "VERSION_CONFLICT"
   | "IDEMPOTENCY_PAYLOAD_MISMATCH"
+  | "DUPLICATE_SLIP"
+  | "QUOTA_EXCEEDED"
   | "INVALID_TOKEN"
   | "TOKEN_EXPIRED"
   | "TOKEN_ALREADY_USED"
@@ -56,7 +56,7 @@ export class DalError extends Error {
     this.name = "DalError";
     this.status = status;
     this.code = code;
-    this.requestId = requestId ?? randomUUID();
+    this.requestId = requestId ?? crypto.randomUUID();
   }
 
   toSafeErrorPayload(): SafeErrorPayload {

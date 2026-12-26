@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import jpeg from "jpeg-js";
 
 const REPO_ROOT = process.cwd();
 const DEV_VARS_PATH = resolve(REPO_ROOT, ".dev.vars");
@@ -783,6 +784,187 @@ async function main() {
     assert.equal(postAcceptCtx.status, 200);
     assert.equal((await postAcceptCtx.json()).role, "kol");
     console.log("PASS Case (f): Invite App Router page returned 200 (scanner-safe) and completed POST flow.");
+
+    // Case (g): U04 Real workerd Image Processing (EXIF JPEG 2400x1200 -> WebP 2048x1024 + WebP->WebP + Private R2 Signed URLs)
+    console.log("=== Case (g): U04 Real workerd Image Processing (EXIF strip + <=2048px WebP + Private R2) ===");
+    const createItemRes = await fetch(`${baseUrlB}/api/v1/workspaces/${smokeTeamId}/items`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+        Cookie: ownerSession.cookie,
+      },
+      body: JSON.stringify({ name: "Smoke Camera Lens", brand: "Sony", status: "available" }),
+    });
+    assert.equal(createItemRes.status, 201, `Create item failed: ${await createItemRes.clone().text()}`);
+    assert.equal(createItemRes.headers.get("cache-control"), "private, no-store");
+    assert.equal(createItemRes.headers.get("referrer-policy"), "no-referrer");
+    const smokeItem = (await createItemRes.json()).item;
+    assert.match(smokeItem.code, /^IT\d{4,}$/);
+
+    // Construct a real 2400x1200 JPEG with embedded EXIF APP1 secret marker
+    const w = 2400;
+    const h = 1200;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const idx = (y * w + x) * 4;
+        rgba[idx] = (x * 255) / w;
+        rgba[idx + 1] = (y * 255) / h;
+        rgba[idx + 2] = 160;
+        rgba[idx + 3] = 255;
+      }
+    }
+    const rawJpg = jpeg.encode({ data: rgba, width: w, height: h }, 70).data;
+    const exifPayload = Buffer.from("Exif\0\0MM\0*\0\0\0\x08SECRET_EXIF_SMOKE_GPS_BANGKOK", "binary");
+    const app1Len = exifPayload.length + 2;
+    const app1Header = Buffer.from([0xff, 0xe1, (app1Len >> 8) & 0xff, app1Len & 0xff]);
+    const exifJpegBytes = Buffer.concat([rawJpg.subarray(0, 2), app1Header, exifPayload, rawJpg.subarray(2)]);
+    assert.equal(exifJpegBytes.includes(Buffer.from("SECRET_EXIF_SMOKE_GPS")), true);
+
+    // 1) Initiate upload-url (atomic quota reserve + signed PUT <= 120s)
+    const initUpRes = await fetch(`${baseUrlB}/api/v1/workspaces/${smokeTeamId}/files/upload-url`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+        Cookie: ownerSession.cookie,
+      },
+      body: JSON.stringify({
+        purpose: "item_image",
+        targetId: smokeItem.id,
+        originalName: "lens-exif.jpg",
+        declaredMime: "image/jpeg",
+        sizeBytes: exifJpegBytes.byteLength,
+      }),
+    });
+    assert.equal(initUpRes.status, 201, `upload-url failed: ${await initUpRes.clone().text()}`);
+    const initUp = await initUpRes.json();
+    assert.ok(initUp.uploadUrl.includes("/api/v1/files/upload/"));
+
+    // 2) Signed PUT to quarantine
+    const putRes = await fetch(initUp.uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": "image/jpeg" },
+      body: exifJpegBytes,
+    });
+    assert.equal(putRes.status, 200, `signed PUT failed: ${await putRes.clone().text()}`);
+
+    // 3) Finalize on workerd: real JPEG decode -> EXIF strip -> resize <= 2048px -> WebP WASM encode
+    const finStart = Date.now();
+    const finRes = await fetch(`${baseUrlB}/api/v1/workspaces/${smokeTeamId}/files/${initUp.file.id}/finalize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+        Cookie: ownerSession.cookie,
+      },
+      body: JSON.stringify({ targetId: smokeItem.id, attachToTarget: true }),
+    });
+    const finMs = Date.now() - finStart;
+    assert.equal(finRes.status, 200, `finalize on workerd failed: ${await finRes.clone().text()}`);
+    const finBody = await finRes.json();
+    assert.equal(finBody.file.state, "ready");
+    assert.equal(finBody.file.mime, "image/webp");
+    assert.equal(finBody.dimensions.originalWidth, 2400);
+    assert.equal(finBody.dimensions.originalHeight, 1200);
+    assert.equal(finBody.dimensions.width, 2048);
+    assert.equal(finBody.dimensions.height, 1024);
+
+    // 4) Request signed GET (<= 60s) and verify WebP bytes + EXIF stripped + private headers
+    const dlUrlRes = await fetch(`${baseUrlB}/api/v1/workspaces/${smokeTeamId}/files/${initUp.file.id}/download-url`, {
+      headers: { Cookie: ownerSession.cookie },
+    });
+    assert.equal(dlUrlRes.status, 200);
+    const dlUrlBody = await dlUrlRes.json();
+
+    // Unassigned KOL denied download-url (404)
+    const kolDeniedDl = await fetch(`${baseUrlB}/api/v1/workspaces/${smokeTeamId}/files/${initUp.file.id}/download-url`, {
+      headers: { Cookie: inviteeSession.cookie },
+    });
+    assert.equal(kolDeniedDl.status, 404);
+
+    // Anonymous tampered download URL denied (401)
+    const tamperedDl = await fetch(`${dlUrlBody.url}tampered`);
+    assert.equal(tamperedDl.status, 401);
+
+    const dlRes = await fetch(dlUrlBody.url);
+    assert.equal(dlRes.status, 200);
+    assert.equal(dlRes.headers.get("content-type"), "image/webp");
+    assert.equal(dlRes.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(dlRes.headers.get("cache-control"), "private, no-store");
+    assert.equal(dlRes.headers.get("referrer-policy"), "no-referrer");
+    const webpBuf = Buffer.from(await dlRes.arrayBuffer());
+    assert.equal(webpBuf.subarray(0, 4).toString("ascii"), "RIFF");
+    assert.equal(webpBuf.subarray(8, 12).toString("ascii"), "WEBP");
+    assert.equal(webpBuf.includes(Buffer.from("SECRET_EXIF_SMOKE_GPS")), false, "EXIF must be stripped on workerd");
+    assert.equal(webpBuf.includes(Buffer.from("EXIF")), false, "No EXIF chunk allowed in output WebP");
+
+    // 5) Re-upload the WebP bytes back to workerd to verify WebP WASM decoder runs on workerd too
+    const initWebpRes = await fetch(`${baseUrlB}/api/v1/workspaces/${smokeTeamId}/files/upload-url`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+        Cookie: ownerSession.cookie,
+      },
+      body: JSON.stringify({
+        purpose: "item_image",
+        targetId: smokeItem.id,
+        originalName: "reupload.webp",
+        declaredMime: "image/webp",
+        sizeBytes: webpBuf.byteLength,
+      }),
+    });
+    assert.equal(initWebpRes.status, 201);
+    const initWebp = await initWebpRes.json();
+    const putWebpRes = await fetch(initWebp.uploadUrl, { method: "PUT", body: webpBuf });
+    assert.equal(putWebpRes.status, 200);
+    const finWebpRes = await fetch(`${baseUrlB}/api/v1/workspaces/${smokeTeamId}/files/${initWebp.file.id}/finalize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+        Cookie: ownerSession.cookie,
+      },
+      body: JSON.stringify({ targetId: smokeItem.id }),
+    });
+    assert.equal(finWebpRes.status, 200, `WebP->WebP finalize on workerd failed: ${await finWebpRes.clone().text()}`);
+    const finWebpBody = await finWebpRes.json();
+    assert.equal(finWebpBody.dimensions.width, 2048);
+    assert.equal(finWebpBody.dimensions.height, 1024);
+
+    // 6) Forged SVG claiming image/jpeg rejected (422)
+    const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const initSvgRes = await fetch(`${baseUrlB}/api/v1/workspaces/${smokeTeamId}/files/upload-url`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+        Cookie: ownerSession.cookie,
+      },
+      body: JSON.stringify({
+        purpose: "item_image",
+        targetId: smokeItem.id,
+        originalName: "fake.jpg",
+        declaredMime: "image/jpeg",
+        sizeBytes: svgBytes.byteLength,
+      }),
+    });
+    assert.equal(initSvgRes.status, 201);
+    const initSvg = await initSvgRes.json();
+    assert.equal((await fetch(initSvg.uploadUrl, { method: "PUT", body: svgBytes })).status, 200);
+    const finSvgRes = await fetch(`${baseUrlB}/api/v1/workspaces/${smokeTeamId}/files/${initSvg.file.id}/finalize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: baseUrlB,
+        Cookie: ownerSession.cookie,
+      },
+      body: JSON.stringify({ targetId: smokeItem.id }),
+    });
+    assert.equal(finSvgRes.status, 422);
+    console.log(`PASS Case (g): workerd real image pipeline verified (${finMs}ms, 2400x1200 EXIF JPEG -> 2048x1024 WebP ${webpBuf.byteLength}B, WebP->WebP ok, EXIF stripped, forged SVG 422, KOL/tampered denied).`);
 
     // Bonus: Verify v0 route boots cleanly without touching v0 external services
     const legacyLogin = await fetch(`${baseUrlB}/th/login`, { redirect: "manual" });

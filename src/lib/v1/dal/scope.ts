@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { resolveVerifiedIdentity } from "@/lib/v1/auth/identity-adapter";
 import { DalError } from "@/lib/v1/dal/errors";
 import type { V1RuntimeBindings } from "@/lib/v1/runtime/cloudflare";
@@ -73,7 +72,7 @@ export function assertValidScope(scope: unknown): asserts scope is Scope {
     typeof (scope as Scope).workspaceId !== "string" ||
     (scope as Scope).workspaceId.length === 0
   ) {
-    throw new DalError(401, "UNAUTHENTICATED", randomUUID(), "Invalid DAL scope");
+    throw new DalError(401, "UNAUTHENTICATED", crypto.randomUUID(), "Invalid DAL scope");
   }
 }
 
@@ -90,7 +89,7 @@ export async function resolveScope(
   routeWorkspaceId: string,
   options?: ResolveScopeOptions
 ): Promise<Scope> {
-  const requestId = options?.requestId?.trim() || randomUUID();
+  const requestId = options?.requestId?.trim() || crypto.randomUUID();
 
   const identityResult = await resolveVerifiedIdentity(requestHeaders, {
     mode: "strict",
