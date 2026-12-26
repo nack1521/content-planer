@@ -19,3 +19,6 @@ export * from "@/lib/v1/dal/jobs";
 export * from "@/lib/v1/dal/reviews";
 export * from "@/lib/v1/dal/items";
 export * from "@/lib/v1/dal/files";
+export * from "@/lib/v1/dal/expenses";
+export * from "@/lib/v1/dal/finances";
+export * from "@/lib/v1/dal/dashboard";

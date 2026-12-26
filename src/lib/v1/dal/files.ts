@@ -164,15 +164,18 @@ function getParentTableForPurpose(
   }
 }
 
-async function assertItemModuleEnabled(scope: Scope): Promise<void> {
-  await assertKvFlagEnabled(scope, "items");
+async function assertFileModuleEnabled(
+  scope: Scope,
+  moduleKey: "items" | "expenses" | "finance"
+): Promise<void> {
+  await assertKvFlagEnabled(scope, moduleKey);
   let row: { enabled: number } | null;
   try {
     row = await scope.bindings.db
       .prepare(
-        `SELECT enabled FROM workspace_modules WHERE workspace_id = ? AND module_key = 'items' LIMIT 1`
+        `SELECT enabled FROM workspace_modules WHERE workspace_id = ? AND module_key = ? LIMIT 1`
       )
-      .bind(scope.workspaceId)
+      .bind(scope.workspaceId, moduleKey)
       .first<{ enabled: number }>();
   } catch {
     throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
@@ -188,7 +191,11 @@ async function assertPurposeModuleEnabled(
 ): Promise<void> {
   await assertKvFlagEnabled(scope, "uploads");
   if (purpose === "item_image") {
-    await assertItemModuleEnabled(scope);
+    await assertFileModuleEnabled(scope, "items");
+  } else if (purpose === "expense_slip") {
+    await assertFileModuleEnabled(scope, "expenses");
+  } else if (purpose === "invoice" || purpose === "receive") {
+    await assertFileModuleEnabled(scope, "finance");
   }
 }
 
@@ -913,17 +920,19 @@ export async function createScopedFileDownloadUrl(
     throw new DalError(404, "NOT_FOUND", scope.requestId);
   }
 
-  // Purpose-based authorization (SEC16 / SEC18).
-  if (
-    row.purpose === "invoice" ||
-    row.purpose === "expense_slip" ||
-    row.purpose === "receive"
-  ) {
+  // Purpose-based authorization (SEC16 / SEC18 / SEC21).
+  if (row.purpose === "expense_slip") {
     if (!FILE_UPLOAD_ROLES.includes(scope.role)) {
       throw new DalError(403, "FORBIDDEN", scope.requestId);
     }
+    await assertFileModuleEnabled(scope, "expenses");
+  } else if (row.purpose === "invoice" || row.purpose === "receive") {
+    if (!FILE_UPLOAD_ROLES.includes(scope.role)) {
+      throw new DalError(403, "FORBIDDEN", scope.requestId);
+    }
+    await assertFileModuleEnabled(scope, "finance");
   } else if (row.purpose === "item_image") {
-    await assertItemModuleEnabled(scope);
+    await assertFileModuleEnabled(scope, "items");
     if (scope.role === "kol") {
       const visible = await db
         .prepare(

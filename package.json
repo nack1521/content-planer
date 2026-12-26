@@ -19,6 +19,7 @@
     "test:v1:u03a": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u03a-shell-tokens.test.mjs",
     "test:v1:u03b": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u03b-core-planner.test.mjs",
     "test:v1:u04": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u04-kol-items-r2.test.mjs",
+    "test:v1:u05": "node --loader ./tests/test-loader.mjs --experimental-strip-types --test tests/v1-u05-finance-dashboard.test.mjs",
     "test": "node tests/run-tests.mjs",
     "test:db": "node tests/run-db-tests.mjs",
     "audit:sources": "node scripts/audit-sources.mjs",

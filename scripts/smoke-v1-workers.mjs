@@ -1002,6 +1002,62 @@ async function main() {
     }
     console.log("PASS Case (h): /jobs and /items verified (unauth 307 + auth 200 SSR + private headers).");
 
+    // Case (i): U05 API routes unauthenticated 401 + security headers + authenticated dashboard/expenses/finances smoke
+    console.log("=== Case (i): U05 API routes (unauth 401 + auth 200 + private headers) ===");
+    for (const apiPath of [
+      `/api/v1/workspaces/${smokeTeamId}/approval-slots`,
+      `/api/v1/workspaces/${smokeTeamId}/expenses`,
+      `/api/v1/workspaces/${smokeTeamId}/finances`,
+      `/api/v1/workspaces/${smokeTeamId}/dashboard`,
+    ]) {
+      const unauthRes = await fetch(`${baseUrlB}${apiPath}`, {
+        redirect: "manual",
+      });
+      assert.equal(
+        unauthRes.status,
+        401,
+        `Unauthenticated GET ${apiPath} must return 401`
+      );
+      assert.equal(unauthRes.headers.get("cache-control"), "private, no-store");
+      assert.equal(unauthRes.headers.get("referrer-policy"), "no-referrer");
+      assert.equal(unauthRes.headers.get("x-content-type-options"), "nosniff");
+      assert.equal((await unauthRes.json()).code, "UNAUTHENTICATED");
+
+      const authRes = await fetch(`${baseUrlB}${apiPath}`, {
+        headers: { Cookie: ownerSession.cookie },
+        redirect: "manual",
+      });
+      assert.equal(
+        authRes.status,
+        200,
+        `Authenticated owner GET ${apiPath} must return 200`
+      );
+      assert.equal(authRes.headers.get("cache-control"), "private, no-store");
+      assert.equal(authRes.headers.get("referrer-policy"), "no-referrer");
+      assert.equal(authRes.headers.get("x-content-type-options"), "nosniff");
+    }
+
+    // KOL denied expenses & finances (403), gets role-safe dashboard (no financials key)
+    const kolExp = await fetch(
+      `${baseUrlB}/api/v1/workspaces/${smokeTeamId}/expenses`,
+      { headers: { Cookie: inviteeSession.cookie } }
+    );
+    assert.equal(kolExp.status, 403);
+    const kolFin = await fetch(
+      `${baseUrlB}/api/v1/workspaces/${smokeTeamId}/finances`,
+      { headers: { Cookie: inviteeSession.cookie } }
+    );
+    assert.equal(kolFin.status, 403);
+    const kolDash = await fetch(
+      `${baseUrlB}/api/v1/workspaces/${smokeTeamId}/dashboard`,
+      { headers: { Cookie: inviteeSession.cookie } }
+    );
+    assert.equal(kolDash.status, 200);
+    const kolDashBody = await kolDash.json();
+    assert.equal("financials" in kolDashBody.dashboard, false);
+    assert.ok(kolDashBody.dashboard.myAgreedFee);
+    console.log("PASS Case (i): U05 API routes verified on local workerd (unauth 401, owner 200, KOL 403/redacted).");
+
     // Bonus: Verify v0 route boots cleanly without touching v0 external services
     const legacyLogin = await fetch(`${baseUrlB}/th/login`, { redirect: "manual" });
     assert.equal(legacyLogin.status, 200);

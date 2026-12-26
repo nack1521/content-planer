@@ -28,8 +28,8 @@ const KV_ERROR_SAFE_DEFAULTS: Readonly<EffectiveFlags> = Object.freeze({
 const KV_UNSET_DEFAULTS: Readonly<EffectiveFlags> = Object.freeze({
   jobs: true,
   items: true,
-  expenses: false,
-  finance: false,
+  expenses: true,
+  finance: true,
   kanban: true,
   uploads: true,
 });
