@@ -8,7 +8,13 @@ import {
 
 export const MAX_SCOPED_SEARCH_LIMIT = 20;
 
-export type ScopedSearchEntityType = "content" | "task" | "job" | "item";
+export type ScopedSearchEntityType =
+  | "content"
+  | "task"
+  | "job"
+  | "item"
+  | "expense"
+  | "finance";
 
 export interface ScopedSearchResultDto {
   entityType: ScopedSearchEntityType;
@@ -16,7 +22,7 @@ export interface ScopedSearchResultDto {
   code: string | null;
   title: string;
   status: string;
-  section: "planner" | "tasks" | "jobs" | "items";
+  section: "planner" | "tasks" | "jobs" | "items" | "expenses" | "finance";
   queryDetail: string | null;
   updatedAt: number;
 }
@@ -323,6 +329,81 @@ export async function searchWorkspaceScoped(
           title: row.title,
           status: row.status,
           section: "items",
+          queryDetail: row.id,
+          updatedAt: row.updated_at,
+        });
+      }
+    }
+
+    const isFinancialStaff =
+      scope.role === "owner" ||
+      scope.role === "manager" ||
+      scope.role === "secretary";
+
+    if (isFinancialStaff && enabledModules.has("expenses") && kvFlags.expenses) {
+      const expenseRes = await db
+        .prepare(
+          `SELECT e.id, NULL AS code, e.payee AS title, e.status, e.updated_at
+           FROM expenses e
+           WHERE e.workspace_id = ?
+             AND e.archived_at IS NULL
+             AND (
+               e.payee LIKE ? ESCAPE '\\'
+               OR COALESCE(e.description, '') LIKE ? ESCAPE '\\'
+             )
+           ORDER BY e.updated_at DESC, e.id DESC
+           LIMIT ?`
+        )
+        .bind(scope.workspaceId, likePattern, likePattern, rawLimit)
+        .all<RawSearchRow>();
+
+      for (const row of expenseRes.results ?? []) {
+        results.push({
+          entityType: "expense",
+          id: row.id,
+          code: null,
+          title: row.title,
+          status: row.status,
+          section: "expenses",
+          queryDetail: row.id,
+          updatedAt: row.updated_at,
+        });
+      }
+    }
+
+    if (isFinancialStaff && enabledModules.has("finance") && kvFlags.finance) {
+      const financeRes = await db
+        .prepare(
+          `SELECT
+             fin.id,
+             c.code,
+             c.title,
+             'unpaid' AS status,
+             fin.updated_at
+           FROM finances fin
+           INNER JOIN content_items c
+             ON c.workspace_id = fin.workspace_id
+            AND c.id = fin.content_id
+           WHERE fin.workspace_id = ?
+             AND fin.archived_at IS NULL
+             AND (
+               c.title LIKE ? ESCAPE '\\'
+               OR c.code LIKE ? ESCAPE '\\'
+             )
+           ORDER BY fin.updated_at DESC, fin.id DESC
+           LIMIT ?`
+        )
+        .bind(scope.workspaceId, likePattern, likePattern, rawLimit)
+        .all<RawSearchRow>();
+
+      for (const row of financeRes.results ?? []) {
+        results.push({
+          entityType: "finance",
+          id: row.id,
+          code: row.code,
+          title: row.title,
+          status: row.status,
+          section: "finance",
           queryDetail: row.id,
           updatedAt: row.updated_at,
         });

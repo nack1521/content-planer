@@ -136,13 +136,15 @@ function getStatusLabel(status: string, messages: V1Messages): string {
 export function V1StatusBadge({
   status,
   messages,
+  label: labelOverride,
 }: {
   status: string;
   messages: V1Messages;
+  label?: string;
 }) {
   const kind = resolveCanonicalStatus(status);
   const shape = getStatusShapeName(kind);
-  const label = getStatusLabel(status, messages);
+  const label = labelOverride ?? getStatusLabel(status, messages);
 
   return (
     <span

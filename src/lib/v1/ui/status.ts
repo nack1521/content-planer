@@ -18,6 +18,7 @@ export function resolveCanonicalStatus(rawStatus: string): CanonicalStatusKind {
     case "new":
     case "not_started":
     case "draft":
+    case "unpaid":
     case "archived":
       return "idea";
     case "production":
@@ -27,6 +28,7 @@ export function resolveCanonicalStatus(rawStatus: string): CanonicalStatusKind {
     case "editing":
     case "in_progress":
     case "accepted":
+    case "partial":
       return "production";
     case "review":
     case "reviewing":

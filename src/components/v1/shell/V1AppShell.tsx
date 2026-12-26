@@ -68,6 +68,21 @@ function NavIcon({ section }: { section: V1WorkspaceSection }) {
           <path d="M10 10 16.5 6.5M10 10 3.5 6.5M10 10v7" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
         </svg>
       );
+    case "expenses":
+      return (
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M5 3.5h10v13l-2.2-1.4-2.8 1.4-2.8-1.4L5 16.5v-13Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+          <path d="M7.5 7.5h5M7.5 10.8h3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      );
+    case "finance":
+      return (
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="3" y="5" width="14" height="10" rx="2" stroke="currentColor" strokeWidth="1.6" />
+          <circle cx="10" cy="10" r="2.2" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M6 8v4M14 8v4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      );
     case "settings":
       return (
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -131,12 +146,17 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
       seg === "ideas" ||
       seg === "jobs" ||
       seg === "items" ||
+      seg === "expenses" ||
+      seg === "finance" ||
       seg === "settings"
     ) {
       return seg;
     }
     return "planner";
   }, [pathname]);
+
+  const isFinancialStaff =
+    role === "owner" || role === "manager" || role === "secretary";
 
   const navItems = useMemo(
     () =>
@@ -177,12 +197,28 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
           visible: modules.items !== false && flags.items !== false,
         },
         {
+          section: "expenses" as const,
+          label: messages.nav.expenses,
+          visible:
+            isFinancialStaff &&
+            modules.expenses !== false &&
+            flags.expenses !== false,
+        },
+        {
+          section: "finance" as const,
+          label: messages.nav.finance,
+          visible:
+            isFinancialStaff &&
+            modules.finance !== false &&
+            flags.finance !== false,
+        },
+        {
           section: "settings" as const,
           label: messages.nav.settings,
           visible: true,
         },
       ].filter((item) => item.visible),
-    [messages.nav, modules, flags, role]
+    [messages.nav, modules, flags, role, isFinancialStaff]
   );
 
   // Cmd/Ctrl+B toggles desktop sidebar rail (ignored while IME composing).
@@ -657,7 +693,7 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
           <div className="flex min-w-0 items-center gap-2">
             <Link
               href={buildWorkspacePath(locale, workspace.id, "planner")}
-              className="inline-flex min-h-[44px] items-center text-base font-semibold tracking-tight text-[var(--v1-text)] md:hidden"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center text-base font-semibold tracking-tight text-[var(--v1-text)] md:hidden"
             >
               grid<span className="text-[var(--v1-accent)]">Q</span>
             </Link>
@@ -769,6 +805,8 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
             activeSection === "ideas" ||
             activeSection === "jobs" ||
             activeSection === "items" ||
+            activeSection === "expenses" ||
+            activeSection === "finance" ||
             activeSection === "settings"
               ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
               : "text-[var(--v1-text-muted)] hover:bg-[var(--v1-hover-surface)]"

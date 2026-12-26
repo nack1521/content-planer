@@ -54,6 +54,15 @@ import { computeFinanceNumbers } from "@/lib/v1/dal/finances";
 import { getEffectiveKvFlags } from "@/lib/v1/dal/flags";
 import { resolveScope } from "@/lib/v1/dal/scope";
 import { readLocalMockEmailsForRecipient } from "@/lib/v1/email/index";
+import {
+  computeFinancePreview,
+  parseThbToSatang,
+  satangToThbInput,
+} from "@/lib/v1/ui/money";
+import {
+  getStatusShapeName,
+  resolveCanonicalStatus,
+} from "@/lib/v1/ui/status";
 
 const CF_CONTEXT_SYMBOL = Symbol.for("__cloudflare-context__");
 const BASE_URL = "http://127.0.0.1:8787";
@@ -2194,5 +2203,246 @@ describe("U05 Part 1 — Role-Based Dashboard A1 (§7.3), Template Security (SEC
         `Direct DB access prohibited in API route: ${file}`
       );
     }
+  });
+
+  it("6) U05 Phase 2 UI contracts: status shapes, satang parser, TH/EN dictionary parity, scoped expense/finance search, and SSR guards", async () => {
+    // a) Status canonical mapping & shapes
+    assert.equal(resolveCanonicalStatus("unpaid"), "idea");
+    assert.equal(getStatusShapeName(resolveCanonicalStatus("unpaid")), "hollow-circle");
+    assert.equal(resolveCanonicalStatus("partial"), "production");
+    assert.equal(getStatusShapeName(resolveCanonicalStatus("partial")), "half-circle");
+    assert.equal(resolveCanonicalStatus("received"), "approved");
+    assert.equal(getStatusShapeName(resolveCanonicalStatus("received")), "check");
+    assert.equal(resolveCanonicalStatus("draft"), "idea");
+    assert.equal(resolveCanonicalStatus("pending"), "review");
+    assert.equal(resolveCanonicalStatus("approved"), "approved");
+    assert.equal(resolveCanonicalStatus("paid"), "approved");
+    assert.equal(resolveCanonicalStatus("rejected"), "blocked");
+    assert.equal(resolveCanonicalStatus("void"), "blocked");
+
+    // b) Pure string satang parser & client preview mirror (§4.4, zero float drift)
+    assert.equal(parseThbToSatang("1000"), 100000);
+    assert.equal(parseThbToSatang("1,234.56"), 123456);
+    assert.equal(parseThbToSatang("19.99"), 1999);
+    assert.equal(parseThbToSatang("0", { allowZero: true }), 0);
+    assert.equal(parseThbToSatang("0", { allowZero: false }), null);
+    assert.equal(parseThbToSatang("-50"), null);
+    assert.equal(parseThbToSatang("12.345"), null);
+    assert.equal(parseThbToSatang("abc"), null);
+    assert.equal(satangToThbInput(123456), "1234.56");
+    assert.equal(satangToThbInput(50000), "500");
+
+    const preview = computeFinancePreview({
+      feeSatang: 333333,
+      commissionIncomeSatang: 100000,
+      withholdingBps: 300,
+      withholdingBase: "fee",
+      receivedSatang: 100000,
+    });
+    const dalNumbers = computeFinanceNumbers({
+      feeSatang: 333333,
+      commissionIncomeSatang: 100000,
+      withholdingBps: 300,
+      withholdingBase: "fee",
+      receivedSatang: 100000,
+    });
+    assert.deepEqual(preview, dalNumbers);
+
+    // c) TH / EN dictionary key parity, non-empty values, zero em dashes, mandatory KOL disclaimer
+    const thDict = JSON.parse(
+      readFileSync(resolve(process.cwd(), "src/messages/v1/th.json"), "utf8")
+    );
+    const enDict = JSON.parse(
+      readFileSync(resolve(process.cwd(), "src/messages/v1/en.json"), "utf8")
+    );
+    const collectKeys = (obj, prefix = "") => {
+      const keys = [];
+      for (const [k, v] of Object.entries(obj)) {
+        const path = prefix ? `${prefix}.${k}` : k;
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          keys.push(...collectKeys(v, path));
+        } else {
+          assert.equal(typeof v, "string", `Expected string at ${path}`);
+          assert.ok(v.trim().length > 0, `Empty translation string at ${path}`);
+          assert.equal(
+            v.includes("—"),
+            false,
+            `Em dash forbidden in dictionary copy at ${path}`
+          );
+          keys.push(path);
+        }
+      }
+      return keys.sort();
+    };
+    assert.deepEqual(collectKeys(thDict), collectKeys(enDict));
+    assert.equal(
+      thDict.summary.myAgreedFeeDisclaimer,
+      "ค่าตัวที่ตกลง ไม่ใช่ยอดรับเงินจริง"
+    );
+    assert.equal(
+      enDict.summary.myAgreedFeeDisclaimer,
+      "Agreed fee, not actual receipt"
+    );
+
+    // d) Scoped search includes expense & finance for staff, excludes for KOL & Viewer
+    const owner = await signInWithOtp({
+      email: "u05-p2-owner@example.com",
+      name: "P2 Owner",
+      ip: "203.0.113.91",
+    });
+    const kol = await signInWithOtp({
+      email: "u05-p2-kol@example.com",
+      name: "P2 KOL",
+      ip: "203.0.113.92",
+    });
+    const viewer = await signInWithOtp({
+      email: "u05-p2-viewer@example.com",
+      name: "P2 Viewer",
+      ip: "203.0.113.93",
+    });
+
+    const teamId = await createTeamWorkspace(owner, "U05 Phase2 Search Team");
+    await addWorkspaceMember(teamId, kol.userId, "kol");
+    await addWorkspaceMember(teamId, viewer.userId, "viewer");
+
+    const contentRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          title: "UniqueFinSearchCampaign99",
+          status: "editing",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal(contentRes.status, 201);
+    const contentId = (await contentRes.json()).item.id;
+
+    const expRes = await expensesRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          category: "management",
+          contentId,
+          amountSatang: 250000,
+          payee: "UniqueVendorSearch77",
+          description: "Studio lighting rental",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal(expRes.status, 201);
+
+    const finRes = await financesRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/finances`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          contentId,
+          feeSatang: 500000,
+          commissionIncomeSatang: 0,
+          withholdingBps: 300,
+          withholdingBase: "fee",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal(finRes.status, 201);
+
+    const ownerExpSearch = await searchRoute.GET(
+      makeRequest(`/api/v1/workspaces/${teamId}/search?q=UniqueVendorSearch77`, {
+        cookie: owner.cookie,
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal(ownerExpSearch.status, 200);
+    const ownerExpItems = (await ownerExpSearch.json()).items;
+    assert.ok(
+      ownerExpItems.some(
+        (i) => i.entityType === "expense" && i.section === "expenses"
+      ),
+      "Owner search must return matching expense"
+    );
+
+    const ownerFinSearch = await searchRoute.GET(
+      makeRequest(`/api/v1/workspaces/${teamId}/search?q=UniqueFinSearchCampaign99`, {
+        cookie: owner.cookie,
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+    assert.equal(ownerFinSearch.status, 200);
+    const ownerFinItems = (await ownerFinSearch.json()).items;
+    assert.ok(
+      ownerFinItems.some(
+        (i) => i.entityType === "finance" && i.section === "finance"
+      ),
+      "Owner search must return matching finance record"
+    );
+
+    // KOL and Viewer must receive 0 expense/finance search matches
+    for (const restrictedUser of [kol, viewer]) {
+      const rExp = await searchRoute.GET(
+        makeRequest(`/api/v1/workspaces/${teamId}/search?q=UniqueVendorSearch77`, {
+          cookie: restrictedUser.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: teamId }) }
+      );
+      assert.equal(rExp.status, 200);
+      const rExpItems = (await rExp.json()).items;
+      assert.equal(
+        rExpItems.some((i) => i.entityType === "expense"),
+        false,
+        "Restricted role must never receive expense search hits"
+      );
+
+      const rFin = await searchRoute.GET(
+        makeRequest(
+          `/api/v1/workspaces/${teamId}/search?q=UniqueFinSearchCampaign99`,
+          { cookie: restrictedUser.cookie }
+        ),
+        { params: Promise.resolve({ workspaceId: teamId }) }
+      );
+      assert.equal(rFin.status, 200);
+      const rFinItems = (await rFin.json()).items;
+      assert.equal(
+        rFinItems.some((i) => i.entityType === "finance"),
+        false,
+        "Restricted role must never receive finance search hits"
+      );
+    }
+
+    // e) Static SSR page guard check: 0 direct DB calls & early restricted return in expenses/finance
+    for (const relPath of [
+      "src/app/v1/[locale]/w/[workspaceId]/expenses/page.tsx",
+      "src/app/v1/[locale]/w/[workspaceId]/finance/page.tsx",
+      "src/app/v1/[locale]/w/[workspaceId]/summary/page.tsx",
+    ]) {
+      const pageSrc = readFileSync(resolve(process.cwd(), relPath), "utf8");
+      assert.equal(
+        /bindings\.db|\.prepare\(/.test(pageSrc),
+        false,
+        `Direct DB access prohibited in SSR page ${relPath}`
+      );
+    }
+    const expPageSrc = readFileSync(
+      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/expenses/page.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      expPageSrc.indexOf('scope.role === "kol" || scope.role === "viewer"') <
+        expPageSrc.indexOf("listScopedExpenses("),
+      "expenses/page.tsx must guard KOL/Viewer before calling listScopedExpenses"
+    );
+    const finPageSrc = readFileSync(
+      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/finance/page.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      finPageSrc.indexOf('scope.role === "kol" || scope.role === "viewer"') <
+        finPageSrc.indexOf("listScopedFinances("),
+      "finance/page.tsx must guard KOL/Viewer before calling listScopedFinances"
+    );
   });
 });

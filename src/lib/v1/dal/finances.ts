@@ -53,7 +53,7 @@ const FINANCE_STAFF_ROLES: readonly WorkspaceRole[] = [
   "secretary",
 ];
 
-const FINANCE_SORT_ALLOWLIST: Readonly<Record<string, string>> = {
+export const FINANCE_SORT_ALLOWLIST: Readonly<Record<string, string>> = {
   due_date: "COALESCE(fin.due_date, '9999-12-31')",
   created_at: "fin.created_at",
   updated_at: "fin.updated_at",

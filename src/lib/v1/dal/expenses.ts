@@ -53,7 +53,7 @@ const EXPENSE_STAFF_ROLES: readonly WorkspaceRole[] = [
   "secretary",
 ];
 
-const EXPENSE_SORT_ALLOWLIST: Readonly<Record<string, string>> = {
+export const EXPENSE_SORT_ALLOWLIST: Readonly<Record<string, string>> = {
   created_at: "e.created_at",
   updated_at: "e.updated_at",
   amount_satang: "e.amount_satang",

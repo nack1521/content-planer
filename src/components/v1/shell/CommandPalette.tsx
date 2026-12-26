@@ -300,6 +300,9 @@ function CommandPaletteDialog({
     clearWorkspaceClientState,
   ]);
 
+  const isFinancialStaff =
+    role === "owner" || role === "manager" || role === "secretary";
+
   const navDestinations = useMemo<PaletteItem[]>(() => {
     const candidates: Array<{
       section: V1WorkspaceSection;
@@ -342,6 +345,22 @@ function CommandPaletteDialog({
         enabled: modules.items !== false && flags.items !== false,
       },
       {
+        section: "expenses",
+        label: messages.nav.expenses,
+        enabled:
+          isFinancialStaff &&
+          modules.expenses !== false &&
+          flags.expenses !== false,
+      },
+      {
+        section: "finance",
+        label: messages.nav.finance,
+        enabled:
+          isFinancialStaff &&
+          modules.finance !== false &&
+          flags.finance !== false,
+      },
+      {
         section: "settings",
         label: messages.nav.settings,
         enabled: true,
@@ -364,7 +383,7 @@ function CommandPaletteDialog({
         meta: null,
         href: buildWorkspacePath(locale, workspace.id, item.section),
       }));
-  }, [locale, messages.nav, modules, flags, query, role, workspace.id]);
+  }, [locale, messages.nav, modules, flags, query, role, isFinancialStaff, workspace.id]);
 
   const resultItems = useMemo<PaletteItem[]>(() => {
     if (accessState !== "verified") {
@@ -375,6 +394,8 @@ function CommandPaletteDialog({
       task: messages.command.typeTask,
       job: messages.command.typeJob,
       item: messages.command.typeItem,
+      expense: messages.command.typeExpense,
+      finance: messages.command.typeFinance,
     };
 
     return results.map((item) => {

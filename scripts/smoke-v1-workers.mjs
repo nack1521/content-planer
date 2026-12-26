@@ -1058,6 +1058,90 @@ async function main() {
     assert.ok(kolDashBody.dashboard.myAgreedFee);
     console.log("PASS Case (i): U05 API routes verified on local workerd (unauth 401, owner 200, KOL 403/redacted).");
 
+    // Case (j): U05 SSR pages (/expenses, /finance, /summary) unauth 307 + owner 200 + KOL restricted SSR
+    console.log("=== Case (j): U05 SSR routes (/expenses, /finance, /summary) ===");
+    const u05PageMarkers = [
+      { section: "expenses", marker: 'data-v1-expenses-workspace="true"' },
+      { section: "finance", marker: 'data-v1-finance-workspace="true"' },
+      { section: "summary", marker: 'data-v1-summary-dashboard="true"' },
+    ];
+    for (const { section, marker } of u05PageMarkers) {
+      const unauthPage = await fetch(
+        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        { redirect: "manual" }
+      );
+      assert.equal(
+        unauthPage.status,
+        307,
+        `Unauthenticated /${section} must redirect 307 to /v1/login`
+      );
+      assert.ok(
+        (unauthPage.headers.get("location") ?? "").includes("/v1/login"),
+        `Expected /v1/login redirect on /${section}`
+      );
+      assert.equal(unauthPage.headers.get("cache-control"), "private, no-store");
+      assert.equal(unauthPage.headers.get("referrer-policy"), "no-referrer");
+
+      const ownerPage = await fetch(
+        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        { headers: { Cookie: ownerSession.cookie }, redirect: "manual" }
+      );
+      assert.equal(ownerPage.status, 200, `Owner /${section} must return 200`);
+      assert.equal(ownerPage.headers.get("cache-control"), "private, no-store");
+      assert.equal(ownerPage.headers.get("referrer-policy"), "no-referrer");
+      const ownerHtml = await ownerPage.text();
+      assert.ok(
+        ownerHtml.includes(marker),
+        `Expected ${marker} in owner SSR HTML for /${section}`
+      );
+    }
+
+    // KOL direct URL access to /expenses and /finance -> restricted notice, zero financial workspace HTML
+    for (const section of ["expenses", "finance"]) {
+      const kolPage = await fetch(
+        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        { headers: { Cookie: inviteeSession.cookie }, redirect: "manual" }
+      );
+      assert.equal(kolPage.status, 200);
+      const kolHtml = await kolPage.text();
+      assert.ok(
+        kolHtml.includes('data-v1-restricted="true"'),
+        `KOL /${section} must render restricted notice`
+      );
+      assert.equal(
+        kolHtml.includes(`data-v1-${section}-workspace="true"`),
+        false,
+        `KOL /${section} must not render financial workspace`
+      );
+    }
+
+    // KOL /summary renders My agreed fee + exact disclaimer and no received/outstanding KPI
+    const kolSummaryRes = await fetch(
+      `${baseUrlB}/v1/th/w/${smokeTeamId}/summary`,
+      { headers: { Cookie: inviteeSession.cookie }, redirect: "manual" }
+    );
+    assert.equal(kolSummaryRes.status, 200);
+    const kolSummaryHtml = await kolSummaryRes.text();
+    assert.ok(
+      kolSummaryHtml.includes('data-v1-kpi="my-agreed-fee"'),
+      "KOL summary must render my-agreed-fee KPI"
+    );
+    assert.ok(
+      kolSummaryHtml.includes("ค่าตัวที่ตกลง ไม่ใช่ยอดรับเงินจริง"),
+      "KOL summary must include mandatory agreed-fee disclaimer"
+    );
+    assert.equal(
+      kolSummaryHtml.includes('data-v1-kpi="received"'),
+      false,
+      "KOL summary must not render received KPI"
+    );
+    assert.equal(
+      kolSummaryHtml.includes('data-v1-kpi="outstanding"'),
+      false,
+      "KOL summary must not render outstanding KPI"
+    );
+    console.log("PASS Case (j): U05 SSR pages verified (unauth 307, owner 200, KOL restricted & summary disclaimer).");
+
     // Bonus: Verify v0 route boots cleanly without touching v0 external services
     const legacyLogin = await fetch(`${baseUrlB}/th/login`, { redirect: "manual" });
     assert.equal(legacyLogin.status, 200);
