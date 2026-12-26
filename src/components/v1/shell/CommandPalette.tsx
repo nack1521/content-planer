@@ -91,8 +91,6 @@ function CommandPaletteDialog({
     flags,
     closeCommandPalette,
     clearWorkspaceClientState,
-    readSearchCache,
-    writeSearchCache,
   } = useV1Shell();
 
   const dialogId = useId();
@@ -211,14 +209,13 @@ function CommandPaletteDialog({
 
     const requestWorkspaceId = workspace.id;
     const timer = window.setTimeout(async () => {
-      const cached = readSearchCache(trimmed);
-      if (cached) {
-        setResults(cached);
-      }
       searchAbortRef.current?.abort();
       const controller = new AbortController();
       searchAbortRef.current = controller;
 
+      // Never display optimistic cached results before live /search verifies
+      // current assignments, module toggles, and KV flags (T-024 / SEC08).
+      setResults([]);
       setLoading(true);
       setErrorMessage(null);
       setErrorRequestId(null);
@@ -251,6 +248,7 @@ function CommandPaletteDialog({
         }
 
         if (!res.ok) {
+          setResults([]);
           const errPayload = (await res.json().catch(() => null)) as {
             requestId?: string;
           } | null;
@@ -273,13 +271,13 @@ function CommandPaletteDialog({
         }
 
         const nextItems = Array.isArray(data.items) ? data.items : [];
-        writeSearchCache(trimmed, nextItems);
         setResults(nextItems);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
           return;
         }
         if (activeWorkspaceIdRef.current === requestWorkspaceId) {
+          setResults([]);
           setErrorMessage(messages.command.searchError);
         }
       } finally {
@@ -300,8 +298,6 @@ function CommandPaletteDialog({
     messages.command.accessRevoked,
     messages.command.searchError,
     clearWorkspaceClientState,
-    readSearchCache,
-    writeSearchCache,
   ]);
 
   const navDestinations = useMemo<PaletteItem[]>(() => {
@@ -506,9 +502,9 @@ function CommandPaletteDialog({
               const nextValue = event.target.value;
               onQueryChange(nextValue);
               setActiveIndex(0);
+              searchAbortRef.current?.abort();
+              setResults([]);
               if (nextValue.trim().length === 0) {
-                searchAbortRef.current?.abort();
-                setResults([]);
                 setLoading(false);
                 if (accessState !== "revoked") {
                   setErrorMessage(null);

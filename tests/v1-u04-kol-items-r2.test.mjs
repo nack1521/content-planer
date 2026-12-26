@@ -2005,3 +2005,664 @@ describe("U04 Part 2 — Items, Content-Item Relations & Private R2 File Pipelin
     }
   });
 });
+
+describe("U04 QA Regression Suite — T-022 to T-026", () => {
+  it("T-022: atomic D1 claim before R2 delete, 503 on transient R2 error with clean retry, and race protection (attach + manager demotion)", async () => {
+    const owner = await signInWithOtp({
+      email: "u04-t022-owner@example.test",
+      name: "T022 Owner",
+      ip: "203.0.113.231",
+    });
+    const manager = await signInWithOtp({
+      email: "u04-t022-mgr@example.test",
+      name: "T022 Manager",
+      ip: "203.0.113.232",
+    });
+    const wsRes = await workspacesRoute.POST(
+      makeRequest("/api/v1/workspaces", {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "T022 Cleanup Team" },
+      })
+    );
+    assert.equal(wsRes.status, 201);
+    const wsId = (await wsRes.json()).workspace.id;
+    const now = Date.now();
+    const oldTs = now - 25 * 60 * 60 * 1000;
+
+    await db
+      .prepare(
+        `INSERT INTO workspace_members (workspace_id, user_id, role, state, joined_at, created_at, updated_at, version)
+         VALUES (?, ?, 'manager', 'active', ?, ?, ?, 1)`
+      )
+      .bind(wsId, manager.userId, now, now, now)
+      .run();
+
+    // (a) Transient R2 delete failure -> 503, row remains 'rejected' with deleted_at != null, R2 intact; retry -> 200 & 'deleted'
+    const failFileId = randomUUID();
+    const failR2Key = buildQuarantineObjectKey(wsId, failFileId);
+    await mediaBucket.put(failR2Key, new Uint8Array([9, 8, 7, 6]));
+    await db
+      .prepare(
+        `INSERT INTO files (id, workspace_id, uploader_id, purpose, original_name, mime, size_bytes, source_sha256, object_key, state, created_at)
+         VALUES (?, ?, ?, 'item_image', 'transient-fail.jpg', 'image/jpeg', 64, 'pending', ?, 'quarantined', ?)`
+      )
+      .bind(failFileId, wsId, owner.userId, failR2Key, oldTs)
+      .run();
+
+    const prevBucket = globalThis[CF_CONTEXT_SYMBOL].env.MEDIA_BUCKET;
+    globalThis[CF_CONTEXT_SYMBOL].env.MEDIA_BUCKET = new Proxy(mediaBucket, {
+      get(target, prop) {
+        if (prop === "delete") {
+          return async () => {
+            throw new Error("Simulated transient R2 outage");
+          };
+        }
+        const v = target[prop];
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    try {
+      const failCleanupRes = await fileCleanupRoute.POST(
+        makeRequest(`/api/v1/workspaces/${wsId}/files/cleanup`, {
+          method: "POST",
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      );
+      assert.equal(failCleanupRes.status, 503);
+      assert.equal((await failCleanupRes.json()).code, "SERVICE_UNAVAILABLE");
+
+      const rowAfterFail = await db
+        .prepare("SELECT state, deleted_at FROM files WHERE workspace_id = ? AND id = ?")
+        .bind(wsId, failFileId)
+        .first();
+      assert.equal(rowAfterFail.state, "rejected", "Failed R2 delete must leave state='rejected', never 'deleted'");
+      assert.ok(rowAfterFail.deleted_at !== null, "Claimed row must record deleted_at lease timestamp");
+      assert.ok(await mediaBucket.head(failR2Key), "R2 object must still exist after failed delete");
+    } finally {
+      globalThis[CF_CONTEXT_SYMBOL].env.MEDIA_BUCKET = prevBucket;
+    }
+
+    // Retry after R2 recovers -> 200, R2 deleted, D1 state='deleted'
+    const retryCleanupRes = await fileCleanupRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/files/cleanup`, {
+        method: "POST",
+        cookie: owner.cookie,
+      }),
+      { params: Promise.resolve({ workspaceId: wsId }) }
+    );
+    assert.equal(retryCleanupRes.status, 200);
+    const retryBody = await retryCleanupRes.json();
+    assert.ok(retryBody.deletedIds.includes(failFileId));
+    assert.equal(await mediaBucket.head(failR2Key), null, "R2 object must be deleted after retry");
+    const rowAfterRetry = await db
+      .prepare("SELECT state, deleted_at FROM files WHERE workspace_id = ? AND id = ?")
+      .bind(wsId, failFileId)
+      .first();
+    assert.equal(rowAfterRetry.state, "deleted");
+    assert.ok(rowAfterRetry.deleted_at !== null);
+
+    // (b1) Race: ready orphan file gets attached to an item between candidate SELECT and Phase A claim -> 0 changes, R2 untouched
+    const itemRes = await itemsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/items`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "Race Attach Item" },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId }) }
+    );
+    const itemId = (await itemRes.json()).item.id;
+
+    const raceReadyId = randomUUID();
+    const raceReadyKey = `workspaces/${wsId}/items/${itemId}/${raceReadyId}/image.webp`;
+    await mediaBucket.put(raceReadyKey, new Uint8Array([1, 2, 3, 4]));
+    await db
+      .prepare(
+        `INSERT INTO files (id, workspace_id, uploader_id, purpose, original_name, mime, size_bytes, source_sha256, object_key, state, created_at, ready_at)
+         VALUES (?, ?, ?, 'item_image', 'race-ready.webp', 'image/webp', 128, 'racehash', ?, 'ready', ?, ?)`
+      )
+      .bind(raceReadyId, wsId, owner.userId, raceReadyKey, oldTs, oldTs)
+      .run();
+
+    const r2DeletesOnAttachRace = [];
+    let attachRaceInjected = false;
+    const attachRaceDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (sql) => {
+            const stmt = target.prepare(sql);
+            if (typeof sql === "string" && sql.includes("UPDATE files") && sql.includes("SET state = 'rejected'")) {
+              return new Proxy(stmt, {
+                get(sTarget, sProp) {
+                  if (sProp === "bind") {
+                    return (...args) => {
+                      const bound = sTarget.bind(...args);
+                      return new Proxy(bound, {
+                        get(bTarget, bProp) {
+                          if (bProp === "run") {
+                            return async () => {
+                              if (!attachRaceInjected) {
+                                attachRaceInjected = true;
+                                await target
+                                  .prepare("UPDATE items SET image_file_id = ? WHERE workspace_id = ? AND id = ?")
+                                  .bind(raceReadyId, wsId, itemId)
+                                  .run();
+                              }
+                              return bTarget.run();
+                            };
+                          }
+                          const bv = bTarget[bProp];
+                          return typeof bv === "function" ? bv.bind(bTarget) : bv;
+                        },
+                      });
+                    };
+                  }
+                  const sv = sTarget[sProp];
+                  return typeof sv === "function" ? sv.bind(sTarget) : sv;
+                },
+              });
+            }
+            return stmt;
+          };
+        }
+        const v = target[prop];
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const spyBucketAttach = new Proxy(mediaBucket, {
+      get(target, prop) {
+        if (prop === "delete") {
+          return async (k) => {
+            r2DeletesOnAttachRace.push(k);
+            return target.delete(k);
+          };
+        }
+        const v = target[prop];
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    const prevDbAttach = globalThis[CF_CONTEXT_SYMBOL].env.DB;
+    const prevBucketAttach = globalThis[CF_CONTEXT_SYMBOL].env.MEDIA_BUCKET;
+    globalThis[CF_CONTEXT_SYMBOL].env.DB = attachRaceDb;
+    globalThis[CF_CONTEXT_SYMBOL].env.MEDIA_BUCKET = spyBucketAttach;
+    let attachRaceResult;
+    try {
+      const ownerScopeAttach = await resolveScope(new Headers({ cookie: owner.cookie }), wsId);
+      attachRaceResult = await reconcileWorkspaceFilesCleanup(ownerScopeAttach, { nowMs: now });
+    } finally {
+      globalThis[CF_CONTEXT_SYMBOL].env.DB = prevDbAttach;
+      globalThis[CF_CONTEXT_SYMBOL].env.MEDIA_BUCKET = prevBucketAttach;
+    }
+    assert.equal(attachRaceInjected, true);
+    assert.equal(attachRaceResult.deletedIds.includes(raceReadyId), false);
+    assert.equal(r2DeletesOnAttachRace.includes(raceReadyKey), false, "Must NEVER touch R2 when Phase A claim gets 0 changes");
+    assert.ok(await mediaBucket.head(raceReadyKey), "Newly attached R2 object must remain intact");
+    const raceReadyRow = await db
+      .prepare("SELECT state, deleted_at FROM files WHERE id = ?")
+      .bind(raceReadyId)
+      .first();
+    assert.equal(raceReadyRow.state, "ready");
+    assert.equal(raceReadyRow.deleted_at, null);
+
+    // (b2) Race: manager is demoted to secretary before Phase A claim -> 0 changes, R2 untouched
+    const raceDemoteId = randomUUID();
+    const raceDemoteKey = buildQuarantineObjectKey(wsId, raceDemoteId);
+    await mediaBucket.put(raceDemoteKey, new Uint8Array([5, 5, 5]));
+    await db
+      .prepare(
+        `INSERT INTO files (id, workspace_id, uploader_id, purpose, original_name, mime, size_bytes, source_sha256, object_key, state, created_at)
+         VALUES (?, ?, ?, 'item_image', 'race-demote.jpg', 'image/jpeg', 64, 'pending', ?, 'quarantined', ?)`
+      )
+      .bind(raceDemoteId, wsId, owner.userId, raceDemoteKey, oldTs)
+      .run();
+
+    const r2DeletesOnDemoteRace = [];
+    let demoteInjected = false;
+    const demoteRaceDb = new Proxy(db, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (sql) => {
+            const stmt = target.prepare(sql);
+            if (typeof sql === "string" && sql.includes("UPDATE files") && sql.includes("SET state = 'rejected'")) {
+              return new Proxy(stmt, {
+                get(sTarget, sProp) {
+                  if (sProp === "bind") {
+                    return (...args) => {
+                      const bound = sTarget.bind(...args);
+                      return new Proxy(bound, {
+                        get(bTarget, bProp) {
+                          if (bProp === "run") {
+                            return async () => {
+                              if (!demoteInjected) {
+                                demoteInjected = true;
+                                await target
+                                  .prepare("UPDATE workspace_members SET role = 'secretary' WHERE workspace_id = ? AND user_id = ?")
+                                  .bind(wsId, manager.userId)
+                                  .run();
+                              }
+                              return bTarget.run();
+                            };
+                          }
+                          const bv = bTarget[bProp];
+                          return typeof bv === "function" ? bv.bind(bTarget) : bv;
+                        },
+                      });
+                    };
+                  }
+                  const sv = sTarget[sProp];
+                  return typeof sv === "function" ? sv.bind(sTarget) : sv;
+                },
+              });
+            }
+            return stmt;
+          };
+        }
+        const v = target[prop];
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+    const spyBucketDemote = new Proxy(mediaBucket, {
+      get(target, prop) {
+        if (prop === "delete") {
+          return async (k) => {
+            r2DeletesOnDemoteRace.push(k);
+            return target.delete(k);
+          };
+        }
+        const v = target[prop];
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    });
+
+    const prevDbDemote = globalThis[CF_CONTEXT_SYMBOL].env.DB;
+    const prevBucketDemote = globalThis[CF_CONTEXT_SYMBOL].env.MEDIA_BUCKET;
+    globalThis[CF_CONTEXT_SYMBOL].env.DB = demoteRaceDb;
+    globalThis[CF_CONTEXT_SYMBOL].env.MEDIA_BUCKET = spyBucketDemote;
+    let demoteRaceResult;
+    try {
+      const mgrScope = await resolveScope(new Headers({ cookie: manager.cookie }), wsId);
+      demoteRaceResult = await reconcileWorkspaceFilesCleanup(mgrScope, { nowMs: now });
+    } finally {
+      globalThis[CF_CONTEXT_SYMBOL].env.DB = prevDbDemote;
+      globalThis[CF_CONTEXT_SYMBOL].env.MEDIA_BUCKET = prevBucketDemote;
+    }
+    assert.equal(demoteInjected, true);
+    assert.equal(demoteRaceResult.deletedIds.length, 0);
+    assert.equal(r2DeletesOnDemoteRace.length, 0, "Demoted manager must NEVER touch R2");
+    assert.ok(await mediaBucket.head(raceDemoteKey), "R2 object must stay intact after demotion race");
+    const demoteRow = await db
+      .prepare("SELECT state, deleted_at FROM files WHERE id = ?")
+      .bind(raceDemoteId)
+      .first();
+    assert.equal(demoteRow.state, "quarantined");
+    assert.equal(demoteRow.deleted_at, null);
+  });
+
+  it("T-023: Secretary sees budgetSatang/privateNotes & drafts new/needs_info, denied decide/assign/fee/review (403); KOL/Viewer masked", async () => {
+    const owner = await signInWithOtp({
+      email: "u04-t023-owner@example.test",
+      name: "T023 Owner",
+      ip: "203.0.113.233",
+    });
+    const secretary = await signInWithOtp({
+      email: "u04-t023-sec@example.test",
+      name: "T023 Secretary",
+      ip: "203.0.113.234",
+    });
+    const kol = await signInWithOtp({
+      email: "u04-t023-kol@example.test",
+      name: "T023 KOL",
+      ip: "203.0.113.235",
+    });
+    const viewer = await signInWithOtp({
+      email: "u04-t023-viewer@example.test",
+      name: "T023 Viewer",
+      ip: "203.0.113.236",
+    });
+
+    const wsRes = await workspacesRoute.POST(
+      makeRequest("/api/v1/workspaces", {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "T023 Matrix Team" },
+      })
+    );
+    const wsId = (await wsRes.json()).workspace.id;
+    const now = Date.now();
+    for (const [u, r] of [
+      [secretary, "secretary"],
+      [kol, "kol"],
+      [viewer, "viewer"],
+    ]) {
+      await db
+        .prepare(
+          `INSERT INTO workspace_members (workspace_id, user_id, role, state, joined_at, created_at, updated_at, version)
+           VALUES (?, ?, ?, 'active', ?, ?, ?, 1)`
+        )
+        .bind(wsId, u.userId, r, now, now, now)
+        .run();
+    }
+
+    const secretNote = "SEC_ONLY_MARGIN_TOKEN_T023_7741";
+    // Secretary drafts job in 'new' with budgetSatang & privateNotes
+    const secCreate = await jobsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/jobs`, {
+        method: "POST",
+        cookie: secretary.cookie,
+        json: {
+          title: "T023 Agency Campaign",
+          budgetSatang: 550000,
+          privateNotes: secretNote,
+          status: "new",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId }) }
+    );
+    assert.equal(secCreate.status, 201);
+    const job = (await secCreate.json()).job;
+    assert.equal(job.budgetSatang, 550000);
+    assert.equal(job.privateNotes, secretNote);
+
+    // Secretary reads list & detail and sees budgetSatang & privateNotes
+    const secList = await (
+      await jobsRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/jobs?q=${secretNote}`, {
+          cookie: secretary.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      )
+    ).json();
+    assert.equal(secList.items.length, 1);
+    assert.equal(secList.items[0].budgetSatang, 550000);
+    assert.equal(secList.items[0].privateNotes, secretNote);
+
+    // Secretary moves new -> needs_info (200), but cannot accept/decline (403)
+    const secNeedsInfo = await jobDetailRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${wsId}/jobs/${job.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: { expectedVersion: 1, status: "needs_info" },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId, jobId: job.id }) }
+    );
+    assert.equal(secNeedsInfo.status, 200);
+
+    for (const forbiddenStatus of ["accepted", "declined"]) {
+      const denied = await jobDetailRoute.PATCH(
+        makeRequest(`/api/v1/workspaces/${wsId}/jobs/${job.id}`, {
+          method: "PATCH",
+          cookie: secretary.cookie,
+          json: { expectedVersion: 2, status: forbiddenStatus },
+        }),
+        { params: Promise.resolve({ workspaceId: wsId, jobId: job.id }) }
+      );
+      assert.equal(denied.status, 403, `Secretary must get 403 for ${forbiddenStatus}`);
+    }
+
+    // Owner accepts job & assigns KOL; Secretary gets 403 on assign/fee and on completed/cancelled
+    const ownerAccept = await jobDetailRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${wsId}/jobs/${job.id}`, {
+        method: "PATCH",
+        cookie: owner.cookie,
+        json: { expectedVersion: 2, status: "accepted" },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId, jobId: job.id }) }
+    );
+    assert.equal(ownerAccept.status, 200);
+
+    const secAssignDenied = await jobAssignRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/jobs/${job.id}/assignments`, {
+        method: "POST",
+        cookie: secretary.cookie,
+        json: { assigneeUserId: kol.userId, feeSatang: 120000 },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId, jobId: job.id }) }
+    );
+    assert.equal(secAssignDenied.status, 403);
+
+    for (const payload of [
+      { expectedVersion: 3, status: "completed" },
+      { expectedVersion: 3, status: "cancelled", cancelReason: "no" },
+    ]) {
+      const denied = await jobDetailRoute.PATCH(
+        makeRequest(`/api/v1/workspaces/${wsId}/jobs/${job.id}`, {
+          method: "PATCH",
+          cookie: secretary.cookie,
+          json: payload,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId, jobId: job.id }) }
+      );
+      assert.equal(denied.status, 403);
+    }
+
+    await jobAssignRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/jobs/${job.id}/assignments`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { assigneeUserId: kol.userId, feeSatang: 120000 },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId, jobId: job.id }) }
+    );
+
+    // Secretary sees team assignment fee read-only in detail
+    const secDetail = await (
+      await jobDetailRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/jobs/${job.id}`, {
+          cookie: secretary.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId, jobId: job.id }) }
+      )
+    ).json();
+    assert.equal(secDetail.job.budgetSatang, 550000);
+    assert.equal(secDetail.job.privateNotes, secretNote);
+    assert.equal(secDetail.assignments[0].feeSatang, 120000);
+
+    // Secretary gets 403 on review decision
+    const contentRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { title: "T023 Clip", jobId: job.id, assignedTo: kol.userId, status: "editing" },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId }) }
+    );
+    const contentId = (await contentRes.json()).item.id;
+    const subRes = await contentSubmissionsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/content/${contentId}/submissions`, {
+        method: "POST",
+        cookie: kol.cookie,
+        json: { url: "https://example.com/t023-rev1" },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId, contentId }) }
+    );
+    const subId = (await subRes.json()).submission.id;
+    const secReviewDenied = await contentReviewsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/content/${contentId}/reviews`, {
+        method: "POST",
+        cookie: secretary.cookie,
+        json: { submissionId: subId, decision: "approved" },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId, contentId }) }
+    );
+    assert.equal(secReviewDenied.status, 403);
+
+    // KOL & Viewer cannot see or search budgetSatang / privateNotes
+    for (const restricted of [kol, viewer]) {
+      const d = await (
+        await jobDetailRoute.GET(
+          makeRequest(`/api/v1/workspaces/${wsId}/jobs/${job.id}`, {
+            cookie: restricted.cookie,
+          }),
+          { params: Promise.resolve({ workspaceId: wsId, jobId: job.id }) }
+        )
+      ).json();
+      assert.equal("budgetSatang" in d.job, false);
+      assert.equal("privateNotes" in d.job, false);
+
+      const qJobs = await (
+        await jobsRoute.GET(
+          makeRequest(`/api/v1/workspaces/${wsId}/jobs?q=${secretNote}`, {
+            cookie: restricted.cookie,
+          }),
+          { params: Promise.resolve({ workspaceId: wsId }) }
+        )
+      ).json();
+      assert.equal(qJobs.items.length, 0);
+
+      const qGlobal = await (
+        await searchRoute.GET(
+          makeRequest(`/api/v1/workspaces/${wsId}/search?q=${secretNote}`, {
+            cookie: restricted.cookie,
+          }),
+          { params: Promise.resolve({ workspaceId: wsId }) }
+        )
+      ).json();
+      assert.equal(qGlobal.items.length, 0);
+    }
+
+    // UI contract: Secretary sees budget & privateNotes, cannot decide or assign
+    const jobsClientSrc = readFileSync(
+      resolve(process.cwd(), "src/components/v1/jobs/JobsWorkspaceClient.tsx"),
+      "utf8"
+    );
+    assert.match(jobsClientSrc, /const canSeeBudgetAndPrivate = isOwnerOrManager \|\| isSecretary;/);
+    assert.match(jobsClientSrc, /const canDecideOrAssign = isOwnerOrManager;/);
+  });
+
+  it("T-024 & T-026: CommandPalette never renders cached search results before live /search; mobile defaults to card view with >=44x44 targets", () => {
+    const cmdPaletteSrc = readFileSync(
+      resolve(process.cwd(), "src/components/v1/shell/CommandPalette.tsx"),
+      "utf8"
+    );
+    assert.equal(
+      cmdPaletteSrc.includes("readSearchCache"),
+      false,
+      "CommandPalette must never read optimistic cached search results (T-024)"
+    );
+    assert.match(cmdPaletteSrc, /setResults\(\[\]\)/);
+    assert.match(cmdPaletteSrc, /clearWorkspaceClientState/);
+    assert.match(cmdPaletteSrc, /AbortController/);
+
+    for (const relPath of [
+      "src/components/v1/jobs/JobsWorkspaceClient.tsx",
+      "src/components/v1/items/ItemsWorkspaceClient.tsx",
+    ]) {
+      const src = readFileSync(resolve(process.cwd(), relPath), "utf8");
+      assert.match(
+        src,
+        /!urlParams\.has\("view"\)\s*&&\s*window\.innerWidth\s*<\s*768/,
+        `${relPath} must default to card view on mobile when ?view= is omitted`
+      );
+      assert.match(
+        src,
+        /min-h-\[44px\]\s+min-w-\[44px\]\s+items-center\s+justify-center/,
+        `${relPath} must enforce >=44x44px touch targets`
+      );
+    }
+  });
+
+  it("T-025: item_image download-url and upload-url return 404 MODULE_DISABLED when D1 workspace_modules.items = 0 even if KV items = true", async () => {
+    const owner = await signInWithOtp({
+      email: "u04-t025-owner@example.test",
+      name: "T025 Owner",
+      ip: "203.0.113.237",
+    });
+    const wsRes = await workspacesRoute.POST(
+      makeRequest("/api/v1/workspaces", {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "T025 Items Toggle Team" },
+      })
+    );
+    const wsId = (await wsRes.json()).workspace.id;
+
+    const itemRes = await itemsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/items`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "T025 Toggle Item" },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId }) }
+    );
+    assert.equal(itemRes.status, 201);
+    const itemId = (await itemRes.json()).item.id;
+
+    const pngBytes = makeRealPng(40, 40);
+    const { initBody, finRes } = await uploadAndFinalizeViaRoutes({
+      workspaceId: wsId,
+      cookie: owner.cookie,
+      purpose: "item_image",
+      targetId: itemId,
+      originalName: "t025.png",
+      declaredMime: "image/png",
+      bytes: pngBytes,
+      attachToTarget: true,
+    });
+    assert.equal(finRes.status, 200);
+
+    // Explicitly set KV items=true & uploads=true, while disabling D1 workspace_modules.items=0
+    await flagsKv.put(
+      `flags:v1:workspace:${wsId}`,
+      JSON.stringify({ schemaVersion: 1, revision: 1, flags: { items: true, uploads: true } })
+    );
+    try {
+      const disableRes = await settingsRoute.PATCH(
+        makeRequest(`/api/v1/workspaces/${wsId}/settings`, {
+          method: "PATCH",
+          cookie: owner.cookie,
+          json: { modules: { items: false } },
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      );
+      assert.equal(disableRes.status, 200);
+
+      const dlDisabled = await fileDownloadUrlRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/files/${initBody.file.id}/download-url`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId, fileId: initBody.file.id }) }
+      );
+      assert.equal(dlDisabled.status, 404);
+      assert.equal((await dlDisabled.json()).code, "MODULE_DISABLED");
+
+      const uploadDisabled = await fileUploadUrlRoute.POST(
+        makeRequest(`/api/v1/workspaces/${wsId}/files/upload-url`, {
+          method: "POST",
+          cookie: owner.cookie,
+          json: {
+            purpose: "item_image",
+            targetId: itemId,
+            originalName: "blocked.png",
+            sizeBytes: 128,
+          },
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      );
+      assert.equal(uploadDisabled.status, 404);
+      assert.equal((await uploadDisabled.json()).code, "MODULE_DISABLED");
+
+      // Re-enable D1 items=true -> download-url succeeds again (200)
+      const reEnableRes = await settingsRoute.PATCH(
+        makeRequest(`/api/v1/workspaces/${wsId}/settings`, {
+          method: "PATCH",
+          cookie: owner.cookie,
+          json: { modules: { items: true } },
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      );
+      assert.equal(reEnableRes.status, 200);
+
+      const dlRestored = await fileDownloadUrlRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/files/${initBody.file.id}/download-url`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId, fileId: initBody.file.id }) }
+      );
+      assert.equal(dlRestored.status, 200);
+    } finally {
+      await flagsKv.delete(`flags:v1:workspace:${wsId}`);
+    }
+  });
+});

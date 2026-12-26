@@ -164,22 +164,31 @@ function getParentTableForPurpose(
   }
 }
 
+async function assertItemModuleEnabled(scope: Scope): Promise<void> {
+  await assertKvFlagEnabled(scope, "items");
+  let row: { enabled: number } | null;
+  try {
+    row = await scope.bindings.db
+      .prepare(
+        `SELECT enabled FROM workspace_modules WHERE workspace_id = ? AND module_key = 'items' LIMIT 1`
+      )
+      .bind(scope.workspaceId)
+      .first<{ enabled: number }>();
+  } catch {
+    throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
+  }
+  if (!row || row.enabled !== 1) {
+    throw new DalError(404, "MODULE_DISABLED", scope.requestId);
+  }
+}
+
 async function assertPurposeModuleEnabled(
   scope: Scope,
   purpose: FilePurpose
 ): Promise<void> {
   await assertKvFlagEnabled(scope, "uploads");
   if (purpose === "item_image") {
-    await assertKvFlagEnabled(scope, "items");
-    const row = await scope.bindings.db
-      .prepare(
-        `SELECT enabled FROM workspace_modules WHERE workspace_id = ? AND module_key = 'items' LIMIT 1`
-      )
-      .bind(scope.workspaceId)
-      .first<{ enabled: number }>();
-    if (!row || row.enabled !== 1) {
-      throw new DalError(404, "MODULE_DISABLED", scope.requestId);
-    }
+    await assertItemModuleEnabled(scope);
   }
 }
 
@@ -914,7 +923,7 @@ export async function createScopedFileDownloadUrl(
       throw new DalError(403, "FORBIDDEN", scope.requestId);
     }
   } else if (row.purpose === "item_image") {
-    await assertKvFlagEnabled(scope, "items");
+    await assertItemModuleEnabled(scope);
     if (scope.role === "kol") {
       const visible = await db
         .prepare(
@@ -1030,10 +1039,31 @@ export async function executeSignedReadyDownload(params: {
   };
 }
 
+const UNREFERENCED_READY_PREDICATE_SQL = `
+  NOT EXISTS (
+    SELECT 1 FROM items i WHERE i.workspace_id = files.workspace_id AND i.image_file_id = files.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM expenses e WHERE e.workspace_id = files.workspace_id AND e.slip_file_id = files.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM finances fin WHERE fin.workspace_id = files.workspace_id AND fin.invoice_file_id = files.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM finance_receipts fr WHERE fr.workspace_id = files.workspace_id AND fr.receive_file_id = files.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM slip_claims sc WHERE sc.workspace_id = files.workspace_id AND sc.file_id = files.id
+  )
+`;
+
 /**
  * Durable replay-safe cleanup for stale quarantine/processing files (>24h),
- * rejected uploads, and unreferenced orphan ready files (>24h) (§6 / §8.5).
- * Safe to call repeatedly: never touches active referenced files or already-deleted rows.
+ * rejected uploads (including retries after transient R2 failures), and
+ * unreferenced orphan ready files (>24h) (§6 / §8.5).
+ * Phase A claims each eligible row atomically in D1 BEFORE touching R2.
+ * Phase B deletes R2 objects without swallowing transient errors.
+ * Phase C transitions claimed rows to 'deleted' only after R2 confirms.
  */
 export async function reconcileWorkspaceFilesCleanup(
   scope: Scope,
@@ -1055,12 +1085,12 @@ export async function reconcileWorkspaceFilesCleanup(
 
   const candidates = await db
     .prepare(
-      `SELECT f.id, f.object_key, f.state
+      `SELECT f.id, f.object_key, f.state, f.deleted_at
        FROM files f
        WHERE f.workspace_id = ?
          AND (
            (f.state IN ('quarantined', 'processing') AND f.created_at < ?)
-           OR (f.state = 'rejected' AND f.deleted_at IS NULL)
+           OR f.state = 'rejected'
            OR (
              f.state = 'ready'
              AND COALESCE(f.ready_at, f.created_at) < ?
@@ -1085,29 +1115,146 @@ export async function reconcileWorkspaceFilesCleanup(
        LIMIT 100`
     )
     .bind(scope.workspaceId, cutoffMs, cutoffMs)
-    .all<{ id: string; object_key: string; state: FileState }>();
+    .all<{
+      id: string;
+      object_key: string;
+      state: FileState;
+      deleted_at: number | null;
+    }>();
 
   const rows = candidates.results ?? [];
   const deletedIds: string[] = [];
+  const failedIds: string[] = [];
   let quarantineCleaned = 0;
   let orphanReadyCleaned = 0;
   let rejectedCleaned = 0;
 
   for (const row of rows) {
-    // Delete both canonical key and any residual quarantine key idempotently.
-    await scope.bindings.mediaBucket.delete(row.object_key).catch(() => {});
-    const qKey = buildQuarantineObjectKey(scope.workspaceId, row.id);
-    if (qKey !== row.object_key) {
-      await scope.bindings.mediaBucket.delete(qKey).catch(() => {});
+    // Phase A: Atomically claim row in D1 with active workspace/role and
+    // unreferenced/age guards BEFORE touching R2.
+    let claimChanges = 0;
+    if (row.state === "rejected" && row.deleted_at !== null) {
+      const claimRes = await db
+        .prepare(
+          `UPDATE files
+           SET deleted_at = ?
+           WHERE workspace_id = ?
+             AND id = ?
+             AND state = 'rejected'
+             AND deleted_at IS NOT NULL
+             AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
+             AND ${buildActiveMemberWithRolesSql(["owner", "manager"])}`
+        )
+        .bind(
+          nowMs,
+          scope.workspaceId,
+          row.id,
+          scope.workspaceId,
+          scope.workspaceId,
+          scope.userId
+        )
+        .run();
+      claimChanges = claimRes.meta?.changes ?? 0;
+    } else if (row.state === "ready") {
+      const claimRes = await db
+        .prepare(
+          `UPDATE files
+           SET state = 'rejected', deleted_at = ?
+           WHERE workspace_id = ?
+             AND id = ?
+             AND state = 'ready'
+             AND deleted_at IS NULL
+             AND COALESCE(ready_at, created_at) < ?
+             AND ${UNREFERENCED_READY_PREDICATE_SQL}
+             AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
+             AND ${buildActiveMemberWithRolesSql(["owner", "manager"])}`
+        )
+        .bind(
+          nowMs,
+          scope.workspaceId,
+          row.id,
+          cutoffMs,
+          scope.workspaceId,
+          scope.workspaceId,
+          scope.userId
+        )
+        .run();
+      claimChanges = claimRes.meta?.changes ?? 0;
+    } else if (row.state === "quarantined" || row.state === "processing") {
+      const claimRes = await db
+        .prepare(
+          `UPDATE files
+           SET state = 'rejected', deleted_at = ?
+           WHERE workspace_id = ?
+             AND id = ?
+             AND state = ?
+             AND deleted_at IS NULL
+             AND created_at < ?
+             AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
+             AND ${buildActiveMemberWithRolesSql(["owner", "manager"])}`
+        )
+        .bind(
+          nowMs,
+          scope.workspaceId,
+          row.id,
+          row.state,
+          cutoffMs,
+          scope.workspaceId,
+          scope.workspaceId,
+          scope.userId
+        )
+        .run();
+      claimChanges = claimRes.meta?.changes ?? 0;
+    } else {
+      const claimRes = await db
+        .prepare(
+          `UPDATE files
+           SET state = 'rejected', deleted_at = ?
+           WHERE workspace_id = ?
+             AND id = ?
+             AND state = 'rejected'
+             AND deleted_at IS NULL
+             AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
+             AND ${buildActiveMemberWithRolesSql(["owner", "manager"])}`
+        )
+        .bind(
+          nowMs,
+          scope.workspaceId,
+          row.id,
+          scope.workspaceId,
+          scope.workspaceId,
+          scope.userId
+        )
+        .run();
+      claimChanges = claimRes.meta?.changes ?? 0;
     }
 
+    if (claimChanges === 0) {
+      continue;
+    }
+
+    // Phase B: Delete canonical key and any residual quarantine key in R2
+    // without swallowing transient storage errors.
+    try {
+      await scope.bindings.mediaBucket.delete(row.object_key);
+      const qKey = buildQuarantineObjectKey(scope.workspaceId, row.id);
+      if (qKey !== row.object_key) {
+        await scope.bindings.mediaBucket.delete(qKey);
+      }
+    } catch {
+      failedIds.push(row.id);
+      continue;
+    }
+
+    // Phase C: Transition to 'deleted' only after R2 confirms deletion.
     const res = await db
       .prepare(
         `UPDATE files
          SET state = 'deleted', deleted_at = ?
          WHERE workspace_id = ?
            AND id = ?
-           AND state != 'deleted'
+           AND state = 'rejected'
+           AND deleted_at IS NOT NULL
            AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
            AND ${buildActiveMemberWithRolesSql(["owner", "manager"])}`
       )
@@ -1150,6 +1297,15 @@ export async function reconcileWorkspaceFilesCleanup(
         }),
       ])
       .catch(() => {});
+  }
+
+  if (failedIds.length > 0) {
+    throw new DalError(
+      503,
+      "SERVICE_UNAVAILABLE",
+      scope.requestId,
+      "Temporary storage cleanup failure; retry required"
+    );
   }
 
   return {

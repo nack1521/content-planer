@@ -193,7 +193,7 @@ export function JobsWorkspaceClient({
   const isViewer = role === "viewer";
   const canCreateOrEdit = isOwnerOrManager || isSecretary;
   const canDecideOrAssign = isOwnerOrManager;
-  const canSeeBudgetAndPrivate = isOwnerOrManager;
+  const canSeeBudgetAndPrivate = isOwnerOrManager || isSecretary;
 
   const [items, setItems] = useState<RoleScopedJobDto[]>(initialItems);
   const [totalCount, setTotalCount] = useState(initialTotalCount);
@@ -461,6 +461,17 @@ export function JobsWorkspaceClient({
     },
     [workspace.id, messages.jobs.loadError, canSeeBudgetAndPrivate]
   );
+
+  // Default to card view on mobile viewports (<768px) when URL has no explicit ?view=.
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    if (!urlParams.has("view") && window.innerWidth < 768) {
+      const frame = window.requestAnimationFrame(() => {
+        setViewMode("card");
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+  }, []);
 
   // Refetch on filter/sort changes (debounced for search).
   useEffect(() => {
@@ -1042,7 +1053,7 @@ export function JobsWorkspaceClient({
                 aria-pressed={viewMode === mode}
                 data-v1-jobs-view={mode}
                 onClick={() => handleViewChange(mode)}
-                className={`inline-flex min-h-[44px] items-center rounded-[6px] px-3 text-sm font-medium transition-colors ${
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[6px] px-3 text-sm font-medium transition-colors ${
                   viewMode === mode
                     ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                     : "text-[var(--v1-text-muted)] hover:text-[var(--v1-text)]"
@@ -1307,7 +1318,7 @@ export function JobsWorkspaceClient({
                       type="button"
                       data-v1-open-job={job.id}
                       onClick={(e) => openJobDrawer(job, e.currentTarget)}
-                      className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
                     >
                       {messages.jobs.viewAction}
                     </button>
@@ -1365,8 +1376,9 @@ export function JobsWorkspaceClient({
                 </div>
                 <button
                   type="button"
+                  data-v1-open-job={job.id}
                   onClick={(e) => openJobDrawer(job, e.currentTarget)}
-                  className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
                 >
                   {messages.jobs.viewAction}
                 </button>
@@ -1469,7 +1481,7 @@ export function JobsWorkspaceClient({
               type="button"
               disabled={page <= 1 || loading}
               onClick={() => handlePageChange(page - 1)}
-              className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
             >
               {messages.app.prev}
             </button>
@@ -1477,7 +1489,7 @@ export function JobsWorkspaceClient({
               type="button"
               disabled={page >= totalPages || loading}
               onClick={() => handlePageChange(page + 1)}
-              className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
             >
               {messages.app.next}
             </button>

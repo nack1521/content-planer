@@ -353,6 +353,17 @@ export function ItemsWorkspaceClient({
     };
   }, [initialDeepLinkItem, workspace.id]);
 
+  // Default to card view on mobile viewports (<768px) when URL has no explicit ?view=.
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    if (!urlParams.has("view") && window.innerWidth < 768) {
+      const frame = window.requestAnimationFrame(() => {
+        setViewMode("card");
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+  }, []);
+
   // Refetch on filter/sort changes.
   useEffect(() => {
     if (!didMountFiltersRef.current) {
@@ -749,7 +760,7 @@ export function ItemsWorkspaceClient({
                 aria-pressed={viewMode === mode}
                 data-v1-items-view={mode}
                 onClick={() => handleViewChange(mode)}
-                className={`inline-flex min-h-[44px] items-center rounded-[6px] px-3 text-sm font-medium transition-colors ${
+                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[6px] px-3 text-sm font-medium transition-colors ${
                   viewMode === mode
                     ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                     : "text-[var(--v1-text-muted)] hover:text-[var(--v1-text)]"
@@ -977,7 +988,7 @@ export function ItemsWorkspaceClient({
                       type="button"
                       data-v1-open-item={item.id}
                       onClick={(e) => openItemDrawer(item, e.currentTarget)}
-                      className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+                      className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
                     >
                       {messages.items.viewAction}
                     </button>
@@ -1021,8 +1032,9 @@ export function ItemsWorkspaceClient({
                 </span>
                 <button
                   type="button"
+                  data-v1-open-item={item.id}
                   onClick={(e) => openItemDrawer(item, e.currentTarget)}
-                  className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
                 >
                   {messages.items.viewAction}
                 </button>
@@ -1043,7 +1055,7 @@ export function ItemsWorkspaceClient({
               type="button"
               disabled={page <= 1 || loading}
               onClick={() => handlePageChange(page - 1)}
-              className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
             >
               {messages.app.prev}
             </button>
@@ -1051,7 +1063,7 @@ export function ItemsWorkspaceClient({
               type="button"
               disabled={page >= totalPages || loading}
               onClick={() => handlePageChange(page + 1)}
-              className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
             >
               {messages.app.next}
             </button>
