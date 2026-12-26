@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { EffectiveFlags } from "@/lib/v1/dal/flags";
 import type {
   ReauthorizedFavouriteDto,
   V1Theme,
@@ -83,6 +84,7 @@ export interface V1ShellInitialData {
   workspaces: WorkspaceSummaryDto[];
   role: WorkspaceRole;
   modules: Record<ModuleKey, boolean>;
+  flags: EffectiveFlags;
   favourites: ReauthorizedFavouriteDto[];
   sidebarCollapsed: boolean;
 }
@@ -104,6 +106,7 @@ interface V1ShellContextValue {
   workspaces: WorkspaceSummaryDto[];
   role: WorkspaceRole;
   modules: Record<ModuleKey, boolean>;
+  flags: EffectiveFlags;
   favourites: ReauthorizedFavouriteDto[];
   sidebarCollapsed: boolean;
   commandPaletteOpen: boolean;
@@ -459,6 +462,7 @@ export function V1ShellProvider({
       workspaces: initial.workspaces,
       role: initial.role,
       modules: initial.modules,
+      flags: initial.flags,
       favourites: initial.favourites,
       sidebarCollapsed,
       commandPaletteOpen,
@@ -488,6 +492,7 @@ export function V1ShellProvider({
       initial.workspaces,
       initial.role,
       initial.modules,
+      initial.flags,
       initial.favourites,
       sidebarCollapsed,
       commandPaletteOpen,

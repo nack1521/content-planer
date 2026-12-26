@@ -35,3 +35,46 @@ export const TEMPLATE_AUDIENCES = [
   "secretary",
 ] as const;
 export type TemplateAudience = (typeof TEMPLATE_AUDIENCES)[number];
+
+export const JOB_MODES = ["online", "offline"] as const;
+export type JobMode = (typeof JOB_MODES)[number];
+
+export const JOB_STATUSES = [
+  "new",
+  "needs_info",
+  "accepted",
+  "declined",
+  "completed",
+  "cancelled",
+] as const;
+export type JobStatus = (typeof JOB_STATUSES)[number];
+
+export const JOB_INQUIRY_STATUSES = ["none", "waiting", "resolved"] as const;
+export type JobInquiryStatus = (typeof JOB_INQUIRY_STATUSES)[number];
+
+export const JOB_SHIPPING_STATUSES = [
+  "not_required",
+  "pending",
+  "shipped",
+  "received",
+] as const;
+export type JobShippingStatus = (typeof JOB_SHIPPING_STATUSES)[number];
+
+export const JOB_DELIVERY_STATUSES = [
+  "not_started",
+  "in_progress",
+  "delivered",
+] as const;
+export type JobDeliveryStatus = (typeof JOB_DELIVERY_STATUSES)[number];
+
+export const ITEM_STATUSES = [
+  "available",
+  "ordered",
+  "received",
+  "returned",
+  "archived",
+] as const;
+export type ItemStatus = (typeof ITEM_STATUSES)[number];
+
+export const REVIEW_DECISIONS = ["approved", "changes_requested"] as const;
+export type ReviewDecisionType = (typeof REVIEW_DECISIONS)[number];

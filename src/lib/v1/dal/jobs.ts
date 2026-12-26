@@ -55,36 +55,31 @@ import {
   MEDIA_KINDS,
 } from "@/lib/v1/dal/validation";
 
-export const JOB_MODES = ["online", "offline"] as const;
-export type JobMode = (typeof JOB_MODES)[number];
+import {
+  JOB_DELIVERY_STATUSES,
+  JOB_INQUIRY_STATUSES,
+  JOB_MODES,
+  JOB_SHIPPING_STATUSES,
+  JOB_STATUSES,
+  type JobDeliveryStatus,
+  type JobInquiryStatus,
+  type JobMode,
+  type JobShippingStatus,
+  type JobStatus,
+} from "@/lib/v1/dal/constants";
 
-export const JOB_STATUSES = [
-  "new",
-  "needs_info",
-  "accepted",
-  "declined",
-  "completed",
-  "cancelled",
-] as const;
-export type JobStatus = (typeof JOB_STATUSES)[number];
-
-export const JOB_INQUIRY_STATUSES = ["none", "waiting", "resolved"] as const;
-export type JobInquiryStatus = (typeof JOB_INQUIRY_STATUSES)[number];
-
-export const JOB_SHIPPING_STATUSES = [
-  "not_required",
-  "pending",
-  "shipped",
-  "received",
-] as const;
-export type JobShippingStatus = (typeof JOB_SHIPPING_STATUSES)[number];
-
-export const JOB_DELIVERY_STATUSES = [
-  "not_started",
-  "in_progress",
-  "delivered",
-] as const;
-export type JobDeliveryStatus = (typeof JOB_DELIVERY_STATUSES)[number];
+export {
+  JOB_DELIVERY_STATUSES,
+  JOB_INQUIRY_STATUSES,
+  JOB_MODES,
+  JOB_SHIPPING_STATUSES,
+  JOB_STATUSES,
+  type JobDeliveryStatus,
+  type JobInquiryStatus,
+  type JobMode,
+  type JobShippingStatus,
+  type JobStatus,
+};
 
 export const MAX_SATANG = 9_000_000_000_000;
 

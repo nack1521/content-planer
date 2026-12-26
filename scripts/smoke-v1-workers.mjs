@@ -966,6 +966,42 @@ async function main() {
     assert.equal(finSvgRes.status, 422);
     console.log(`PASS Case (g): workerd real image pipeline verified (${finMs}ms, 2400x1200 EXIF JPEG -> 2048x1024 WebP ${webpBuf.byteLength}B, WebP->WebP ok, EXIF stripped, forged SVG 422, KOL/tampered denied).`);
 
+    // Case (h): U04 UI routes (/jobs, /items) auth redirect + private headers + SSR render
+    console.log("=== Case (h): U04 /jobs and /items SSR + unauthenticated 307 redirect ===");
+    for (const section of ["jobs", "items"]) {
+      const unauthPage = await fetch(
+        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        { redirect: "manual" }
+      );
+      assert.equal(
+        unauthPage.status,
+        307,
+        `Unauthenticated /${section} must redirect 307 to /v1/login`
+      );
+      const loc = unauthPage.headers.get("location") ?? "";
+      assert.ok(
+        loc.includes("/v1/login"),
+        `Expected /v1/login redirect on /${section}, got ${loc}`
+      );
+      assert.equal(unauthPage.headers.get("cache-control"), "private, no-store");
+      assert.equal(unauthPage.headers.get("referrer-policy"), "no-referrer");
+
+      const authPage = await fetch(
+        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        { headers: { Cookie: ownerSession.cookie }, redirect: "manual" }
+      );
+      assert.equal(authPage.status, 200, `Authenticated /${section} must return 200`);
+      assert.equal(authPage.headers.get("cache-control"), "private, no-store");
+      assert.equal(authPage.headers.get("referrer-policy"), "no-referrer");
+      const html = await authPage.text();
+      assert.match(
+        html,
+        new RegExp(`data-v1-${section}-workspace="true"`),
+        `Expected ${section} workspace marker in SSR HTML`
+      );
+    }
+    console.log("PASS Case (h): /jobs and /items verified (unauth 307 + auth 200 SSR + private headers).");
+
     // Bonus: Verify v0 route boots cleanly without touching v0 external services
     const legacyLogin = await fetch(`${baseUrlB}/th/login`, { redirect: "manual" });
     assert.equal(legacyLogin.status, 200);

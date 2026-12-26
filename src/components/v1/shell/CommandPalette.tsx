@@ -88,6 +88,7 @@ function CommandPaletteDialog({
     workspace,
     role,
     modules,
+    flags,
     closeCommandPalette,
     clearWorkspaceClientState,
     readSearchCache,
@@ -335,6 +336,16 @@ function CommandPaletteDialog({
         enabled: modules.ideas !== false && role !== "kol",
       },
       {
+        section: "jobs",
+        label: messages.nav.jobs,
+        enabled: modules.jobs !== false && flags.jobs !== false,
+      },
+      {
+        section: "items",
+        label: messages.nav.items,
+        enabled: modules.items !== false && flags.items !== false,
+      },
+      {
         section: "settings",
         label: messages.nav.settings,
         enabled: true,
@@ -357,7 +368,7 @@ function CommandPaletteDialog({
         meta: null,
         href: buildWorkspacePath(locale, workspace.id, item.section),
       }));
-  }, [locale, messages.nav, modules, query, role, workspace.id]);
+  }, [locale, messages.nav, modules, flags, query, role, workspace.id]);
 
   const resultItems = useMemo<PaletteItem[]>(() => {
     if (accessState !== "verified") {

@@ -35,14 +35,9 @@ import {
   assertSafeHttpUrl,
 } from "@/lib/v1/dal/validation";
 
-export const ITEM_STATUSES = [
-  "available",
-  "ordered",
-  "received",
-  "returned",
-  "archived",
-] as const;
-export type ItemStatus = (typeof ITEM_STATUSES)[number];
+import { ITEM_STATUSES, type ItemStatus } from "@/lib/v1/dal/constants";
+
+export { ITEM_STATUSES, type ItemStatus };
 
 const ITEM_WRITE_ROLES: readonly WorkspaceRole[] = [
   "owner",

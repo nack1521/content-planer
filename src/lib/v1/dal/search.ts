@@ -1,4 +1,5 @@
 import { DalError } from "@/lib/v1/dal/errors";
+import { getEffectiveKvFlags } from "@/lib/v1/dal/flags";
 import {
   assertValidScope,
   type ModuleKey,
@@ -87,6 +88,8 @@ export async function searchWorkspaceScoped(
   } catch {
     throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
   }
+
+  const { flags: kvFlags } = await getEffectiveKvFlags(scope);
 
   const results: ScopedSearchResultDto[] = [];
 
@@ -214,7 +217,7 @@ export async function searchWorkspaceScoped(
       }
     }
 
-    if (enabledModules.has("jobs")) {
+    if (enabledModules.has("jobs") && kvFlags.jobs) {
       // Never project budget_satang or private_notes in search results (SEC05 / SEC22).
       const jobSql =
         scope.role === "kol"
@@ -262,7 +265,7 @@ export async function searchWorkspaceScoped(
       }
     }
 
-    if (enabledModules.has("items")) {
+    if (enabledModules.has("items") && kvFlags.items) {
       const itemSql =
         scope.role === "kol"
           ? `SELECT i.id, i.code, i.name AS title, i.status, i.updated_at

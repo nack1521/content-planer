@@ -12,6 +12,8 @@ const nextConfig: NextConfig = {
   experimental: {
     cpus: 1,
     workerThreads: false,
+    webpackBuildWorker: true,
+    webpackMemoryOptimizations: true,
   },
   webpack(config, { isServer }) {
     if (isServer) {

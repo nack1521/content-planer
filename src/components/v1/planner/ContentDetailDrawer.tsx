@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import {
   useV1Shell,
   type V1ContentDraft,
@@ -9,6 +9,8 @@ import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import type { ContentDetailDto, ContentLinkDto } from "@/lib/v1/dal/content";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
+import type { ContentLinkedItemDto, ScopedItemDto } from "@/lib/v1/dal/items";
+import type { ContentReviewStateDto } from "@/lib/v1/dal/reviews";
 import { V1_PLATFORMS } from "@/lib/v1/dal/constants";
 import {
   CONTENT_FORMATS,
@@ -24,7 +26,13 @@ import {
 } from "@/lib/v1/dal/validation";
 import type { ContentPillarDto } from "@/lib/v1/dal/workspace-settings";
 
-type DrawerTab = "overview" | "production" | "links" | "activity";
+type DrawerTab =
+  | "overview"
+  | "production"
+  | "links"
+  | "reviews"
+  | "items"
+  | "activity";
 
 interface EditableLink {
   linkType: ContentLinkType;
@@ -130,8 +138,17 @@ export function ContentDetailDrawer({
   onSaved,
   returnFocusToRef,
 }: ContentDetailDrawerProps) {
-  const { locale, messages, workspace, role, getDraft, setDraft, clearDraft } =
-    useV1Shell();
+  const {
+    locale,
+    messages,
+    workspace,
+    role,
+    modules,
+    flags,
+    getDraft,
+    setDraft,
+    clearDraft,
+  } = useV1Shell();
 
   const titleId = useId();
   const statusId = useId();
@@ -153,12 +170,21 @@ export function ContentDetailDrawer({
   const ctaId = useId();
   const hashtagsId = useId();
   const notesId = useId();
+  const reviewUrlInputId = useId();
+  const reviewNoteInputId = useId();
+  const reviewCommentInputId = useId();
+  const itemSearchInputId = useId();
+  const itemQtyInputId = useId();
 
   const isCreate = item === null;
   const isReadOnly = role === "viewer";
   const isKol = role === "kol";
   const canStaffWrite =
     role === "owner" || role === "manager" || role === "secretary";
+  const canSubmitReview = canStaffWrite || isKol;
+  const canDecideReview = role === "owner" || role === "manager";
+  const itemsModuleEnabled =
+    modules.items !== false && flags.items !== false;
 
   const [tab, setTab] = useState<DrawerTab>("overview");
   const [detailData, setDetailData] = useState<ContentDetailDto | null>(null);
@@ -173,6 +199,35 @@ export function ContentDetailDrawer({
   const [newLinkPlatform, setNewLinkPlatform] = useState<string>("");
   const [newLinkUrl, setNewLinkUrl] = useState("");
   const [newLinkLabel, setNewLinkLabel] = useState("");
+
+  // U04: Submissions & append-only review state (SEC25)
+  const [reviewState, setReviewState] = useState<ContentReviewStateDto | null>(
+    null
+  );
+  const [loadingReviews, setLoadingReviews] = useState(false);
+  const [reviewUrl, setReviewUrl] = useState("");
+  const [reviewNote, setReviewNote] = useState("");
+  const [reviewSubmitKey, setReviewSubmitKey] = useState(() =>
+    crypto.randomUUID()
+  );
+  const [reviewComment, setReviewComment] = useState("");
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewMessage, setReviewMessage] = useState<{
+    kind: "error" | "info";
+    text: string;
+  } | null>(null);
+
+  // U04: Linked items (content_items_items) scoped by contentId
+  const [linkedItemsState, setLinkedItemsState] = useState<{
+    contentId: string;
+    items: ContentLinkedItemDto[];
+  } | null>(null);
+  const [itemSearchQuery, setItemSearchQuery] = useState("");
+  const [itemCandidates, setItemCandidates] = useState<ScopedItemDto[]>([]);
+  const [selectedAttachItemId, setSelectedAttachItemId] = useState("");
+  const [attachQuantity, setAttachQuantity] = useState("1");
+  const [itemsBusy, setItemsBusy] = useState(false);
+  const [itemsError, setItemsError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || !item) {
@@ -221,8 +276,150 @@ export function ContentDetailDrawer({
     };
   }, [open, item, workspace.id]);
 
+  const loadReviews = useCallback(
+    async (contentId: string) => {
+      setLoadingReviews(true);
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content/${encodeURIComponent(contentId)}/reviews`,
+          {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as ContentReviewStateDto & {
+            ok?: boolean;
+          };
+          setReviewState({
+            contentId: data.contentId,
+            currentContentVersion: data.currentContentVersion,
+            latestRevision: data.latestRevision,
+            isApprovedForCurrentVersion: Boolean(
+              data.isApprovedForCurrentVersion
+            ),
+            hasStaleApproval: Boolean(data.hasStaleApproval),
+            submissions: data.submissions ?? [],
+          });
+        }
+      } catch {
+        // Ignore transient errors
+      } finally {
+        setLoadingReviews(false);
+      }
+    },
+    [workspace.id]
+  );
+
+  useEffect(() => {
+    if (!open || !item) {
+      return;
+    }
+    const contentId = item.id;
+    let cancelled = false;
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content/${encodeURIComponent(contentId)}/reviews`,
+          {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: controller.signal,
+          }
+        );
+        if (!cancelled && res.ok) {
+          const data = (await res.json()) as ContentReviewStateDto & {
+            ok?: boolean;
+          };
+          setReviewState({
+            contentId: data.contentId,
+            currentContentVersion: data.currentContentVersion,
+            latestRevision: data.latestRevision,
+            isApprovedForCurrentVersion: Boolean(
+              data.isApprovedForCurrentVersion
+            ),
+            hasStaleApproval: Boolean(data.hasStaleApproval),
+            submissions: data.submissions ?? [],
+          });
+        }
+      } catch {
+        // Ignore abort/network errors
+      }
+      if (!itemsModuleEnabled || cancelled) {
+        return;
+      }
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content/${encodeURIComponent(contentId)}/items`,
+          {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: controller.signal,
+          }
+        );
+        if (!cancelled && res.ok) {
+          const data = (await res.json()) as {
+            items?: ContentLinkedItemDto[];
+          };
+          setLinkedItemsState({ contentId, items: data.items ?? [] });
+        }
+      } catch {
+        // Ignore abort/network errors
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [open, item, itemsModuleEnabled, workspace.id]);
+
+  // Search available items when staff uses Linked Items tab.
+  useEffect(() => {
+    if (!open || !item || !canStaffWrite || !itemsModuleEnabled || tab !== "items") {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const qs = new URLSearchParams({ limit: "20" });
+        if (itemSearchQuery.trim()) {
+          qs.set("q", itemSearchQuery.trim());
+        }
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/items?${qs.toString()}`,
+          {
+            method: "GET",
+            cache: "no-store",
+            credentials: "same-origin",
+            signal: controller.signal,
+          }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { items?: ScopedItemDto[] };
+          setItemCandidates(data.items ?? []);
+        }
+      } catch {
+        // Ignore abort
+      }
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, item, canStaffWrite, itemsModuleEnabled, tab, itemSearchQuery, workspace.id]);
+
   const effectiveItem =
     detailData && item && detailData.item.id === item.id ? detailData.item : item;
+  const effectiveReviewState =
+    reviewState && item && reviewState.contentId === item.id ? reviewState : null;
+  const linkedItems =
+    linkedItemsState && item && linkedItemsState.contentId === item.id
+      ? linkedItemsState.items
+      : [];
   const effectiveLinks = useMemo(
     () =>
       detailData && item && detailData.item.id === item.id ? detailData.links : [],
@@ -255,8 +452,15 @@ export function ContentDetailDrawer({
     if (!draftKey || isReadOnly) {
       return false;
     }
-    return normalizeDraftForDiff(form) !== normalizeDraftForDiff(baseline);
-  }, [draftKey, isReadOnly, form, baseline]);
+    const hasUnsentReviewDraft =
+      reviewUrl.trim().length > 0 ||
+      reviewNote.trim().length > 0 ||
+      reviewComment.trim().length > 0;
+    return (
+      hasUnsentReviewDraft ||
+      normalizeDraftForDiff(form) !== normalizeDraftForDiff(baseline)
+    );
+  }, [draftKey, isReadOnly, form, baseline, reviewUrl, reviewNote, reviewComment]);
 
   const patchForm = (patch: Partial<V1ContentDraft>) => {
     if (!draftKey || isReadOnly) {
@@ -405,6 +609,9 @@ export function ContentDetailDrawer({
       if (draftKey) {
         clearDraft(draftKey);
       }
+      if (!isCreate) {
+        void loadReviews(data.item.id);
+      }
       onSaved(data.item, isCreate ? "created" : "updated");
     } catch {
       setErrorBanner({ text: messages.app.genericError, requestId: null });
@@ -499,6 +706,178 @@ export function ContentDetailDrawer({
     }
   };
 
+  const handleSubmitRevision = async () => {
+    if (!effectiveItem || !canSubmitReview || reviewBusy) return;
+    const trimmedUrl = reviewUrl.trim();
+    if (!trimmedUrl) return;
+
+    setReviewBusy(true);
+    setReviewMessage(null);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content/${encodeURIComponent(effectiveItem.id)}/submissions`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": reviewSubmitKey,
+          },
+          body: JSON.stringify({
+            url: trimmedUrl,
+            note: reviewNote.trim() || null,
+          }),
+        }
+      );
+      if (!res.ok) {
+        setReviewMessage({
+          kind: "error",
+          text:
+            res.status === 409
+              ? messages.drawer.reviewConflictRefresh
+              : messages.app.genericError,
+        });
+        await loadReviews(effectiveItem.id);
+        return;
+      }
+      setReviewUrl("");
+      setReviewNote("");
+      setReviewSubmitKey(crypto.randomUUID());
+      await loadReviews(effectiveItem.id);
+    } catch {
+      setReviewMessage({ kind: "error", text: messages.app.genericError });
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const handleDecideSubmission = async (
+    submissionId: string,
+    decision: "approved" | "changes_requested"
+  ) => {
+    if (!effectiveItem || !canDecideReview || reviewBusy) return;
+    const trimmedComment = reviewComment.trim();
+    if (decision === "changes_requested" && !trimmedComment) {
+      setReviewMessage({
+        kind: "error",
+        text: messages.drawer.reviewCommentRequired,
+      });
+      return;
+    }
+
+    setReviewBusy(true);
+    setReviewMessage(null);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content/${encodeURIComponent(effectiveItem.id)}/reviews`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": crypto.randomUUID(),
+          },
+          body: JSON.stringify({
+            submissionId,
+            decision,
+            comment: trimmedComment || null,
+          }),
+        }
+      );
+      if (!res.ok) {
+        setReviewMessage({
+          kind: res.status === 409 ? "info" : "error",
+          text:
+            res.status === 409
+              ? messages.drawer.reviewConflictRefresh
+              : messages.app.genericError,
+        });
+        await loadReviews(effectiveItem.id);
+        return;
+      }
+      setReviewComment("");
+      await loadReviews(effectiveItem.id);
+    } catch {
+      setReviewMessage({ kind: "error", text: messages.app.genericError });
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const handleAttachLinkedItem = async () => {
+    if (
+      !effectiveItem ||
+      !canStaffWrite ||
+      !itemsModuleEnabled ||
+      !selectedAttachItemId ||
+      itemsBusy
+    ) {
+      return;
+    }
+    const qty = Math.max(1, Math.min(10000, Number(attachQuantity) || 1));
+    setItemsBusy(true);
+    setItemsError(null);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content/${encodeURIComponent(effectiveItem.id)}/items`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            itemId: selectedAttachItemId,
+            quantity: qty,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        items?: ContentLinkedItemDto[];
+      } | null;
+      if (!res.ok || !data?.items) {
+        setItemsError(messages.app.genericError);
+        return;
+      }
+      setLinkedItemsState({ contentId: effectiveItem.id, items: data.items });
+      setSelectedAttachItemId("");
+      setAttachQuantity("1");
+    } catch {
+      setItemsError(messages.app.genericError);
+    } finally {
+      setItemsBusy(false);
+    }
+  };
+
+  const handleDetachLinkedItem = async (itemId: string) => {
+    if (!effectiveItem || !canStaffWrite || !itemsModuleEnabled || itemsBusy) {
+      return;
+    }
+    setItemsBusy(true);
+    setItemsError(null);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content/${encodeURIComponent(effectiveItem.id)}/items/${encodeURIComponent(itemId)}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        items?: ContentLinkedItemDto[];
+      } | null;
+      if (!res.ok || !data?.items) {
+        setItemsError(messages.app.genericError);
+        return;
+      }
+      setLinkedItemsState({ contentId: effectiveItem.id, items: data.items });
+    } catch {
+      setItemsError(messages.app.genericError);
+    } finally {
+      setItemsBusy(false);
+    }
+  };
+
   const statusChoices = isKol ? KOL_EDITABLE_CONTENT_STATUSES : CONTENT_STATUSES;
   const drawerTitle = isCreate
     ? messages.drawer.newDraftTitle
@@ -523,6 +902,9 @@ export function ContentDetailDrawer({
         if (draftKey) {
           clearDraft(draftKey);
         }
+        setReviewUrl("");
+        setReviewNote("");
+        setReviewComment("");
         onClose();
       }}
       returnFocusToRef={returnFocusToRef}
@@ -620,34 +1002,39 @@ export function ContentDetailDrawer({
           <div role="tablist" className="flex flex-wrap gap-1">
             {(
               [
-                ["overview", messages.drawer.tabOverview],
-                ["production", messages.drawer.tabProduction],
-                ["links", messages.drawer.tabLinks],
-                ["activity", messages.drawer.tabActivity],
+                ["overview", messages.drawer.tabOverview, true],
+                ["production", messages.drawer.tabProduction, true],
+                ["links", messages.drawer.tabLinks, true],
+                ["reviews", messages.drawer.tabReviews, !isCreate],
+                ["items", messages.drawer.tabItems, !isCreate && itemsModuleEnabled],
+                ["activity", messages.drawer.tabActivity, true],
               ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={tab === key}
-                onClick={() => setTab(key)}
-                className={`inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] px-3 text-sm font-medium transition-colors ${
-                  tab === key
-                    ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
-                    : "text-[var(--v1-text-muted)] hover:bg-[var(--v1-hover-surface)]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+            )
+              .filter(([, , visible]) => visible)
+              .map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === key}
+                  data-v1-content-tab={key}
+                  onClick={() => setTab(key)}
+                  className={`inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] px-3 text-sm font-medium transition-colors ${
+                    tab === key
+                      ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
+                      : "text-[var(--v1-text-muted)] hover:bg-[var(--v1-hover-surface)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
           </div>
 
           {!isCreate && effectiveItem && onToggleFavourite && (
             <button
               type="button"
               onClick={() => void onToggleFavourite(effectiveItem.id)}
-              className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+              className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
             >
               {isFavourited
                 ? messages.favourites.unpin
@@ -1227,6 +1614,414 @@ export function ContentDetailDrawer({
                   {messages.drawer.addLink}
                 </button>
               </div>
+            )}
+          </div>
+        )}
+
+        {tab === "reviews" && (
+          <div className="space-y-4" data-v1-content-reviews="true">
+            {isCreate || !effectiveItem ? (
+              <p className="text-sm text-[var(--v1-text-muted)]">
+                {messages.drawer.reviewSaveContentFirst}
+              </p>
+            ) : (
+              <>
+                {effectiveReviewState?.isApprovedForCurrentVersion && (
+                  <p
+                    role="status"
+                    data-v1-review-status="approved"
+                    className="rounded-[var(--v1-radius-control)] border border-[var(--v1-success-border)] bg-[var(--v1-success-bg)] px-3 py-2 text-sm text-[var(--v1-success)]"
+                  >
+                    {messages.drawer.reviewApprovedCurrent}
+                  </p>
+                )}
+
+                {effectiveReviewState?.hasStaleApproval && (
+                  <p
+                    role="status"
+                    data-v1-review-status="stale"
+                    className="rounded-[var(--v1-radius-control)] border border-[var(--v1-warning-border)] bg-[var(--v1-warning-bg)] px-3 py-2 text-sm text-[var(--v1-warning)]"
+                  >
+                    {messages.drawer.reviewStaleNotice}
+                  </p>
+                )}
+
+                {reviewMessage && (
+                  <p
+                    role="alert"
+                    data-v1-review-alert="true"
+                    className={`rounded-[var(--v1-radius-control)] border px-3 py-2 text-sm ${
+                      reviewMessage.kind === "error"
+                        ? "border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] text-[var(--v1-danger)]"
+                        : "border-[var(--v1-warning-border)] bg-[var(--v1-warning-bg)] text-[var(--v1-warning)]"
+                    }`}
+                  >
+                    {reviewMessage.text}
+                  </p>
+                )}
+
+                {canSubmitReview && (
+                  <div className="space-y-3 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-bg)] p-3">
+                    <h3 className="text-sm font-semibold text-[var(--v1-text)]">
+                      {messages.drawer.reviewSubmitHeading}
+                    </h3>
+                    <div>
+                      <label
+                        htmlFor={reviewUrlInputId}
+                        className="block text-xs font-medium text-[var(--v1-text)]"
+                      >
+                        {messages.drawer.reviewUrlLabel}
+                      </label>
+                      <input
+                        id={reviewUrlInputId}
+                        type="url"
+                        disabled={reviewBusy}
+                        value={reviewUrl}
+                        onChange={(e) => {
+                          setReviewUrl(e.target.value);
+                          setReviewSubmitKey(crypto.randomUUID());
+                        }}
+                        placeholder="https://..."
+                        data-v1-submission-url="true"
+                        className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={reviewNoteInputId}
+                        className="block text-xs font-medium text-[var(--v1-text)]"
+                      >
+                        {messages.drawer.reviewNoteLabel}
+                      </label>
+                      <textarea
+                        id={reviewNoteInputId}
+                        rows={2}
+                        disabled={reviewBusy}
+                        value={reviewNote}
+                        onChange={(e) => {
+                          setReviewNote(e.target.value);
+                          setReviewSubmitKey(crypto.randomUUID());
+                        }}
+                        placeholder={messages.drawer.reviewNotePlaceholder}
+                        data-v1-submission-note="true"
+                        className="mt-1 block w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 py-2 text-sm text-[var(--v1-text)]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={reviewBusy || reviewUrl.trim().length === 0}
+                      data-v1-submission-submit="true"
+                      onClick={() => void handleSubmitRevision()}
+                      className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] hover:bg-[var(--v1-accent-hover)] disabled:opacity-50"
+                    >
+                      {reviewBusy
+                        ? messages.drawer.reviewSubmitting
+                        : messages.drawer.reviewSubmitButton}
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  <h3 className="text-sm font-semibold text-[var(--v1-text)]">
+                    {messages.drawer.reviewHistoryTitle}
+                  </h3>
+                  {loadingReviews && (
+                    <p className="text-sm text-[var(--v1-text-muted)]">
+                      {messages.app.loading}
+                    </p>
+                  )}
+                  {!loadingReviews &&
+                    (!effectiveReviewState ||
+                      effectiveReviewState.submissions.length === 0) && (
+                      <p className="text-sm text-[var(--v1-text-muted)]">
+                        {messages.drawer.reviewEmpty}
+                      </p>
+                    )}
+                  {effectiveReviewState &&
+                    effectiveReviewState.submissions.length > 0 && (
+                    <ul className="space-y-3">
+                      {effectiveReviewState.submissions.map((sub) => {
+                        const canDecideThis =
+                          canDecideReview &&
+                          !sub.decision &&
+                          sub.isLatest &&
+                          sub.isCurrentVersion;
+                        return (
+                          <li
+                            key={sub.id}
+                            data-v1-submission-item={sub.id}
+                            className="space-y-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-bg)] p-3 text-sm"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="v1-tabular font-semibold text-[var(--v1-text)]">
+                                  {messages.drawer.reviewRevisionLabel} #
+                                  {sub.revision}
+                                </span>
+                                <span className="v1-tabular text-xs text-[var(--v1-text-muted)]">
+                                  ({messages.drawer.reviewVersionLabel} v
+                                  {sub.contentVersion})
+                                </span>
+                                {sub.isLatest && sub.isCurrentVersion && (
+                                  <span className="rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-active-pill)] px-2 py-0.5 text-xs font-medium text-[var(--v1-text)]">
+                                    {messages.drawer.reviewLatestBadge}
+                                  </span>
+                                )}
+                                {!sub.isCurrentVersion && (
+                                  <span className="rounded-[var(--v1-radius-control)] border border-[var(--v1-warning-border)] bg-[var(--v1-warning-bg)] px-2 py-0.5 text-xs font-medium text-[var(--v1-warning)]">
+                                    {messages.drawer.reviewOutdatedBadge}
+                                  </span>
+                                )}
+                              </div>
+                              {sub.decision && (
+                                <V1StatusBadge
+                                  status={sub.decision.decision}
+                                  messages={messages}
+                                />
+                              )}
+                            </div>
+
+                            <a
+                              href={sub.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block truncate text-xs text-[var(--v1-accent)] underline"
+                            >
+                              {sub.url}
+                            </a>
+
+                            {sub.note && (
+                              <p className="text-xs text-[var(--v1-text)]">
+                                {sub.note}
+                              </p>
+                            )}
+
+                            <p className="v1-tabular text-xs text-[var(--v1-text-muted)]">
+                              {sub.submittedByName} ·{" "}
+                              {new Date(sub.submittedAt).toLocaleString(
+                                locale === "th" ? "th-TH" : "en-US",
+                                { timeZone: "Asia/Bangkok" }
+                              )}
+                            </p>
+
+                            {sub.decision && (
+                              <div className="rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-2.5 py-2 text-xs">
+                                <p className="text-[var(--v1-text-muted)]">
+                                  {messages.drawer.reviewDecidedBy}:{" "}
+                                  <span className="font-medium text-[var(--v1-text)]">
+                                    {sub.decision.reviewerName}
+                                  </span>
+                                </p>
+                                {sub.decision.comment && (
+                                  <p className="mt-1 text-[var(--v1-text)]">
+                                    {sub.decision.comment}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {canDecideThis && (
+                              <div className="space-y-2 border-t border-[var(--v1-border)] pt-2">
+                                <label
+                                  htmlFor={reviewCommentInputId}
+                                  className="block text-xs font-medium text-[var(--v1-text)]"
+                                >
+                                  {messages.drawer.reviewCommentLabel}
+                                </label>
+                                <textarea
+                                  id={reviewCommentInputId}
+                                  rows={2}
+                                  disabled={reviewBusy}
+                                  value={reviewComment}
+                                  onChange={(e) =>
+                                    setReviewComment(e.target.value)
+                                  }
+                                  data-v1-review-comment="true"
+                                  className="block w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 py-2 text-sm text-[var(--v1-text)]"
+                                />
+                                <div className="flex flex-wrap gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={reviewBusy}
+                                    data-v1-review-approve={sub.id}
+                                    onClick={() =>
+                                      void handleDecideSubmission(
+                                        sub.id,
+                                        "approved"
+                                      )
+                                    }
+                                    className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-3 text-xs font-semibold text-[var(--v1-on-accent)] hover:bg-[var(--v1-accent-hover)] disabled:opacity-50"
+                                  >
+                                    {messages.drawer.reviewApproveButton}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={reviewBusy}
+                                    data-v1-review-request-changes={sub.id}
+                                    onClick={() =>
+                                      void handleDecideSubmission(
+                                        sub.id,
+                                        "changes_requested"
+                                      )
+                                    }
+                                    className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] px-3 text-xs font-semibold text-[var(--v1-danger)] disabled:opacity-50"
+                                  >
+                                    {messages.drawer.reviewRequestChangesButton}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {tab === "items" && (
+          <div className="space-y-4" data-v1-content-items="true">
+            {!itemsModuleEnabled ? (
+              <p className="text-sm text-[var(--v1-text-muted)]">
+                {messages.drawer.linkedItemsDisabled}
+              </p>
+            ) : isCreate || !effectiveItem ? (
+              <p className="text-sm text-[var(--v1-text-muted)]">
+                {messages.drawer.linkedItemsSaveContentFirst}
+              </p>
+            ) : (
+              <>
+                {itemsError && (
+                  <p
+                    role="alert"
+                    className="rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] px-3 py-2 text-sm text-[var(--v1-danger)]"
+                  >
+                    {itemsError}
+                  </p>
+                )}
+
+                {linkedItems.length === 0 && (
+                  <p className="text-sm text-[var(--v1-text-muted)]">
+                    {messages.drawer.linkedItemsEmpty}
+                  </p>
+                )}
+
+                {linkedItems.length > 0 && (
+                  <ul className="divide-y divide-[var(--v1-border)] rounded-[var(--v1-radius-control)] border border-[var(--v1-border)]">
+                    {linkedItems.map(({ item: linked, quantity }) => (
+                      <li
+                        key={linked.id}
+                        data-v1-linked-item={linked.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-sm"
+                      >
+                        <div className="min-w-0">
+                          <p className="v1-tabular font-mono text-xs text-[var(--v1-text-muted)]">
+                            {linked.code} · ×{quantity}
+                          </p>
+                          <p className="truncate font-medium text-[var(--v1-text)]">
+                            {linked.name}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <V1StatusBadge
+                            status={linked.status}
+                            messages={messages}
+                          />
+                          {canStaffWrite && (
+                            <button
+                              type="button"
+                              disabled={itemsBusy}
+                              data-v1-detach-item={linked.id}
+                              onClick={() =>
+                                void handleDetachLinkedItem(linked.id)
+                              }
+                              className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] px-2.5 text-xs font-medium text-[var(--v1-danger)] disabled:opacity-50"
+                            >
+                              {messages.drawer.linkedItemsDetachButton}
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {canStaffWrite && (
+                  <div className="space-y-3 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-bg)] p-3">
+                    <h3 className="text-sm font-semibold text-[var(--v1-text)]">
+                      {messages.drawer.linkedItemsTitle}
+                    </h3>
+                    <div>
+                      <label
+                        htmlFor={itemSearchInputId}
+                        className="sr-only"
+                      >
+                        {messages.drawer.linkedItemsSearchPlaceholder}
+                      </label>
+                      <input
+                        id={itemSearchInputId}
+                        type="search"
+                        value={itemSearchQuery}
+                        onChange={(e) => setItemSearchQuery(e.target.value)}
+                        placeholder={
+                          messages.drawer.linkedItemsSearchPlaceholder
+                        }
+                        className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                      />
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-[1fr_100px]">
+                      <select
+                        aria-label={messages.drawer.linkedItemsTitle}
+                        value={selectedAttachItemId}
+                        onChange={(e) =>
+                          setSelectedAttachItemId(e.target.value)
+                        }
+                        data-v1-attach-item-select="true"
+                        className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+                      >
+                        <option value="">{messages.app.none}</option>
+                        {itemCandidates.map((cand) => (
+                          <option key={cand.id} value={cand.id}>
+                            {cand.code} · {cand.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <div>
+                        <label
+                          htmlFor={itemQtyInputId}
+                          className="sr-only"
+                        >
+                          {messages.drawer.linkedItemsQuantityLabel}
+                        </label>
+                        <input
+                          id={itemQtyInputId}
+                          type="number"
+                          min={1}
+                          max={10000}
+                          value={attachQuantity}
+                          onChange={(e) => setAttachQuantity(e.target.value)}
+                          className="v1-tabular min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={itemsBusy || !selectedAttachItemId}
+                      data-v1-attach-item-submit="true"
+                      onClick={() => void handleAttachLinkedItem()}
+                      className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] hover:bg-[var(--v1-accent-hover)] disabled:opacity-50"
+                    >
+                      {messages.drawer.linkedItemsAttachButton}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

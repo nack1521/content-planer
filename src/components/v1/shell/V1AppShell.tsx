@@ -54,6 +54,20 @@ function NavIcon({ section }: { section: V1WorkspaceSection }) {
           <path d="M8.2 16.5h3.6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
         </svg>
       );
+    case "jobs":
+      return (
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="3" y="6" width="14" height="10.5" rx="2" stroke="currentColor" strokeWidth="1.6" />
+          <path d="M7 6V4.8A1.3 1.3 0 0 1 8.3 3.5h3.4A1.3 1.3 0 0 1 13 4.8V6M3 10.2h14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        </svg>
+      );
+    case "items":
+      return (
+        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <path d="M10 3 16.5 6.5v7L10 17l-6.5-3.5v-7L10 3Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+          <path d="M10 10 16.5 6.5M10 10 3.5 6.5M10 10v7" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+        </svg>
+      );
     case "settings":
       return (
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -86,6 +100,7 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
     workspaces,
     role,
     modules,
+    flags,
     favourites,
     sidebarCollapsed,
     openCommandPalette,
@@ -114,6 +129,8 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
       seg === "tasks" ||
       seg === "calendar" ||
       seg === "ideas" ||
+      seg === "jobs" ||
+      seg === "items" ||
       seg === "settings"
     ) {
       return seg;
@@ -150,12 +167,22 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
           visible: modules.ideas !== false && role !== "kol",
         },
         {
+          section: "jobs" as const,
+          label: messages.nav.jobs,
+          visible: modules.jobs !== false && flags.jobs !== false,
+        },
+        {
+          section: "items" as const,
+          label: messages.nav.items,
+          visible: modules.items !== false && flags.items !== false,
+        },
+        {
           section: "settings" as const,
           label: messages.nav.settings,
           visible: true,
         },
       ].filter((item) => item.visible),
-    [messages.nav, modules, role]
+    [messages.nav, modules, flags, role]
   );
 
   // Cmd/Ctrl+B toggles desktop sidebar rail (ignored while IME composing).
@@ -740,6 +767,8 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
             mobileMoreOpen ||
             activeSection === "tasks" ||
             activeSection === "ideas" ||
+            activeSection === "jobs" ||
+            activeSection === "items" ||
             activeSection === "settings"
               ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
               : "text-[var(--v1-text-muted)] hover:bg-[var(--v1-hover-surface)]"

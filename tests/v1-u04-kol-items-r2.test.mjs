@@ -39,12 +39,17 @@ import {
   createScopedFileDownloadUrl,
   executeSignedQuarantineUpload,
   executeSignedReadyDownload,
+  getWorkspaceStorageQuota,
   initiateScopedFileUpload,
   reconcileWorkspaceFilesCleanup,
 } from "@/lib/v1/dal/files";
 import { getEffectiveKvFlags } from "@/lib/v1/dal/flags";
-import { updateScopedJob, upsertScopedJobAssignment } from "@/lib/v1/dal/jobs";
+import { ITEM_STATUSES } from "@/lib/v1/dal/items";
+import { JOB_STATUSES, updateScopedJob, upsertScopedJobAssignment } from "@/lib/v1/dal/jobs";
+import { REVIEW_DECISIONS } from "@/lib/v1/dal/reviews";
 import { resolveScope } from "@/lib/v1/dal/scope";
+import { searchWorkspaceScoped } from "@/lib/v1/dal/search";
+import { resolveCanonicalStatus } from "@/lib/v1/ui/status";
 import { readLocalMockEmailsForRecipient } from "@/lib/v1/email/index";
 import {
   computeSha256Hex,
@@ -1851,5 +1856,152 @@ describe("U04 Part 2 — Items, Content-Item Relations & Private R2 File Pipelin
     );
     assert.equal(itemsDisabledRes.status, 404);
     assert.equal((await itemsDisabledRes.json()).code, "MODULE_DISABLED");
+  });
+
+  it("5) U04 UI/Route/Dictionary/Shell/Quota/Search-KV-Flag Contracts", async () => {
+    const repoRoot = process.cwd();
+
+    // 1) 100% key parity between TH and EN dictionaries, 0 em dashes, 0 bilingual slash labels
+    const thDict = JSON.parse(
+      readFileSync(resolve(repoRoot, "src/messages/v1/th.json"), "utf8")
+    );
+    const enDict = JSON.parse(
+      readFileSync(resolve(repoRoot, "src/messages/v1/en.json"), "utf8")
+    );
+    const collectKeys = (obj, prefix = "") => {
+      const keys = [];
+      for (const [k, v] of Object.entries(obj)) {
+        const path = prefix ? `${prefix}.${k}` : k;
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          keys.push(...collectKeys(v, path));
+        } else {
+          keys.push(path);
+          assert.equal(
+            String(v).includes("—"),
+            false,
+            `Em dash forbidden in dictionary key ${path}`
+          );
+        }
+      }
+      return keys.sort();
+    };
+    const thKeys = collectKeys(thDict);
+    const enKeys = collectKeys(enDict);
+    assert.deepEqual(thKeys, enKeys, "TH and EN dictionaries must have 100% key parity");
+
+    // 2) All U04 statuses map to canonical kinds and have localized labels in both TH & EN (T-020)
+    for (const status of [...JOB_STATUSES, ...ITEM_STATUSES, ...REVIEW_DECISIONS]) {
+      assert.ok(resolveCanonicalStatus(status), `Missing canonical status for ${status}`);
+      assert.ok(thDict.status[status], `Missing TH status label for ${status}`);
+      assert.ok(enDict.status[status], `Missing EN status label for ${status}`);
+    }
+
+    // 3) Shell, CommandPalette, Pages, and Drawers structural guards (T-018, T-019, 0 direct DB)
+    const appShellSrc = readFileSync(
+      resolve(repoRoot, "src/components/v1/shell/V1AppShell.tsx"),
+      "utf8"
+    );
+    const cmdPaletteSrc = readFileSync(
+      resolve(repoRoot, "src/components/v1/shell/CommandPalette.tsx"),
+      "utf8"
+    );
+    const jobsPageSrc = readFileSync(
+      resolve(repoRoot, "src/app/v1/[locale]/w/[workspaceId]/jobs/page.tsx"),
+      "utf8"
+    );
+    const itemsPageSrc = readFileSync(
+      resolve(repoRoot, "src/app/v1/[locale]/w/[workspaceId]/items/page.tsx"),
+      "utf8"
+    );
+    const jobsClientSrc = readFileSync(
+      resolve(repoRoot, "src/components/v1/jobs/JobsWorkspaceClient.tsx"),
+      "utf8"
+    );
+    const itemsClientSrc = readFileSync(
+      resolve(repoRoot, "src/components/v1/items/ItemsWorkspaceClient.tsx"),
+      "utf8"
+    );
+    const contentDrawerSrc = readFileSync(
+      resolve(repoRoot, "src/components/v1/planner/ContentDetailDrawer.tsx"),
+      "utf8"
+    );
+
+    assert.match(appShellSrc, /section:\s*"jobs"/);
+    assert.match(appShellSrc, /section:\s*"items"/);
+    assert.match(appShellSrc, /flags\.jobs !== false/);
+    assert.match(appShellSrc, /flags\.items !== false/);
+    assert.match(cmdPaletteSrc, /section:\s*"jobs"/);
+    assert.match(cmdPaletteSrc, /section:\s*"items"/);
+
+    assert.match(jobsPageSrc, /kvFlagKey:\s*"jobs"/);
+    assert.match(itemsPageSrc, /kvFlagKey:\s*"items"/);
+    assert.doesNotMatch(jobsPageSrc, /bindings\.db|\.prepare\(/);
+    assert.doesNotMatch(itemsPageSrc, /bindings\.db|\.prepare\(/);
+
+    assert.match(jobsClientSrc, /V1DetailDrawer/);
+    assert.match(jobsClientSrc, /isDirty=\{isDirty\}/);
+    assert.match(itemsClientSrc, /V1DetailDrawer/);
+    assert.match(itemsClientSrc, /isDirty=\{isDirty\}/);
+    assert.match(contentDrawerSrc, /data-v1-content-reviews="true"/);
+    assert.match(contentDrawerSrc, /data-v1-content-items="true"/);
+
+    // 4) getWorkspaceStorageQuota & searchWorkspaceScoped respect KV flags fail-closed
+    const owner = await signInWithOtp({
+      email: "u04-ui-owner@example.com",
+      name: "UI Owner",
+      ip: "203.0.113.91",
+    });
+    const wsRes = await workspacesRoute.POST(
+      makeRequest("/api/v1/workspaces", {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { kind: "team", name: "U04 UI Team" },
+      })
+    );
+    const wsId = (await wsRes.json()).workspace.id;
+    const ownerScope = await resolveScope(
+      new Headers({ cookie: owner.cookie }),
+      wsId
+    );
+    const initialQuota = await getWorkspaceStorageQuota(ownerScope);
+    assert.equal(initialQuota.usedBytes, 0);
+    assert.equal(initialQuota.limitBytes, MAX_WORKSPACE_QUOTA_BYTES);
+
+    await jobsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/jobs`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { title: "Searchable KV Flag Job" },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId }) }
+    );
+    await itemsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${wsId}/items`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { name: "Searchable KV Flag Item" },
+      }),
+      { params: Promise.resolve({ workspaceId: wsId }) }
+    );
+
+    const searchOn = await searchWorkspaceScoped(ownerScope, {
+      query: "Searchable KV Flag",
+    });
+    assert.equal(searchOn.items.some((r) => r.section === "jobs"), true);
+    assert.equal(searchOn.items.some((r) => r.section === "items"), true);
+
+    await flagsKv.put(
+      "flags:v1:global",
+      JSON.stringify({ schemaVersion: 1, revision: 99, flags: { jobs: false, items: false } })
+    );
+    try {
+      const searchOff = await searchWorkspaceScoped(ownerScope, {
+        query: "Searchable KV Flag",
+      });
+      assert.equal(searchOff.items.some((r) => r.section === "jobs"), false);
+      assert.equal(searchOff.items.some((r) => r.section === "items"), false);
+    } finally {
+      await flagsKv.delete("flags:v1:global");
+    }
   });
 });

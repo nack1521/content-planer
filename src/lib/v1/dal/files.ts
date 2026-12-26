@@ -79,6 +79,29 @@ const FILE_UPLOAD_ROLES: readonly WorkspaceRole[] = [
 
 const STALE_FILE_AGE_MS = 24 * 60 * 60 * 1000;
 
+export async function getWorkspaceStorageQuota(
+  scope: Scope
+): Promise<{ usedBytes: number; limitBytes: number }> {
+  assertValidScope(scope);
+  try {
+    const row = await scope.bindings.db
+      .prepare(
+        `SELECT COALESCE(SUM(size_bytes), 0) AS used_bytes
+         FROM files
+         WHERE workspace_id = ?
+           AND state IN ('quarantined', 'processing', 'ready')`
+      )
+      .bind(scope.workspaceId)
+      .first<{ used_bytes: number }>();
+    return {
+      usedBytes: Number(row?.used_bytes ?? 0),
+      limitBytes: MAX_WORKSPACE_QUOTA_BYTES,
+    };
+  } catch {
+    throw new DalError(503, "SERVICE_UNAVAILABLE", scope.requestId);
+  }
+}
+
 function projectFileRow(row: RawFileRow): ScopedFileDto {
   return {
     id: row.id,

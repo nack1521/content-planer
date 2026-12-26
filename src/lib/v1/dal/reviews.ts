@@ -26,8 +26,12 @@ import {
   assertSafeHttpUrl,
 } from "@/lib/v1/dal/validation";
 
-export const REVIEW_DECISIONS = ["approved", "changes_requested"] as const;
-export type ReviewDecisionType = (typeof REVIEW_DECISIONS)[number];
+import {
+  REVIEW_DECISIONS,
+  type ReviewDecisionType,
+} from "@/lib/v1/dal/constants";
+
+export { REVIEW_DECISIONS, type ReviewDecisionType };
 
 const SUBMIT_ROLES: readonly WorkspaceRole[] = [
   "owner",

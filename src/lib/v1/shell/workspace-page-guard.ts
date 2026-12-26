@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { resolveVerifiedIdentity } from "@/lib/v1/auth/identity-adapter";
 import { DalError } from "@/lib/v1/dal/errors";
+import { assertKvFlagEnabled, type KvFlagKey } from "@/lib/v1/dal/flags";
 import { getUserPreferences } from "@/lib/v1/dal/preferences";
 import { resolveScope, type ModuleKey, type Scope } from "@/lib/v1/dal/scope";
 import {
@@ -77,6 +78,7 @@ export async function guardWorkspacePage(params: {
   workspaceId: string;
   section: V1WorkspaceSection;
   moduleKey?: ModuleKey;
+  kvFlagKey?: KvFlagKey;
 }): Promise<WorkspacePageGuardResult> {
   if (!isV1Locale(params.rawLocale)) {
     notFound();
@@ -93,6 +95,9 @@ export async function guardWorkspacePage(params: {
     const scope = await resolveScope(requestHeaders, params.workspaceId, {
       moduleKey: params.moduleKey,
     });
+    if (params.kvFlagKey) {
+      await assertKvFlagEnabled(scope, params.kvFlagKey);
+    }
     return {
       kind: "ok",
       locale,

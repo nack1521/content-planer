@@ -5,6 +5,7 @@ import { V1AppShell } from "@/components/v1/shell/V1AppShell";
 import type { V1ShellInitialData } from "@/components/v1/shell/V1ShellContext";
 import { resolveVerifiedIdentity } from "@/lib/v1/auth/identity-adapter";
 import { DalError } from "@/lib/v1/dal/errors";
+import { getEffectiveKvFlags } from "@/lib/v1/dal/flags";
 import {
   getUserPreferences,
   listReauthorizedFavourites,
@@ -61,7 +62,7 @@ export default async function V1WorkspaceLayout({
     redirect(`/v1/login?next=${encodeURIComponent(nextPath)}`);
   }
 
-  const [workspaces, workspaceContext, userPrefs, favourites] =
+  const [workspaces, workspaceContext, userPrefs, favourites, effectiveFlags] =
     await Promise.all([
       listUserWorkspaces(
         identityResult.identity,
@@ -75,6 +76,7 @@ export default async function V1WorkspaceLayout({
         scope.requestId
       ),
       listReauthorizedFavourites(scope),
+      getEffectiveKvFlags(scope),
     ]);
 
   const initial: V1ShellInitialData = {
@@ -95,6 +97,7 @@ export default async function V1WorkspaceLayout({
     workspaces,
     role: workspaceContext.role,
     modules: workspaceContext.modules,
+    flags: effectiveFlags.flags,
     favourites,
     sidebarCollapsed: workspaceContext.preferences.sidebarCollapsed,
   };

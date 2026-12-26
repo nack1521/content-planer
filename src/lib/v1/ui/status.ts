@@ -18,6 +18,7 @@ export function resolveCanonicalStatus(rawStatus: string): CanonicalStatusKind {
     case "new":
     case "not_started":
     case "draft":
+    case "archived":
       return "idea";
     case "production":
     case "researching":
@@ -32,12 +33,15 @@ export function resolveCanonicalStatus(rawStatus: string): CanonicalStatusKind {
     case "scheduled":
     case "pending":
     case "needs_info":
+    case "ordered":
       return "review";
     case "approved":
     case "published":
     case "done":
     case "completed":
     case "paid":
+    case "available":
+    case "received":
       return "approved";
     case "blocked":
     case "changes_requested":
@@ -45,6 +49,7 @@ export function resolveCanonicalStatus(rawStatus: string): CanonicalStatusKind {
     case "cancelled":
     case "rejected":
     case "void":
+    case "returned":
       return "blocked";
     default:
       return "idea";
