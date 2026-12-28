@@ -108,6 +108,11 @@ export function TransactionsLedgerPanel({
   );
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportNotice, setExportNotice] = useState<{
+    kind: "error" | "warning";
+    text: string;
+    requestId?: string | null;
+  } | null>(null);
   const [fetchError, setFetchError] = useState<{
     code: string;
     requestId: string;
@@ -540,10 +545,13 @@ export function TransactionsLedgerPanel({
   const handleExportCsv = async () => {
     if (exporting) return;
     setExporting(true);
+    setExportNotice(null);
     try {
       const allRows: TransactionDto[] = [];
       let currentPage = 1;
       let maxPages = 1;
+      let totalCount = 0;
+      let wasTruncated = false;
       do {
         const qs = buildQueryParams(currentPage, 100);
         const res = await fetch(
@@ -552,9 +560,24 @@ export function TransactionsLedgerPanel({
         );
         const data = (await res.json().catch(() => null)) as
           | ({ ok: true } & TransactionListResult)
+          | { ok?: false; code?: string; requestId?: string }
           | null;
-        if (!res.ok || !data?.items) break;
+        if (!res.ok || !data || !("items" in data) || !Array.isArray(data.items)) {
+          setExportNotice({
+            kind: "error",
+            text: messages.transactions.exportError,
+            requestId:
+              data && "requestId" in data && typeof data.requestId === "string"
+                ? data.requestId
+                : null,
+          });
+          return;
+        }
         allRows.push(...data.items);
+        totalCount = data.total;
+        if (data.totalPages > 20) {
+          wasTruncated = true;
+        }
         maxPages = Math.min(data.totalPages, 20);
         currentPage += 1;
       } while (currentPage <= maxPages);
@@ -598,6 +621,24 @@ export function TransactionsLedgerPanel({
       anchor.click();
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+      if (wasTruncated) {
+        const numberFormat = new Intl.NumberFormat(
+          locale === "th" ? "th-TH" : "en-US"
+        );
+        setExportNotice({
+          kind: "warning",
+          text: messages.transactions.exportTruncated
+            .replace("{exported}", numberFormat.format(allRows.length))
+            .replace("{total}", numberFormat.format(totalCount)),
+        });
+      }
+    } catch {
+      setExportNotice({
+        kind: "error",
+        text: messages.transactions.exportError,
+        requestId: null,
+      });
     } finally {
       setExporting(false);
     }
@@ -659,6 +700,32 @@ export function TransactionsLedgerPanel({
           </button>
         </div>
       </div>
+
+      {exportNotice && (
+        <div
+          role={exportNotice.kind === "error" ? "alert" : "status"}
+          data-v1-tx-export-notice={exportNotice.kind}
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--v1-radius-control)] border px-3.5 py-2.5 text-sm ${
+            exportNotice.kind === "error"
+              ? "border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] text-[var(--v1-danger)]"
+              : "border-[var(--v1-warning-border)] bg-[var(--v1-warning-bg)] text-[var(--v1-warning)]"
+          }`}
+        >
+          <p className="font-medium">
+            {exportNotice.text}
+            {exportNotice.requestId
+              ? ` (${messages.app.requestRef}: ${exportNotice.requestId})`
+              : ""}
+          </p>
+          <button
+            type="button"
+            onClick={() => setExportNotice(null)}
+            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] px-2.5 text-xs font-semibold underline-offset-2 hover:underline"
+          >
+            {messages.app.close}
+          </button>
+        </div>
+      )}
 
       {/* 3 Cashflow Summary Cards */}
       <section

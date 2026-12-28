@@ -26,6 +26,7 @@ import type {
   WorkspaceMemberItemDto,
 } from "@/lib/v1/dal/workspace-settings";
 import type { V1Locale } from "@/lib/v1/i18n";
+import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
 
 interface SettingsClientProps {
   initialDefaultPlatforms: V1Platform[];
@@ -128,6 +129,7 @@ export function SettingsClient({
   const [editStkRole, setEditStkRole] = useState("");
   const [editStkNote, setEditStkNote] = useState("");
   const [stkBusy, setStkBusy] = useState(false);
+  const [idemManager] = useState(() => createIdempotencyKeyManager());
 
   const [signingOut, setSigningOut] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -421,6 +423,15 @@ export function SettingsClient({
     if (!canManageStakeholders || !stkName.trim() || stkBusy) return;
     setStkBusy(true);
     setFeedback(null);
+    const payload = {
+      name: stkName.trim(),
+      roleLabel: stkRoleLabel.trim() || null,
+      note: stkNote.trim() || null,
+    };
+    const idempotencyKey = idemManager.getOrCreateKey(
+      "settings:stakeholder:create",
+      payload
+    );
     try {
       const res = await fetch(
         `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/stakeholders`,
@@ -429,13 +440,9 @@ export function SettingsClient({
           credentials: "same-origin",
           headers: {
             "Content-Type": "application/json",
-            "Idempotency-Key": crypto.randomUUID(),
+            "Idempotency-Key": idempotencyKey,
           },
-          body: JSON.stringify({
-            name: stkName.trim(),
-            roleLabel: stkRoleLabel.trim() || null,
-            note: stkNote.trim() || null,
-          }),
+          body: JSON.stringify(payload),
         }
       );
       const data = (await res.json().catch(() => null)) as {
@@ -443,7 +450,13 @@ export function SettingsClient({
         stakeholder?: StakeholderDto;
       } | null;
       if (res.ok && data?.stakeholder) {
-        setStakeholders((prev) => [...prev, data.stakeholder!]);
+        const created = data.stakeholder;
+        idemManager.clear("settings:stakeholder:create");
+        setStakeholders((prev) =>
+          prev.some((item) => item.id === created.id)
+            ? prev.map((item) => (item.id === created.id ? created : item))
+            : [...prev, created]
+        );
         setStkName("");
         setStkRoleLabel("");
         setStkNote("");
@@ -460,6 +473,11 @@ export function SettingsClient({
               : messages.settings.saveError,
         });
       }
+    } catch {
+      setFeedback({
+        kind: "error",
+        text: messages.settings.saveError,
+      });
     } finally {
       setStkBusy(false);
     }

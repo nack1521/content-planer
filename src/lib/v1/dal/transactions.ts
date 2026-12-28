@@ -1003,79 +1003,108 @@ export async function updateScopedTransaction(
     }
   }
 
-  await executeGuardedBatch(
-    scope,
-    [
+  const batchStatements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `UPDATE workspace_transactions
+         SET direction = ?,
+             amount_satang = ?,
+             transaction_date = ?,
+             title = ?,
+             counterparty = ?,
+             category = ?,
+             content_id = ?,
+             payer_stakeholder_id = ?,
+             ${payerSnapshotSetSql},
+             settlement_status = ?,
+             settled_at = ?,
+             note = ?,
+             updated_at = ?,
+             version = version + 1
+         WHERE workspace_id = ?
+           AND id = ?
+           AND version = ?
+           AND voided_at IS NULL
+           AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
+           AND ${buildActiveMemberWithRolesSql(TRANSACTION_STAFF_ROLES)}${extraSql}`
+      )
+      .bind(
+        nextDirection,
+        nextAmountSatang,
+        nextTransactionDate,
+        nextTitle,
+        nextCounterparty,
+        nextCategory,
+        nextContentId,
+        nextPayerId,
+        ...payerSnapshotBinds,
+        nextSettlementStatus,
+        nextSettledAt,
+        nextNote,
+        nowMs,
+        scope.workspaceId,
+        id,
+        expectedVersion,
+        scope.workspaceId,
+        scope.workspaceId,
+        scope.userId,
+        ...extraWhereBindings
+      ),
+    buildBatchGuardStatement(db, {
+      workspaceId: scope.workspaceId,
+      requestId: scope.requestId,
+      expectedChanges: 1,
+      nowMs,
+    }),
+  ];
+
+  if (
+    current.sourceType === "expense" &&
+    current.sourceId !== null &&
+    payerProvided &&
+    nextPayerId !== current.payerStakeholderId
+  ) {
+    batchStatements.push(
       db
         .prepare(
-          `UPDATE workspace_transactions
-           SET direction = ?,
-               amount_satang = ?,
-               transaction_date = ?,
-               title = ?,
-               counterparty = ?,
-               category = ?,
-               content_id = ?,
-               payer_stakeholder_id = ?,
+          `UPDATE expenses
+           SET payer_stakeholder_id = ?,
                ${payerSnapshotSetSql},
-               settlement_status = ?,
-               settled_at = ?,
-               note = ?,
-               updated_at = ?,
-               version = version + 1
+               updated_at = ?
            WHERE workspace_id = ?
              AND id = ?
-             AND version = ?
-             AND voided_at IS NULL
-             AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
-             AND ${buildActiveMemberWithRolesSql(TRANSACTION_STAFF_ROLES)}${extraSql}`
+             AND archived_at IS NULL
+             AND status != 'void'`
         )
         .bind(
-          nextDirection,
-          nextAmountSatang,
-          nextTransactionDate,
-          nextTitle,
-          nextCounterparty,
-          nextCategory,
-          nextContentId,
           nextPayerId,
           ...payerSnapshotBinds,
-          nextSettlementStatus,
-          nextSettledAt,
-          nextNote,
           nowMs,
           scope.workspaceId,
-          id,
-          expectedVersion,
-          scope.workspaceId,
-          scope.workspaceId,
-          scope.userId,
-          ...extraWhereBindings
-        ),
-      buildBatchGuardStatement(db, {
-        workspaceId: scope.workspaceId,
-        requestId: scope.requestId,
-        expectedChanges: 1,
-        nowMs,
-      }),
-      buildAuditEventStatement(scope, {
-        action: "transaction.update",
-        entityType: "transaction",
-        entityId: id,
-        diff: {
-          sourceType: current.sourceType,
-          settlementStatus: nextSettlementStatus,
-          payerStakeholderId: nextPayerId,
-          amountSatang: nextAmountSatang,
-        },
-        occurredAt: nowMs,
-      }),
-    ],
-    {
-      onGuardFailStatus: 409,
-      onGuardFailCode: "VERSION_CONFLICT",
-    }
+          current.sourceId
+        )
+    );
+  }
+
+  batchStatements.push(
+    buildAuditEventStatement(scope, {
+      action: "transaction.update",
+      entityType: "transaction",
+      entityId: id,
+      diff: {
+        sourceType: current.sourceType,
+        settlementStatus: nextSettlementStatus,
+        payerStakeholderId: nextPayerId,
+        amountSatang: nextAmountSatang,
+      },
+      occurredAt: nowMs,
+    })
   );
+
+  await executeGuardedBatch(scope, batchStatements, {
+    onGuardFailStatus: 409,
+    onGuardFailCode: "VERSION_CONFLICT",
+  });
 
   const updated = await getScopedTransactionById(scope, id);
   return { transaction: updated };

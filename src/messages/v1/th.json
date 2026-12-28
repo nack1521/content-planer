@@ -871,6 +871,8 @@
     "toggleMarkUnsettled": "เปลี่ยนเป็นค้างเคลียร์",
     "exportCsv": "ส่งออก CSV",
     "exportingCsv": "กำลังส่งออก...",
+    "exportError": "ส่งออก CSV ไม่สำเร็จ กรุณาลองใหม่",
+    "exportTruncated": "ส่งออกแล้ว {exported} จากทั้งหมด {total} รายการ (จำกัดสูงสุด 2,000 รายการต่อครั้ง)",
     "colDate": "วันที่",
     "colTitle": "รายการ",
     "colDirection": "ประเภท",

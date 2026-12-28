@@ -1394,4 +1394,361 @@ describe("U05.5 — Stakeholders, Payer Transactions, 4-Date Workflow & P2 Regre
     assert.ok(csv.includes("1250.50"));
     assert.ok(csv.includes(`"Line 1, note"`));
   });
+
+  it("6. T-035: Preserves ledger payer & note on Personal expense edit and syncs payer from ledger to expenses", async () => {
+    const owner = await signInWithOtp({
+      email: "u055-t035-owner@example.test",
+      name: "T035 Owner",
+    });
+    const manager = await signInWithOtp({
+      email: "u055-t035-mgr@example.test",
+      name: "T035 Manager",
+    });
+    const secretary = await signInWithOtp({
+      email: "u055-t035-sec@example.test",
+      name: "T035 Secretary",
+    });
+
+    // (a) Personal expense created with payer = A, description = null
+    const pWs = owner.personalWorkspaceId;
+    const stkA = (
+      await (
+        await stakeholdersRoute.POST(
+          makeRequest(`/api/v1/workspaces/${pWs}/stakeholders`, {
+            method: "POST",
+            cookie: owner.cookie,
+            json: { name: "Payer A" },
+          }),
+          { params: Promise.resolve({ workspaceId: pWs }) }
+        )
+      ).json()
+    ).stakeholder;
+    const stkB = (
+      await (
+        await stakeholdersRoute.POST(
+          makeRequest(`/api/v1/workspaces/${pWs}/stakeholders`, {
+            method: "POST",
+            cookie: owner.cookie,
+            json: { name: "Payer B" },
+          }),
+          { params: Promise.resolve({ workspaceId: pWs }) }
+        )
+      ).json()
+    ).stakeholder;
+
+    const pExpCreate = await expensesRoute.POST(
+      makeRequest(`/api/v1/workspaces/${pWs}/expenses`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          category: "item",
+          amountSatang: 40000,
+          payee: "Studio Prop Shop",
+          payerStakeholderId: stkA.id,
+          description: null,
+          expenseDate: "2026-12-21",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: pWs }) }
+    );
+    assert.equal(pExpCreate.status, 201);
+    const pExp = (await pExpCreate.json()).expense;
+    const pTxId = `tx-exp-${pExp.id}`;
+
+    const txRow1 = await db
+      .prepare("SELECT version FROM workspace_transactions WHERE id = ?")
+      .bind(pTxId)
+      .first();
+
+    // Update payer to B and ledger note via PATCH /transactions/tx-exp-<id>
+    const txPatch = await transactionDetailRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${pWs}/transactions/${pTxId}`, {
+        method: "PATCH",
+        cookie: owner.cookie,
+        json: {
+          expectedVersion: txRow1.version,
+          payerStakeholderId: stkB.id,
+          note: "จ่ายแทนชั่วคราว",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: pWs, transactionId: pTxId }) }
+    );
+    assert.equal(txPatch.status, 200);
+
+    // Verify GET /expenses/<id> reflects payer B and version stayed unchanged
+    const expAfterTxPatch = (
+      await (
+        await expenseDetailRoute.GET(
+          makeRequest(`/api/v1/workspaces/${pWs}/expenses/${pExp.id}`, {
+            cookie: owner.cookie,
+          }),
+          { params: Promise.resolve({ workspaceId: pWs, expenseId: pExp.id }) }
+        )
+      ).json()
+    ).expense;
+    assert.equal(expAfterTxPatch.payerStakeholderId, stkB.id);
+    assert.equal(expAfterTxPatch.payerNameSnapshot, "Payer B");
+    assert.equal(expAfterTxPatch.version, pExp.version);
+
+    // PATCH /expenses/<id> with ONLY { expectedVersion, amountSatang }
+    const expAmtPatch = await expenseDetailRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${pWs}/expenses/${pExp.id}`, {
+        method: "PATCH",
+        cookie: owner.cookie,
+        json: {
+          expectedVersion: pExp.version,
+          amountSatang: 55000,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: pWs, expenseId: pExp.id }) }
+    );
+    assert.equal(expAmtPatch.status, 200);
+    const expAfterAmt = (await expAmtPatch.json()).expense;
+    assert.equal(expAfterAmt.amountSatang, 55000);
+    assert.equal(expAfterAmt.payerStakeholderId, stkB.id);
+    assert.equal(expAfterAmt.payerNameSnapshot, "Payer B");
+
+    // Verify D1 & GET /transactions preserved payer = B, snapshot = 'Payer B', note = 'จ่ายแทนชั่วคราว'
+    const txDbRow = await db
+      .prepare(
+        "SELECT amount_satang, payer_stakeholder_id, payer_name_snapshot, note FROM workspace_transactions WHERE workspace_id = ? AND id = ?"
+      )
+      .bind(pWs, pTxId)
+      .first();
+    assert.equal(Number(txDbRow.amount_satang), 55000);
+    assert.equal(txDbRow.payer_stakeholder_id, stkB.id);
+    assert.equal(txDbRow.payer_name_snapshot, "Payer B");
+    assert.equal(txDbRow.note, "จ่ายแทนชั่วคราว");
+
+    const txApiList = await (
+      await transactionsRoute.GET(
+        makeRequest(`/api/v1/workspaces/${pWs}/transactions`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: pWs }) }
+      )
+    ).json();
+    const matchedTx = txApiList.items.find((t) => t.id === pTxId);
+    assert.ok(matchedTx);
+    assert.equal(matchedTx.amountSatang, 55000);
+    assert.equal(matchedTx.payerStakeholderId, stkB.id);
+    assert.equal(matchedTx.payerNameSnapshot, "Payer B");
+    assert.equal(matchedTx.note, "จ่ายแทนชั่วคราว");
+
+    // (b) Explicit PATCH /expenses/<id> changing payerStakeholderId (B -> A, then A -> null)
+    // updates both expenses and workspace_transactions while preserving workspace_transactions.note
+    const expToARes = await expenseDetailRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${pWs}/expenses/${pExp.id}`, {
+        method: "PATCH",
+        cookie: owner.cookie,
+        json: {
+          expectedVersion: expAfterAmt.version,
+          payerStakeholderId: stkA.id,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: pWs, expenseId: pExp.id }) }
+    );
+    assert.equal(expToARes.status, 200);
+    const expAfterA = (await expToARes.json()).expense;
+    assert.equal(expAfterA.payerStakeholderId, stkA.id);
+    assert.equal(expAfterA.payerNameSnapshot, "Payer A");
+
+    const txAfterA = await db
+      .prepare(
+        "SELECT payer_stakeholder_id, payer_name_snapshot, note FROM workspace_transactions WHERE workspace_id = ? AND id = ?"
+      )
+      .bind(pWs, pTxId)
+      .first();
+    assert.equal(txAfterA.payer_stakeholder_id, stkA.id);
+    assert.equal(txAfterA.payer_name_snapshot, "Payer A");
+    assert.equal(txAfterA.note, "จ่ายแทนชั่วคราว");
+
+    const expToNullRes = await expenseDetailRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${pWs}/expenses/${pExp.id}`, {
+        method: "PATCH",
+        cookie: owner.cookie,
+        json: {
+          expectedVersion: expAfterA.version,
+          payerStakeholderId: null,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: pWs, expenseId: pExp.id }) }
+    );
+    assert.equal(expToNullRes.status, 200);
+    const expAfterNull = (await expToNullRes.json()).expense;
+    assert.equal(expAfterNull.payerStakeholderId, null);
+    assert.equal(expAfterNull.payerNameSnapshot, null);
+
+    const txAfterNull = await db
+      .prepare(
+        "SELECT payer_stakeholder_id, payer_name_snapshot, note FROM workspace_transactions WHERE workspace_id = ? AND id = ?"
+      )
+      .bind(pWs, pTxId)
+      .first();
+    assert.equal(txAfterNull.payer_stakeholder_id, null);
+    assert.equal(txAfterNull.payer_name_snapshot, null);
+    assert.equal(txAfterNull.note, "จ่ายแทนชั่วคราว");
+
+    // (c) Paid Team expense: PATCH /transactions/tx-exp-<id> changing payer syncs expenses without breaking expectedVersion
+    const teamId = await createTeamWorkspace(owner, "T035 Team Agency");
+    await addWorkspaceMember(teamId, manager.userId, "manager");
+    await addWorkspaceMember(teamId, secretary.userId, "secretary");
+
+    const tStkA = (
+      await (
+        await stakeholdersRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/stakeholders`, {
+            method: "POST",
+            cookie: owner.cookie,
+            json: { name: "Team Payer A" },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId }) }
+        )
+      ).json()
+    ).stakeholder;
+    const tStkB = (
+      await (
+        await stakeholdersRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/stakeholders`, {
+            method: "POST",
+            cookie: owner.cookie,
+            json: { name: "Team Payer B" },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId }) }
+        )
+      ).json()
+    ).stakeholder;
+
+    await approvalSlotsRoute.PUT(
+      makeRequest(`/api/v1/workspaces/${teamId}/approval-slots`, {
+        method: "PUT",
+        cookie: owner.cookie,
+        json: {
+          slots: [
+            { slot: 1, primaryUserId: owner.userId, backupUserId: null },
+            { slot: 2, primaryUserId: manager.userId, backupUserId: null },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId }) }
+    );
+
+    const tExp = (
+      await (
+        await expensesRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/expenses`, {
+            method: "POST",
+            cookie: secretary.cookie,
+            json: {
+              category: "management",
+              amountSatang: 92000,
+              payee: "Lighting Rig",
+              payerStakeholderId: tStkA.id,
+              expenseDate: "2026-12-22",
+            },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId }) }
+        )
+      ).json()
+    ).expense;
+
+    const tSub = (
+      await (
+        await expenseSubmitRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/expenses/${tExp.id}/submit`, {
+            method: "POST",
+            cookie: secretary.cookie,
+            json: { expectedVersion: tExp.version },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId, expenseId: tExp.id }) }
+        )
+      ).json()
+    ).expense;
+
+    await expenseApprovalsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${tExp.id}/approvals`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { decision: "approved", expectedRevision: tSub.revision },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: tExp.id }) }
+    );
+    const tApp2 = (
+      await (
+        await expenseApprovalsRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/expenses/${tExp.id}/approvals`, {
+            method: "POST",
+            cookie: manager.cookie,
+            json: { decision: "approved", expectedRevision: tSub.revision },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId, expenseId: tExp.id }) }
+        )
+      ).json()
+    ).expense;
+
+    const tSlipId = await uploadReadyExpenseSlip({
+      cookie: owner.cookie,
+      workspaceId: teamId,
+      targetId: tExp.id,
+      seed: 22,
+    });
+    const tPaid = (
+      await (
+        await expenseMarkPaidRoute.POST(
+          makeRequest(`/api/v1/workspaces/${teamId}/expenses/${tExp.id}/mark-paid`, {
+            method: "POST",
+            cookie: owner.cookie,
+            json: { expectedVersion: tApp2.version, slipFileId: tSlipId },
+          }),
+          { params: Promise.resolve({ workspaceId: teamId, expenseId: tExp.id }) }
+        )
+      ).json()
+    ).expense;
+    assert.equal(tPaid.status, "paid");
+
+    const tTxId = `tx-exp-${tExp.id}`;
+    const tTxRow = await db
+      .prepare("SELECT version FROM workspace_transactions WHERE id = ?")
+      .bind(tTxId)
+      .first();
+
+    const tTxPatch = await transactionDetailRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamId}/transactions/${tTxId}`, {
+        method: "PATCH",
+        cookie: owner.cookie,
+        json: {
+          expectedVersion: tTxRow.version,
+          payerStakeholderId: tStkB.id,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, transactionId: tTxId }) }
+    );
+    assert.equal(tTxPatch.status, 200);
+
+    // Paid team expense reflects Team Payer B and retains tPaid.version
+    const tExpAfter = (
+      await (
+        await expenseDetailRoute.GET(
+          makeRequest(`/api/v1/workspaces/${teamId}/expenses/${tExp.id}`, {
+            cookie: owner.cookie,
+          }),
+          { params: Promise.resolve({ workspaceId: teamId, expenseId: tExp.id }) }
+        )
+      ).json()
+    ).expense;
+    assert.equal(tExpAfter.payerStakeholderId, tStkB.id);
+    assert.equal(tExpAfter.payerNameSnapshot, "Team Payer B");
+    assert.equal(tExpAfter.version, tPaid.version);
+
+    // Caller holding tPaid.version can still void without 409 conflict
+    const tVoidRes = await expenseVoidRoute.POST(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${tExp.id}/void`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { expectedVersion: tPaid.version, voidReason: "Cancelled after payer sync" },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: tExp.id }) }
+    );
+    assert.equal(tVoidRes.status, 200);
+  });
 });

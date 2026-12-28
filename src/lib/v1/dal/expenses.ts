@@ -1726,25 +1726,31 @@ export async function updateScopedExpense(
   const extraSql =
     extraWhereParts.length > 0 ? ` AND ${extraWhereParts.join(" AND ")}` : "";
 
+  let payerIdSetSql = "payer_stakeholder_id = payer_stakeholder_id";
+  let payerIdUpdateBinds: unknown[] = [];
   let payerSnapshotSetSql = "payer_name_snapshot = payer_name_snapshot";
-  let payerSnapshotExpr = "payer_name_snapshot";
-  let payerSnapshotBinds: unknown[] = [];
+  let payerSnapshotUpdateBinds: unknown[] = [];
+  let payerSnapshotExpr = "?";
+  let payerSnapshotInsertBinds: unknown[] = [currentRow.payer_name_snapshot ?? null];
+
   if (payerProvided) {
+    payerIdSetSql = "payer_stakeholder_id = ?";
+    payerIdUpdateBinds = [nextPayerStakeholderId];
     if (nextPayerStakeholderId === null) {
       payerSnapshotSetSql = "payer_name_snapshot = NULL";
       payerSnapshotExpr = "NULL";
+      payerSnapshotInsertBinds = [];
     } else if (nextPayerStakeholderId !== (currentRow.payer_stakeholder_id ?? null)) {
       payerSnapshotExpr =
         "(SELECT ws.name FROM workspace_stakeholders ws WHERE ws.workspace_id = ? AND ws.id = ? AND ws.archived_at IS NULL)";
       payerSnapshotSetSql = `payer_name_snapshot = ${payerSnapshotExpr}`;
-      payerSnapshotBinds = [scope.workspaceId, nextPayerStakeholderId];
+      payerSnapshotUpdateBinds = [scope.workspaceId, nextPayerStakeholderId];
+      payerSnapshotInsertBinds = [scope.workspaceId, nextPayerStakeholderId];
     } else {
+      payerSnapshotSetSql = "payer_name_snapshot = payer_name_snapshot";
       payerSnapshotExpr = "?";
-      payerSnapshotBinds = [currentRow.payer_name_snapshot ?? null];
+      payerSnapshotInsertBinds = [currentRow.payer_name_snapshot ?? null];
     }
-  } else {
-    payerSnapshotExpr = "?";
-    payerSnapshotBinds = [currentRow.payer_name_snapshot ?? null];
   }
 
   const updateBatch: D1PreparedStatement[] = [
@@ -1757,7 +1763,7 @@ export async function updateScopedExpense(
              payee = ?,
              description = ?,
              slip_file_id = ?,
-             payer_stakeholder_id = ?,
+             ${payerIdSetSql},
              ${payerSnapshotSetSql},
              expense_date = ?,
              status = ?,
@@ -1781,12 +1787,8 @@ export async function updateScopedExpense(
         nextPayee,
         nextDescription,
         nextSlipFileId,
-        nextPayerStakeholderId,
-        ...(payerProvided &&
-        nextPayerStakeholderId !== null &&
-        nextPayerStakeholderId !== (currentRow.payer_stakeholder_id ?? null)
-          ? [scope.workspaceId, nextPayerStakeholderId]
-          : []),
+        ...payerIdUpdateBinds,
+        ...payerSnapshotUpdateBinds,
         nextExpenseDate,
         nextStatus,
         nextRevision,
@@ -1814,6 +1816,7 @@ export async function updateScopedExpense(
       requestedSettlementStatus ??
       (nextPayerStakeholderId !== null ? "unsettled" : "settled");
     const fallbackSettledAt = fallbackStatus === "settled" ? nowMs : null;
+    const payerProvidedFlag = payerProvided ? 1 : 0;
     updateBatch.push(
       db
         .prepare(
@@ -1838,15 +1841,14 @@ export async function updateScopedExpense(
              title = excluded.title,
              counterparty = excluded.counterparty,
              category = excluded.category,
-             payer_stakeholder_id = excluded.payer_stakeholder_id,
-             payer_name_snapshot = excluded.payer_name_snapshot,
+             payer_stakeholder_id = CASE WHEN ? = 1 THEN excluded.payer_stakeholder_id ELSE workspace_transactions.payer_stakeholder_id END,
+             payer_name_snapshot = CASE WHEN ? = 1 THEN excluded.payer_name_snapshot ELSE workspace_transactions.payer_name_snapshot END,
              settlement_status = CASE WHEN ? IS NOT NULL THEN ? ELSE workspace_transactions.settlement_status END,
              settled_at = CASE
                WHEN ? = 'settled' THEN COALESCE(workspace_transactions.settled_at, ?)
                WHEN ? = 'unsettled' THEN NULL
                ELSE workspace_transactions.settled_at
              END,
-             note = excluded.note,
              updated_at = excluded.updated_at,
              version = workspace_transactions.version + 1`
         )
@@ -1861,13 +1863,15 @@ export async function updateScopedExpense(
           nextPayee.slice(0, 120),
           nextCategory,
           nextPayerStakeholderId,
-          ...payerSnapshotBinds,
+          ...payerSnapshotInsertBinds,
           fallbackStatus,
           fallbackSettledAt,
           nextDescription ? nextDescription.slice(0, 500) : null,
           scope.userId,
           nowMs,
           nowMs,
+          payerProvidedFlag,
+          payerProvidedFlag,
           requestedSettlementStatus,
           requestedSettlementStatus,
           requestedSettlementStatus,

@@ -871,6 +871,8 @@
     "toggleMarkUnsettled": "Mark unsettled",
     "exportCsv": "Export CSV",
     "exportingCsv": "Exporting...",
+    "exportError": "Could not export CSV. Please try again.",
+    "exportTruncated": "Exported {exported} of {total} rows (capped at 2,000 rows per export).",
     "colDate": "Date",
     "colTitle": "Title",
     "colDirection": "Type",

@@ -856,22 +856,25 @@ export function ExpensesWorkspaceClient({
         await loadExpenseDetail(createdId);
         await fetchExpenses({ silent: true });
       } else {
+        const patchBody: Record<string, unknown> = {
+          category: form.category,
+          contentId: contentIdValue,
+          amountSatang,
+          payee: payeeTrimmed,
+          expenseDate: expenseDateValue,
+          description: descValue,
+          expectedVersion: activeExpense.version,
+        };
+        if (payerIdValue !== (activeExpense.payerStakeholderId ?? null)) {
+          patchBody.payerStakeholderId = payerIdValue;
+        }
         const res = await fetch(
           `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/expenses/${encodeURIComponent(activeExpense.id)}`,
           {
             method: "PATCH",
             credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              category: form.category,
-              contentId: contentIdValue,
-              amountSatang,
-              payee: payeeTrimmed,
-              payerStakeholderId: payerIdValue,
-              expenseDate: expenseDateValue,
-              description: descValue,
-              expectedVersion: activeExpense.version,
-            }),
+            body: JSON.stringify(patchBody),
           }
         );
         const data = (await res.json().catch(() => null)) as
