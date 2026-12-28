@@ -68,6 +68,8 @@ const EXPECTED_41_TABLES = [
   "workspace_invites",
   "workspace_members",
   "workspace_modules",
+  "workspace_stakeholders",
+  "workspace_transactions",
   "workspaces",
 ].sort();
 

@@ -64,6 +64,8 @@ export async function GET(
       category: url.searchParams.get("category") || undefined,
       contentId: url.searchParams.get("contentId") || undefined,
       requesterId: url.searchParams.get("requesterId") || undefined,
+      payerStakeholderId:
+        url.searchParams.get("payerStakeholderId") || undefined,
       pendingMyApproval,
       archived: archivedParam,
       sortField: url.searchParams.get("sortField") || undefined,

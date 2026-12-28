@@ -6,7 +6,8 @@ export const JOB_STAFF_SELECT_SQL = `
   j.id, j.workspace_id, j.code, j.title, j.brand, j.mode,
   j.clip_count, j.post_count, j.description, j.brief_url, j.location,
   j.budget_satang, j.terms, j.private_notes, j.status, j.received_at,
-  j.deadline_date, j.inquiry_status, j.shipping_status, j.delivery_status,
+  j.deadline_date, j.accepted_date, j.shoot_date, j.edit_date, j.publish_date,
+  j.inquiry_status, j.shipping_status, j.delivery_status,
   j.cancel_reason, j.archived_at, j.created_at, j.updated_at, j.version
 `;
 
@@ -14,6 +15,7 @@ export const JOB_VIEWER_SELECT_SQL = `
   j.id, j.workspace_id, j.code, j.title, j.brand, j.mode,
   j.clip_count, j.post_count, j.description, j.brief_url, j.location,
   j.terms, j.status, j.received_at, j.deadline_date,
+  j.accepted_date, j.shoot_date, j.edit_date, j.publish_date,
   j.inquiry_status, j.shipping_status, j.delivery_status,
   j.cancel_reason, j.archived_at, j.created_at, j.updated_at, j.version
 `;
@@ -22,6 +24,7 @@ export const JOB_KOL_SELECT_SQL = `
   j.id, j.workspace_id, j.code, j.title, j.brand, j.mode,
   j.clip_count, j.post_count, j.description, j.brief_url, j.location,
   j.terms, j.status, j.received_at, j.deadline_date,
+  j.accepted_date, j.shoot_date, j.edit_date, j.publish_date,
   j.shipping_status, j.delivery_status,
   j.archived_at, j.created_at, j.updated_at, j.version,
   ja.fee_satang AS kol_agreed_fee_satang
@@ -32,7 +35,7 @@ export const CONTENT_ITEM_SELECT_SQL = `
   c.title, c.objective, c.platforms_json, c.format, c.goal,
   c.content_type, c.media_kind, c.status, c.progress,
   c.publish_date, c.publish_at, c.publish_time_known,
-  c.product_received_date, c.shoot_date, c.edit_date,
+  c.product_received_date, c.accepted_date, c.shoot_date, c.edit_date,
   c.hook, c.production_detail, c.caption, c.cta,
   c.hashtags_json, c.notes, c.archived_at,
   c.created_at, c.updated_at, c.version
@@ -43,7 +46,7 @@ export const CONTENT_ITEM_REDACTED_SELECT_SQL = `
   c.title, c.objective, c.platforms_json, c.format, c.goal,
   c.content_type, c.media_kind, c.status, c.progress,
   c.publish_date, c.publish_at, c.publish_time_known,
-  c.product_received_date, c.shoot_date, c.edit_date,
+  c.product_received_date, c.accepted_date, c.shoot_date, c.edit_date,
   c.hook, c.production_detail, c.caption, c.cta,
   c.hashtags_json, c.archived_at,
   c.created_at, c.updated_at, c.version
@@ -80,6 +83,10 @@ export interface JobProductionDto {
   status: string;
   receivedAt: number | null;
   deadlineDate: string | null;
+  acceptedDate: string | null;
+  shootDate: string | null;
+  editDate: string | null;
+  publishDate: string | null;
   shippingStatus: string;
   deliveryStatus: string;
   archivedAt: number | null;
@@ -124,6 +131,10 @@ export interface RawJobRow {
   status: string;
   received_at: number | null;
   deadline_date: string | null;
+  accepted_date?: string | null;
+  shoot_date?: string | null;
+  edit_date?: string | null;
+  publish_date?: string | null;
   inquiry_status?: string;
   shipping_status: string;
   delivery_status: string;
@@ -161,6 +172,10 @@ export function projectJobForRole(
     status: row.status,
     receivedAt: row.received_at,
     deadlineDate: row.deadline_date,
+    acceptedDate: row.accepted_date ?? null,
+    shootDate: row.shoot_date ?? null,
+    editDate: row.edit_date ?? null,
+    publishDate: row.publish_date ?? null,
     shippingStatus: row.shipping_status,
     deliveryStatus: row.delivery_status,
     archivedAt: row.archived_at,
@@ -213,6 +228,7 @@ export interface ContentItemDto {
   publishAt: number | null;
   publishTimeKnown: boolean;
   productReceivedDate: string | null;
+  acceptedDate: string | null;
   shootDate: string | null;
   editDate: string | null;
   hook: string | null;
@@ -247,6 +263,7 @@ export interface RawContentItemRow {
   publish_at: number | null;
   publish_time_known: number;
   product_received_date: string | null;
+  accepted_date?: string | null;
   shoot_date: string | null;
   edit_date: string | null;
   hook: string | null;
@@ -296,6 +313,7 @@ export function projectContentItemForRole(
     publishAt: row.publish_at,
     publishTimeKnown: row.publish_time_known === 1,
     productReceivedDate: row.product_received_date,
+    acceptedDate: row.accepted_date ?? null,
     shootDate: row.shoot_date,
     editDate: row.edit_date,
     hook: row.hook,

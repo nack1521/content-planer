@@ -12,9 +12,11 @@ import {
   EXPENSE_CATEGORIES,
   EXPENSE_STATUSES,
   MAX_MONEY_SATANG,
+  TRANSACTION_SETTLEMENT_STATUSES,
   type ExpenseApprovalDecision,
   type ExpenseCategory,
   type ExpenseStatus,
+  type TransactionSettlementStatus,
 } from "@/lib/v1/dal/constants";
 import { assertNoForbiddenFields, DalError } from "@/lib/v1/dal/errors";
 import { assertKvFlagEnabled } from "@/lib/v1/dal/flags";
@@ -30,12 +32,15 @@ import {
   type Scope,
   type WorkspaceRole,
 } from "@/lib/v1/dal/scope";
+import { assertActiveStakeholderInWorkspace } from "@/lib/v1/dal/stakeholders";
 import {
   assertEnumValue,
   assertExpectedVersion,
   assertNoUnknownKeys,
   assertOptionalText,
   assertRequiredText,
+  assertValidOptionalDateOnly,
+  getBangkokDateOnly,
 } from "@/lib/v1/dal/validation";
 
 export {
@@ -136,6 +141,9 @@ export interface ExpenseDto {
   currency: "THB";
   payee: string;
   description: string | null;
+  payerStakeholderId: string | null;
+  payerNameSnapshot: string | null;
+  expenseDate: string | null;
   status: ExpenseStatus;
   revision: number;
   slipFileId: string | null;
@@ -154,7 +162,9 @@ export interface ExpenseDetailDto {
   currentRevisionSlots: ExpenseRevisionSlotDto[];
   approvals: ExpenseApprovalDto[];
   eligibleSlotsForCurrentUser: Array<1 | 2>;
+  eligibleRejectSlotsForCurrentUser?: Array<1 | 2>;
   canCurrentUserApprove: boolean;
+  canCurrentUserReject?: boolean;
   needsRevisionReset: boolean;
 }
 
@@ -171,6 +181,9 @@ interface RawExpenseRow {
   currency: "THB";
   payee: string;
   description: string | null;
+  payer_stakeholder_id?: string | null;
+  payer_name_snapshot?: string | null;
+  expense_date?: string | null;
   status: ExpenseStatus;
   revision: number;
   slip_file_id: string | null;
@@ -280,6 +293,7 @@ interface RevisionFeasibilityResult {
   needsRevisionReset: boolean;
   isSlotFeasibleForApproval: (slot: 1 | 2, userId: string) => boolean;
   getFeasibleApprovalSlots: (userId: string) => Array<1 | 2>;
+  getEligibleRejectSlots: (userId: string) => Array<1 | 2>;
 }
 
 function evaluateRevisionFeasibility(params: {
@@ -409,6 +423,19 @@ function evaluateRevisionFeasibility(params: {
     return result;
   };
 
+  const getEligibleRejectSlots = (userId: string): Array<1 | 2> => {
+    if (expenseStatus !== "pending" || archivedAt !== null) {
+      return [];
+    }
+    const result: Array<1 | 2> = [];
+    for (const slot of openSlots) {
+      if (validCandidatesBySlot.get(slot)?.has(userId)) {
+        result.push(slot);
+      }
+    }
+    return result;
+  };
+
   return {
     validCandidatesBySlot,
     openSlots,
@@ -417,6 +444,7 @@ function evaluateRevisionFeasibility(params: {
     needsRevisionReset,
     isSlotFeasibleForApproval,
     getFeasibleApprovalSlots,
+    getEligibleRejectSlots,
   };
 }
 
@@ -493,6 +521,9 @@ function projectExpenseRow(row: RawExpenseRow): ExpenseDto {
     currency: row.currency,
     payee: row.payee,
     description: row.description,
+    payerStakeholderId: row.payer_stakeholder_id ?? null,
+    payerNameSnapshot: row.payer_name_snapshot ?? null,
+    expenseDate: row.expense_date ?? null,
     status: row.status,
     revision: Number(row.revision),
     slipFileId: row.slip_file_id,
@@ -513,6 +544,7 @@ const EXPENSE_SELECT_SQL = `
     c.code AS content_code, c.title AS content_title,
     e.category, e.requester_id, u.display_name AS requester_name,
     e.amount_satang, e.currency, e.payee, e.description,
+    e.payer_stakeholder_id, e.payer_name_snapshot, e.expense_date,
     e.status, e.revision, e.slip_file_id, e.paid_at,
     e.void_reason, e.replacement_of,
     (
@@ -855,6 +887,7 @@ export async function listScopedExpenses(
     category?: string;
     contentId?: string;
     requesterId?: string;
+    payerStakeholderId?: string;
     pendingMyApproval?: boolean;
     archived?: "active" | "archived" | "all";
     sortField?: string;
@@ -918,6 +951,16 @@ export async function listScopedExpenses(
     if (rid.length > 0) {
       whereParts.push("e.requester_id = ?");
       bindings.push(rid);
+    }
+  }
+
+  if (params?.payerStakeholderId) {
+    const pid = params.payerStakeholderId.trim();
+    if (pid === "none") {
+      whereParts.push("e.payer_stakeholder_id IS NULL");
+    } else if (pid.length > 0) {
+      whereParts.push("e.payer_stakeholder_id = ?");
+      bindings.push(pid);
     }
   }
 
@@ -1113,13 +1156,18 @@ export async function getScopedExpenseDetail(
   const eligibleSlotsForCurrentUser = feasibility.getFeasibleApprovalSlots(
     scope.userId
   );
+  const eligibleRejectSlotsForCurrentUser = feasibility.getEligibleRejectSlots(
+    scope.userId
+  );
 
   return {
     expense,
     currentRevisionSlots,
     approvals,
     eligibleSlotsForCurrentUser,
+    eligibleRejectSlotsForCurrentUser,
     canCurrentUserApprove: eligibleSlotsForCurrentUser.length > 0,
+    canCurrentUserReject: eligibleRejectSlotsForCurrentUser.length > 0,
     needsRevisionReset: feasibility.needsRevisionReset,
   };
 }
@@ -1150,6 +1198,9 @@ export async function createScopedExpense(
       "description",
       "slipFileId",
       "replacementOf",
+      "payerStakeholderId",
+      "expenseDate",
+      "settlementStatus",
       "idempotencyKey",
     ]),
     scope.requestId
@@ -1177,12 +1228,32 @@ export async function createScopedExpense(
     scope.requestId,
     "replacementOf"
   );
+  const payerStakeholderId = assertOptionalText(
+    body.payerStakeholderId,
+    64,
+    scope.requestId,
+    "payerStakeholderId"
+  );
+  const nowMs = meta?.nowMs ?? Date.now();
+  const expenseDate =
+    assertValidOptionalDateOnly(body.expenseDate, scope.requestId, "expenseDate") ??
+    getBangkokDateOnly(nowMs);
+  const settlementStatus: TransactionSettlementStatus =
+    body.settlementStatus !== undefined
+      ? assertEnumValue(
+          body.settlementStatus,
+          TRANSACTION_SETTLEMENT_STATUSES,
+          scope.requestId,
+          "settlementStatus"
+        )
+      : payerStakeholderId !== null
+        ? "unsettled"
+        : "settled";
   const idempotencyKey =
     meta?.idempotencyKey?.trim() ||
     (typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "") ||
     null;
 
-  const nowMs = meta?.nowMs ?? Date.now();
   const opName = "expense.create.v1";
   const canonicalPayload = {
     contentId,
@@ -1192,6 +1263,9 @@ export async function createScopedExpense(
     description,
     slipFileId,
     replacementOf,
+    payerStakeholderId,
+    expenseDate,
+    settlementStatus,
   };
 
   let payloadHash: string | null = null;
@@ -1236,6 +1310,15 @@ export async function createScopedExpense(
     }
   }
 
+  let resolvedPayerName: string | null = null;
+  if (payerStakeholderId !== null) {
+    const payer = await assertActiveStakeholderInWorkspace(
+      scope,
+      payerStakeholderId
+    );
+    resolvedPayerName = payer.name;
+  }
+
   const expenseId = randomUUID();
   const db = scope.bindings.db;
 
@@ -1260,9 +1343,21 @@ export async function createScopedExpense(
     );
     extraWhereBindings.push(scope.workspaceId, replacementOf);
   }
+  if (payerStakeholderId !== null) {
+    extraWhereParts.push(
+      `EXISTS (SELECT 1 FROM workspace_stakeholders ws WHERE ws.workspace_id = ? AND ws.id = ? AND ws.archived_at IS NULL)`
+    );
+    extraWhereBindings.push(scope.workspaceId, payerStakeholderId);
+  }
 
   const extraSql =
     extraWhereParts.length > 0 ? ` AND ${extraWhereParts.join(" AND ")}` : "";
+  const payerSnapshotExpr =
+    payerStakeholderId !== null
+      ? `(SELECT ws.name FROM workspace_stakeholders ws WHERE ws.workspace_id = ? AND ws.id = ? AND ws.archived_at IS NULL)`
+      : `NULL`;
+  const payerSnapshotBinds =
+    payerStakeholderId !== null ? [scope.workspaceId, payerStakeholderId] : [];
 
   const statements: D1PreparedStatement[] = [
     db
@@ -1270,10 +1365,11 @@ export async function createScopedExpense(
         `INSERT INTO expenses (
            id, workspace_id, content_id, category, requester_id,
            amount_satang, currency, payee, description,
+           payer_stakeholder_id, payer_name_snapshot, expense_date,
            status, revision, slip_file_id, paid_at, void_reason, replacement_of,
            created_by, archived_at, created_at, updated_at, version
          )
-         SELECT ?, ?, ?, ?, ?, ?, 'THB', ?, ?, 'draft', 1, ?, NULL, NULL, ?, ?, NULL, ?, ?, 1
+         SELECT ?, ?, ?, ?, ?, ?, 'THB', ?, ?, ?, ${payerSnapshotExpr}, ?, 'draft', 1, ?, NULL, NULL, ?, ?, NULL, ?, ?, 1
          WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
            AND ${buildActiveMemberWithRolesSql(EXPENSE_STAFF_ROLES)}${extraSql}`
       )
@@ -1286,6 +1382,9 @@ export async function createScopedExpense(
         amountSatang,
         payee,
         description,
+        payerStakeholderId,
+        ...payerSnapshotBinds,
+        expenseDate,
         slipFileId,
         replacementOf,
         scope.userId,
@@ -1302,14 +1401,78 @@ export async function createScopedExpense(
       expectedChanges: 1,
       nowMs,
     }),
+  ];
+
+  if (scope.workspaceKind === "personal") {
+    const txSettledAt = settlementStatus === "settled" ? nowMs : null;
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO workspace_transactions (
+             id, workspace_id, direction, source_type, source_id, content_id,
+             amount_satang, currency, transaction_date, title, counterparty, category,
+             payer_stakeholder_id, payer_name_snapshot,
+             settlement_status, settled_at, note,
+             voided_at, void_reason, created_by, created_at, updated_at, version
+           )
+           SELECT
+             ?, ?, 'outflow', 'expense', ?, ?,
+             ?, 'THB', ?, ?, ?, ?,
+             ?, ${payerSnapshotExpr},
+             ?, ?, ?,
+             NULL, NULL, ?, ?, ?, 1
+           WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
+             AND ${buildActiveMemberWithRolesSql(EXPENSE_STAFF_ROLES)}${extraSql}`
+        )
+        .bind(
+          `tx-exp-${expenseId}`,
+          scope.workspaceId,
+          expenseId,
+          contentId,
+          amountSatang,
+          expenseDate,
+          payee.slice(0, 160),
+          payee.slice(0, 120),
+          category,
+          payerStakeholderId,
+          ...payerSnapshotBinds,
+          settlementStatus,
+          txSettledAt,
+          description ? description.slice(0, 500) : null,
+          scope.userId,
+          nowMs,
+          nowMs,
+          scope.workspaceId,
+          scope.workspaceId,
+          scope.userId,
+          ...extraWhereBindings
+        ),
+      buildBatchGuardStatement(db, {
+        workspaceId: scope.workspaceId,
+        requestId: scope.requestId,
+        expectedChanges: 1,
+        nowMs,
+      })
+    );
+  }
+
+  statements.push(
     buildAuditEventStatement(scope, {
       action: "expense.create",
       entityType: "expense",
       entityId: expenseId,
-      diff: { category, amountSatang, payee, contentId, replacementOf },
+      diff: {
+        category,
+        amountSatang,
+        payee,
+        contentId,
+        replacementOf,
+        payerStakeholderId,
+        expenseDate,
+      },
       occurredAt: nowMs,
-    }),
-  ];
+    })
+  );
 
   // Note: result_json for idempotency is populated after reading back or via deterministic DTO.
   // Because requesterName/contentCode come from joined tables, fetch them beforehand if idempotencyKey is set.
@@ -1340,6 +1503,9 @@ export async function createScopedExpense(
       currency: "THB",
       payee,
       description,
+      payerStakeholderId,
+      payerNameSnapshot: resolvedPayerName,
+      expenseDate,
       status: "draft",
       revision: 1,
       slipFileId,
@@ -1422,6 +1588,9 @@ export async function updateScopedExpense(
       "payee",
       "description",
       "slipFileId",
+      "payerStakeholderId",
+      "expenseDate",
+      "settlementStatus",
       "expectedVersion",
     ]),
     scope.requestId
@@ -1475,12 +1644,43 @@ export async function updateScopedExpense(
     body.slipFileId !== undefined
       ? assertOptionalText(body.slipFileId, 64, scope.requestId, "slipFileId")
       : currentRow.slip_file_id;
+  const payerProvided = body.payerStakeholderId !== undefined;
+  const nextPayerStakeholderId = payerProvided
+    ? assertOptionalText(
+        body.payerStakeholderId,
+        64,
+        scope.requestId,
+        "payerStakeholderId"
+      )
+    : (currentRow.payer_stakeholder_id ?? null);
+  const nextExpenseDate =
+    body.expenseDate !== undefined
+      ? assertValidOptionalDateOnly(body.expenseDate, scope.requestId, "expenseDate") ??
+        currentRow.expense_date ??
+        getBangkokDateOnly(nowMs)
+      : (currentRow.expense_date ?? getBangkokDateOnly(Number(currentRow.created_at)));
+  const requestedSettlementStatus: TransactionSettlementStatus | null =
+    body.settlementStatus !== undefined
+      ? assertEnumValue(
+          body.settlementStatus,
+          TRANSACTION_SETTLEMENT_STATUSES,
+          scope.requestId,
+          "settlementStatus"
+        )
+      : null;
 
   if (nextContentId !== null && nextContentId !== currentRow.content_id) {
     await assertActiveParentInWorkspace(scope, "content_items", nextContentId);
   }
   if (nextSlipFileId !== null && nextSlipFileId !== currentRow.slip_file_id) {
     await assertReadyExpenseSlipFile(scope, nextSlipFileId);
+  }
+  const payerChangedToNonNull =
+    payerProvided &&
+    nextPayerStakeholderId !== null &&
+    nextPayerStakeholderId !== (currentRow.payer_stakeholder_id ?? null);
+  if (payerChangedToNonNull) {
+    await assertActiveStakeholderInWorkspace(scope, nextPayerStakeholderId);
   }
 
   // SEC13 / SEC14: Editing amount_satang, slip_file_id, payee, content_id, or category
@@ -1517,82 +1717,190 @@ export async function updateScopedExpense(
     );
     extraWhereBindings.push(scope.workspaceId, nextSlipFileId);
   }
+  if (payerChangedToNonNull) {
+    extraWhereParts.push(
+      `EXISTS (SELECT 1 FROM workspace_stakeholders ws WHERE ws.workspace_id = ? AND ws.id = ? AND ws.archived_at IS NULL)`
+    );
+    extraWhereBindings.push(scope.workspaceId, nextPayerStakeholderId);
+  }
   const extraSql =
     extraWhereParts.length > 0 ? ` AND ${extraWhereParts.join(" AND ")}` : "";
 
-  await executeGuardedBatch(
-    scope,
-    [
+  let payerSnapshotSetSql = "payer_name_snapshot = payer_name_snapshot";
+  let payerSnapshotExpr = "payer_name_snapshot";
+  let payerSnapshotBinds: unknown[] = [];
+  if (payerProvided) {
+    if (nextPayerStakeholderId === null) {
+      payerSnapshotSetSql = "payer_name_snapshot = NULL";
+      payerSnapshotExpr = "NULL";
+    } else if (nextPayerStakeholderId !== (currentRow.payer_stakeholder_id ?? null)) {
+      payerSnapshotExpr =
+        "(SELECT ws.name FROM workspace_stakeholders ws WHERE ws.workspace_id = ? AND ws.id = ? AND ws.archived_at IS NULL)";
+      payerSnapshotSetSql = `payer_name_snapshot = ${payerSnapshotExpr}`;
+      payerSnapshotBinds = [scope.workspaceId, nextPayerStakeholderId];
+    } else {
+      payerSnapshotExpr = "?";
+      payerSnapshotBinds = [currentRow.payer_name_snapshot ?? null];
+    }
+  } else {
+    payerSnapshotExpr = "?";
+    payerSnapshotBinds = [currentRow.payer_name_snapshot ?? null];
+  }
+
+  const updateBatch: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `UPDATE expenses
+         SET content_id = ?,
+             category = ?,
+             amount_satang = ?,
+             payee = ?,
+             description = ?,
+             slip_file_id = ?,
+             payer_stakeholder_id = ?,
+             ${payerSnapshotSetSql},
+             expense_date = ?,
+             status = ?,
+             revision = ?,
+             updated_at = ?,
+             version = version + 1
+         WHERE workspace_id = ?
+           AND id = ?
+           AND version = ?
+           AND status = ?
+           AND revision = ?
+           AND status NOT IN ('paid', 'void')
+           AND archived_at IS NULL
+           AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
+           AND ${buildActiveMemberWithRolesSql(EXPENSE_STAFF_ROLES)}${extraSql}`
+      )
+      .bind(
+        nextContentId,
+        nextCategory,
+        nextAmountSatang,
+        nextPayee,
+        nextDescription,
+        nextSlipFileId,
+        nextPayerStakeholderId,
+        ...(payerProvided &&
+        nextPayerStakeholderId !== null &&
+        nextPayerStakeholderId !== (currentRow.payer_stakeholder_id ?? null)
+          ? [scope.workspaceId, nextPayerStakeholderId]
+          : []),
+        nextExpenseDate,
+        nextStatus,
+        nextRevision,
+        nowMs,
+        scope.workspaceId,
+        id,
+        expectedVersion,
+        currentRow.status,
+        Number(currentRow.revision),
+        scope.workspaceId,
+        scope.workspaceId,
+        scope.userId,
+        ...extraWhereBindings
+      ),
+    buildBatchGuardStatement(db, {
+      workspaceId: scope.workspaceId,
+      requestId: scope.requestId,
+      expectedChanges: 1,
+      nowMs,
+    }),
+  ];
+
+  if (scope.workspaceKind === "personal") {
+    const fallbackStatus: TransactionSettlementStatus =
+      requestedSettlementStatus ??
+      (nextPayerStakeholderId !== null ? "unsettled" : "settled");
+    const fallbackSettledAt = fallbackStatus === "settled" ? nowMs : null;
+    updateBatch.push(
       db
         .prepare(
-          `UPDATE expenses
-           SET content_id = ?,
-               category = ?,
-               amount_satang = ?,
-               payee = ?,
-               description = ?,
-               slip_file_id = ?,
-               status = ?,
-               revision = ?,
-               updated_at = ?,
-               version = version + 1
-           WHERE workspace_id = ?
-             AND id = ?
-             AND version = ?
-             AND status = ?
-             AND revision = ?
-             AND status NOT IN ('paid', 'void')
-             AND archived_at IS NULL
-             AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
-             AND ${buildActiveMemberWithRolesSql(EXPENSE_STAFF_ROLES)}${extraSql}`
+          `INSERT INTO workspace_transactions (
+             id, workspace_id, direction, source_type, source_id, content_id,
+             amount_satang, currency, transaction_date, title, counterparty, category,
+             payer_stakeholder_id, payer_name_snapshot,
+             settlement_status, settled_at, note,
+             voided_at, void_reason, created_by, created_at, updated_at, version
+           )
+           VALUES (
+             ?, ?, 'outflow', 'expense', ?, ?,
+             ?, 'THB', ?, ?, ?, ?,
+             ?, ${payerSnapshotExpr},
+             ?, ?, ?,
+             NULL, NULL, ?, ?, ?, 1
+           )
+           ON CONFLICT(workspace_id, source_type, source_id) WHERE source_id IS NOT NULL DO UPDATE SET
+             content_id = excluded.content_id,
+             amount_satang = excluded.amount_satang,
+             transaction_date = excluded.transaction_date,
+             title = excluded.title,
+             counterparty = excluded.counterparty,
+             category = excluded.category,
+             payer_stakeholder_id = excluded.payer_stakeholder_id,
+             payer_name_snapshot = excluded.payer_name_snapshot,
+             settlement_status = CASE WHEN ? IS NOT NULL THEN ? ELSE workspace_transactions.settlement_status END,
+             settled_at = CASE
+               WHEN ? = 'settled' THEN COALESCE(workspace_transactions.settled_at, ?)
+               WHEN ? = 'unsettled' THEN NULL
+               ELSE workspace_transactions.settled_at
+             END,
+             note = excluded.note,
+             updated_at = excluded.updated_at,
+             version = workspace_transactions.version + 1`
         )
         .bind(
-          nextContentId,
-          nextCategory,
-          nextAmountSatang,
-          nextPayee,
-          nextDescription,
-          nextSlipFileId,
-          nextStatus,
-          nextRevision,
-          nowMs,
+          `tx-exp-${id}`,
           scope.workspaceId,
           id,
-          expectedVersion,
-          currentRow.status,
-          Number(currentRow.revision),
-          scope.workspaceId,
-          scope.workspaceId,
+          nextContentId,
+          nextAmountSatang,
+          nextExpenseDate,
+          nextPayee.slice(0, 160),
+          nextPayee.slice(0, 120),
+          nextCategory,
+          nextPayerStakeholderId,
+          ...payerSnapshotBinds,
+          fallbackStatus,
+          fallbackSettledAt,
+          nextDescription ? nextDescription.slice(0, 500) : null,
           scope.userId,
-          ...extraWhereBindings
-        ),
-      buildBatchGuardStatement(db, {
-        workspaceId: scope.workspaceId,
-        requestId: scope.requestId,
-        expectedChanges: 1,
-        nowMs,
-      }),
-      buildAuditEventStatement(scope, {
-        action: shouldResetRevision ? "expense.update_revision_reset" : "expense.update",
-        entityType: "expense",
-        entityId: id,
-        diff: {
-          previousStatus: currentRow.status,
-          nextStatus,
-          previousRevision: Number(currentRow.revision),
-          nextRevision,
-          amountSatang: nextAmountSatang,
-          category: nextCategory,
-          sensitiveChanged,
-        },
-        occurredAt: nowMs,
-      }),
-    ],
-    {
-      onGuardFailStatus: 409,
-      onGuardFailCode: "VERSION_CONFLICT",
-    }
+          nowMs,
+          nowMs,
+          requestedSettlementStatus,
+          requestedSettlementStatus,
+          requestedSettlementStatus,
+          nowMs,
+          requestedSettlementStatus
+        )
+    );
+  }
+
+  updateBatch.push(
+    buildAuditEventStatement(scope, {
+      action: shouldResetRevision ? "expense.update_revision_reset" : "expense.update",
+      entityType: "expense",
+      entityId: id,
+      diff: {
+        previousStatus: currentRow.status,
+        nextStatus,
+        previousRevision: Number(currentRow.revision),
+        nextRevision,
+        amountSatang: nextAmountSatang,
+        category: nextCategory,
+        payerStakeholderId: nextPayerStakeholderId,
+        expenseDate: nextExpenseDate,
+        sensitiveChanged,
+      },
+      occurredAt: nowMs,
+    })
   );
+
+  await executeGuardedBatch(scope, updateBatch, {
+    onGuardFailStatus: 409,
+    onGuardFailCode: "VERSION_CONFLICT",
+  });
 
   const updated = await getScopedExpenseDetail(scope, id);
   return {
@@ -2819,6 +3127,64 @@ export async function markScopedExpensePaid(
       expectedChanges: 1,
       nowMs,
     }),
+    db
+      .prepare(
+        `INSERT INTO workspace_transactions (
+           id, workspace_id, direction, source_type, source_id, content_id,
+           amount_satang, currency, transaction_date, title, counterparty, category,
+           payer_stakeholder_id, payer_name_snapshot,
+           settlement_status, settled_at, note,
+           voided_at, void_reason, created_by, created_at, updated_at, version
+         )
+         VALUES (
+           ?, ?, 'outflow', 'expense', ?, ?,
+           ?, 'THB', ?, ?, ?, ?,
+           ?, ?,
+           ?, ?, ?,
+           NULL, NULL, ?, ?, ?, 1
+         )
+         ON CONFLICT(workspace_id, source_type, source_id) WHERE source_id IS NOT NULL DO UPDATE SET
+           content_id = excluded.content_id,
+           amount_satang = excluded.amount_satang,
+           transaction_date = excluded.transaction_date,
+           title = excluded.title,
+           counterparty = excluded.counterparty,
+           category = excluded.category,
+           payer_stakeholder_id = excluded.payer_stakeholder_id,
+           payer_name_snapshot = excluded.payer_name_snapshot,
+           note = excluded.note,
+           voided_at = NULL,
+           void_reason = NULL,
+           updated_at = excluded.updated_at,
+           version = workspace_transactions.version + 1`
+      )
+      .bind(
+        `tx-exp-${id}`,
+        scope.workspaceId,
+        id,
+        currentRow.content_id,
+        Number(currentRow.amount_satang),
+        currentRow.expense_date ?? getBangkokDateOnly(paidAt),
+        currentRow.payee.slice(0, 160),
+        currentRow.payee.slice(0, 120),
+        currentRow.category,
+        currentRow.payer_stakeholder_id ?? null,
+        currentRow.payer_name_snapshot
+          ? currentRow.payer_name_snapshot.slice(0, 80)
+          : null,
+        currentRow.payer_stakeholder_id ? "unsettled" : "settled",
+        currentRow.payer_stakeholder_id ? null : paidAt,
+        currentRow.description ? currentRow.description.slice(0, 500) : null,
+        scope.userId,
+        nowMs,
+        nowMs
+      ),
+    buildBatchGuardStatement(db, {
+      workspaceId: scope.workspaceId,
+      requestId: scope.requestId,
+      expectedChanges: 1,
+      nowMs,
+    }),
     buildAuditEventStatement(scope, {
       action: "expense.mark_paid",
       entityType: "expense",
@@ -3050,6 +3416,25 @@ export async function voidScopedExpense(
       expectedChanges: 1,
       nowMs,
     }),
+    db
+      .prepare(
+        `UPDATE workspace_transactions
+         SET voided_at = ?,
+             void_reason = ?,
+             updated_at = ?,
+             version = version + 1
+         WHERE workspace_id = ?
+           AND source_type = 'expense'
+           AND source_id = ?
+           AND voided_at IS NULL`
+      )
+      .bind(
+        nowMs,
+        voidReason.slice(0, 300),
+        nowMs,
+        scope.workspaceId,
+        id
+      ),
     buildAuditEventStatement(scope, {
       action: "expense.void",
       entityType: "expense",

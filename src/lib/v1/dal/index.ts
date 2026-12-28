@@ -21,4 +21,6 @@ export * from "@/lib/v1/dal/items";
 export * from "@/lib/v1/dal/files";
 export * from "@/lib/v1/dal/expenses";
 export * from "@/lib/v1/dal/finances";
+export * from "@/lib/v1/dal/stakeholders";
+export * from "@/lib/v1/dal/transactions";
 export * from "@/lib/v1/dal/dashboard";

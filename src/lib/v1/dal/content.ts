@@ -24,6 +24,10 @@ import {
   resolveIdempotencyConflict,
 } from "@/lib/v1/dal/idempotency";
 import { buildOutboxEventStatement } from "@/lib/v1/dal/outbox";
+import {
+  CALENDAR_DATE_KINDS,
+  type CalendarDateKind,
+} from "@/lib/v1/dal/constants";
 import { V1_PLATFORMS, type V1Platform } from "@/lib/v1/dal/preferences";
 import {
   assertActiveParentInWorkspace,
@@ -512,13 +516,20 @@ export async function listContentItemsFiltered(
   };
 }
 
+export { CALENDAR_DATE_KINDS, type CalendarDateKind };
+
 /**
  * Queries ONLY content_items within the requested Asia/Bangkok date-only range
  * (max 62 days; never scans all tenants or full year per §5.9).
+ * When dateKinds is omitted, preserves default publish_date-only behavior.
  */
 export async function listCalendarContentRange(
   scope: Scope,
-  params: { startDate: string; endDate: string }
+  params: {
+    startDate: string;
+    endDate: string;
+    dateKinds?: readonly CalendarDateKind[];
+  }
 ): Promise<ContentItemDto[]> {
   assertValidScope(scope);
   const startDate = params.startDate?.trim() ?? "";
@@ -531,19 +542,53 @@ export async function listCalendarContentRange(
     throw new DalError(422, "INVALID_INPUT", scope.requestId, "Calendar range must be 0..62 days");
   }
 
+  const rawKinds =
+    params.dateKinds && params.dateKinds.length > 0
+      ? params.dateKinds
+      : (["publish"] as const);
+  const dedupedKinds: CalendarDateKind[] = [];
+  for (const kind of rawKinds) {
+    const validated = assertEnumValue(
+      kind,
+      CALENDAR_DATE_KINDS,
+      scope.requestId,
+      "dateKinds"
+    );
+    if (!dedupedKinds.includes(validated)) {
+      dedupedKinds.push(validated);
+    }
+  }
+
+  const columnForKind: Record<CalendarDateKind, string> = {
+    accepted: "c.accepted_date",
+    shoot: "c.shoot_date",
+    edit: "c.edit_date",
+    publish: "c.publish_date",
+  };
+
+  const datePredicates: string[] = [];
+  const bindings: unknown[] = [scope.workspaceId];
+  for (const kind of dedupedKinds) {
+    const col = columnForKind[kind];
+    datePredicates.push(`(${col} IS NOT NULL AND ${col} >= ? AND ${col} <= ?)`);
+    bindings.push(startDate, endDate);
+  }
+
   const whereParts = [
     "c.workspace_id = ?",
     "c.archived_at IS NULL",
-    "c.publish_date IS NOT NULL",
-    "c.publish_date >= ?",
-    "c.publish_date <= ?",
+    `(${datePredicates.join(" OR ")})`,
   ];
-  const bindings: unknown[] = [scope.workspaceId, startDate, endDate];
 
   if (scope.role === "kol") {
     whereParts.push(buildKolContentVisibilitySql());
     bindings.push(scope.userId, scope.userId);
   }
+
+  const orderSql =
+    dedupedKinds.length === 1 && dedupedKinds[0] === "publish"
+      ? "c.publish_date ASC, (c.publish_at IS NULL) ASC, c.publish_at ASC, c.id ASC"
+      : "COALESCE(c.publish_date, c.edit_date, c.shoot_date, c.accepted_date) ASC, (c.publish_at IS NULL) ASC, c.publish_at ASC, c.id ASC";
 
   try {
     const res = await scope.bindings.db
@@ -551,7 +596,7 @@ export async function listCalendarContentRange(
         `SELECT ${getContentItemSelectSqlForRole(scope.role)}
          FROM content_items c
          WHERE ${whereParts.join(" AND ")}
-         ORDER BY c.publish_date ASC, (c.publish_at IS NULL) ASC, c.publish_at ASC, c.id ASC
+         ORDER BY ${orderSql}
          LIMIT 500`
       )
       .bind(...bindings)
@@ -676,6 +721,7 @@ const CREATE_CONTENT_ALLOWED_KEYS = new Set([
   "publishAt",
   "publishTimeKnown",
   "productReceivedDate",
+  "acceptedDate",
   "shootDate",
   "editDate",
   "hook",
@@ -809,6 +855,11 @@ export async function createScopedContentItem(
     scope.requestId,
     "productReceivedDate"
   );
+  const acceptedDate = assertValidOptionalDateOnly(
+    body.acceptedDate,
+    scope.requestId,
+    "acceptedDate"
+  );
   const shootDate = assertValidOptionalDateOnly(
     body.shootDate,
     scope.requestId,
@@ -863,6 +914,7 @@ export async function createScopedContentItem(
     assignedTo,
     ...schedule,
     productReceivedDate,
+    acceptedDate,
     shootDate,
     editDate,
     hook,
@@ -931,7 +983,7 @@ export async function createScopedContentItem(
            id, workspace_id, code, job_id, assigned_to, pillar_id,
            title, objective, platforms_json, format, goal, content_type, media_kind,
            status, progress, publish_date, publish_at, publish_time_known,
-           product_received_date, shoot_date, edit_date,
+           product_received_date, accepted_date, shoot_date, edit_date,
            hook, production_detail, caption, cta, hashtags_json, notes,
            created_by, created_at, updated_at, version
          )
@@ -939,7 +991,7 @@ export async function createScopedContentItem(
            ?, ?, 'CT' || ? || printf('%03d', nc.next_value - 1), ?, ?, ?,
            ?, ?, ?, ?, ?, ?, ?,
            ?, ?, ?, ?, ?,
-           ?, ?, ?,
+           ?, ?, ?, ?,
            ?, ?, ?, ?, ?, ?,
            ?, ?, ?, 1
          FROM number_counters nc
@@ -969,6 +1021,7 @@ export async function createScopedContentItem(
         schedule.publishAt,
         schedule.publishTimeKnown ? 1 : 0,
         productReceivedDate,
+        acceptedDate,
         shootDate,
         editDate,
         hook,
@@ -1292,6 +1345,10 @@ export async function updateScopedContentItem(
     body.productReceivedDate !== undefined
       ? assertValidOptionalDateOnly(body.productReceivedDate, scope.requestId, "productReceivedDate")
       : current.productReceivedDate;
+  const nextAcceptedDate =
+    body.acceptedDate !== undefined
+      ? assertValidOptionalDateOnly(body.acceptedDate, scope.requestId, "acceptedDate")
+      : current.acceptedDate;
   const nextShootDate =
     body.shootDate !== undefined
       ? assertValidOptionalDateOnly(body.shootDate, scope.requestId, "shootDate")
@@ -1360,6 +1417,7 @@ export async function updateScopedContentItem(
     nextCta !== current.cta ||
     !stringArraysEqual(nextHashtags, current.hashtags) ||
     nextProductReceivedDate !== current.productReceivedDate ||
+    nextAcceptedDate !== current.acceptedDate ||
     nextShootDate !== current.shootDate ||
     nextEditDate !== current.editDate ||
     nextPillarId !== current.pillarId ||
@@ -1492,6 +1550,7 @@ export async function updateScopedContentItem(
     schedule.publishAt,
     schedule.publishTimeKnown ? 1 : 0,
     nextProductReceivedDate,
+    nextAcceptedDate,
     nextShootDate,
     nextEditDate,
     nextHook,
@@ -1518,7 +1577,7 @@ export async function updateScopedContentItem(
              title = ?, objective = ?, platforms_json = ?, format = ?, goal = ?,
              content_type = ?, media_kind = ?, status = ?, progress = ?,
              publish_date = ?, publish_at = ?, publish_time_known = ?,
-             product_received_date = ?, shoot_date = ?, edit_date = ?,
+             product_received_date = ?, accepted_date = ?, shoot_date = ?, edit_date = ?,
              hook = ?, production_detail = ?, caption = ?, cta = ?,
              hashtags_json = ?${notesSetClause},
              updated_at = ?, version = version + 1
@@ -1892,7 +1951,7 @@ export async function duplicateScopedContentItem(
            id, workspace_id, code, job_id, assigned_to, pillar_id,
            title, objective, platforms_json, format, goal, content_type, media_kind,
            status, progress, publish_date, publish_at, publish_time_known,
-           product_received_date, shoot_date, edit_date,
+           product_received_date, accepted_date, shoot_date, edit_date,
            hook, production_detail, caption, cta, hashtags_json, notes,
            created_by, created_at, updated_at, version
          )
@@ -1900,7 +1959,7 @@ export async function duplicateScopedContentItem(
            ?, ?, 'CT' || ? || printf('%03d', nc.next_value - 1), NULL, NULL, ?,
            ?, ?, ?, ?, ?, ?, ?,
            'idea', 0, NULL, NULL, 0,
-           NULL, NULL, NULL,
+           NULL, NULL, NULL, NULL,
            ?, ?, ?, ?, ?, ?,
            ?, ?, ?, 1
          FROM number_counters nc

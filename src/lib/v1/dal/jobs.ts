@@ -51,6 +51,7 @@ import {
   CONTENT_FORMATS,
   CONTENT_GOALS,
   CONTENT_TYPES,
+  getBangkokDateOnly,
   getBangkokYear,
   MEDIA_KINDS,
 } from "@/lib/v1/dal/validation";
@@ -526,6 +527,10 @@ const CREATE_JOB_ALLOWED_KEYS = new Set([
   "privateNotes",
   "status",
   "deadlineDate",
+  "acceptedDate",
+  "shootDate",
+  "editDate",
+  "publishDate",
   "inquiryStatus",
   "shippingStatus",
   "deliveryStatus",
@@ -611,10 +616,33 @@ export async function createScopedJob(
     );
   }
 
+  const nowMs = meta?.nowMs ?? Date.now();
   const deadlineDate = assertValidOptionalDateOnly(
     body.deadlineDate,
     scope.requestId,
     "deadlineDate"
+  );
+  const rawAcceptedDate = assertValidOptionalDateOnly(
+    body.acceptedDate,
+    scope.requestId,
+    "acceptedDate"
+  );
+  const acceptedDate =
+    rawAcceptedDate ?? (status === "accepted" ? getBangkokDateOnly(nowMs) : null);
+  const shootDate = assertValidOptionalDateOnly(
+    body.shootDate,
+    scope.requestId,
+    "shootDate"
+  );
+  const editDate = assertValidOptionalDateOnly(
+    body.editDate,
+    scope.requestId,
+    "editDate"
+  );
+  const publishDate = assertValidOptionalDateOnly(
+    body.publishDate,
+    scope.requestId,
+    "publishDate"
   );
   const inquiryStatus: JobInquiryStatus =
     body.inquiryStatus === undefined
@@ -629,7 +657,6 @@ export async function createScopedJob(
       ? "not_started"
       : assertEnumValue(body.deliveryStatus, JOB_DELIVERY_STATUSES, scope.requestId, "deliveryStatus");
 
-  const nowMs = meta?.nowMs ?? Date.now();
   const receivedAt = status === "accepted" ? nowMs : null;
   const idempotencyKey =
     meta?.idempotencyKey?.trim() ||
@@ -650,6 +677,10 @@ export async function createScopedJob(
     privateNotes,
     status,
     deadlineDate,
+    acceptedDate,
+    shootDate,
+    editDate,
+    publishDate,
     inquiryStatus,
     shippingStatus,
     deliveryStatus,
@@ -696,14 +727,16 @@ export async function createScopedJob(
            id, workspace_id, code, title, brand, mode,
            clip_count, post_count, description, brief_url, location,
            budget_satang, terms, private_notes, status, received_at,
-           deadline_date, inquiry_status, shipping_status, delivery_status,
+           deadline_date, accepted_date, shoot_date, edit_date, publish_date,
+           inquiry_status, shipping_status, delivery_status,
            cancel_reason, created_by, created_at, updated_at, version
          )
          SELECT
            ?, ?, 'J' || ? || printf('%03d', nc.next_value - 1), ?, ?, ?,
            ?, ?, ?, ?, ?,
            ?, ?, ?, ?, ?,
-           ?, ?, ?, ?,
+           ?, ?, ?, ?, ?,
+           ?, ?, ?,
            NULL, ?, ?, ?, 1
          FROM number_counters nc
          WHERE nc.workspace_id = ?
@@ -730,6 +763,10 @@ export async function createScopedJob(
         status,
         receivedAt,
         deadlineDate,
+        acceptedDate,
+        shootDate,
+        editDate,
+        publishDate,
         inquiryStatus,
         shippingStatus,
         deliveryStatus,
@@ -967,6 +1004,25 @@ export async function updateScopedJob(
     body.deadlineDate !== undefined
       ? assertValidOptionalDateOnly(body.deadlineDate, scope.requestId, "deadlineDate")
       : current.deadlineDate;
+  const becomingAccepted = isStatusChange && nextStatus === "accepted";
+  const nextAcceptedDate =
+    body.acceptedDate !== undefined
+      ? assertValidOptionalDateOnly(body.acceptedDate, scope.requestId, "acceptedDate")
+      : becomingAccepted && current.acceptedDate === null
+        ? getBangkokDateOnly(nowMs)
+        : current.acceptedDate;
+  const nextShootDate =
+    body.shootDate !== undefined
+      ? assertValidOptionalDateOnly(body.shootDate, scope.requestId, "shootDate")
+      : current.shootDate;
+  const nextEditDate =
+    body.editDate !== undefined
+      ? assertValidOptionalDateOnly(body.editDate, scope.requestId, "editDate")
+      : current.editDate;
+  const nextPublishDate =
+    body.publishDate !== undefined
+      ? assertValidOptionalDateOnly(body.publishDate, scope.requestId, "publishDate")
+      : current.publishDate;
   const nextInquiryStatus: JobInquiryStatus =
     body.inquiryStatus !== undefined
       ? assertEnumValue(body.inquiryStatus, JOB_INQUIRY_STATUSES, scope.requestId, "inquiryStatus")
@@ -988,7 +1044,6 @@ export async function updateScopedJob(
     throw new DalError(422, "INVALID_INPUT", scope.requestId, "cancelReason is required when cancelling");
   }
 
-  const becomingAccepted = isStatusChange && nextStatus === "accepted";
   const allowedWriteRoles = requiresDecisionRole ? JOB_DECISION_ROLES : JOB_DRAFT_ROLES;
   const db = scope.bindings.db;
 
@@ -1000,7 +1055,8 @@ export async function updateScopedJob(
              description = ?, brief_url = ?, location = ?, budget_satang = ?,
              terms = ?, private_notes = ?, status = ?,
              received_at = CASE WHEN ? = 1 THEN COALESCE(received_at, ?) ELSE received_at END,
-             deadline_date = ?, inquiry_status = ?, shipping_status = ?,
+             deadline_date = ?, accepted_date = ?, shoot_date = ?, edit_date = ?, publish_date = ?,
+             inquiry_status = ?, shipping_status = ?,
              delivery_status = ?, cancel_reason = ?,
              updated_at = ?, version = version + 1
          WHERE workspace_id = ?
@@ -1026,6 +1082,10 @@ export async function updateScopedJob(
         becomingAccepted ? 1 : 0,
         nowMs,
         nextDeadlineDate,
+        nextAcceptedDate,
+        nextShootDate,
+        nextEditDate,
+        nextPublishDate,
         nextInquiryStatus,
         nextShippingStatus,
         nextDeliveryStatus,
@@ -1184,14 +1244,16 @@ export async function duplicateScopedJob(
            id, workspace_id, code, title, brand, mode,
            clip_count, post_count, description, brief_url, location,
            budget_satang, terms, private_notes, status, received_at,
-           deadline_date, inquiry_status, shipping_status, delivery_status,
+           deadline_date, accepted_date, shoot_date, edit_date, publish_date,
+           inquiry_status, shipping_status, delivery_status,
            cancel_reason, created_by, created_at, updated_at, version
          )
          SELECT
            ?, ?, 'J' || ? || printf('%03d', nc.next_value - 1), ?, ?, ?,
            ?, ?, ?, ?, ?,
            ?, ?, ?, 'new', NULL,
-           NULL, 'none', 'not_required', 'not_started',
+           NULL, NULL, NULL, NULL, NULL,
+           'none', 'not_required', 'not_started',
            NULL, ?, ?, ?, 1
          FROM number_counters nc
          WHERE nc.workspace_id = ?
@@ -1734,6 +1796,10 @@ export async function createJobDeliverables(
       "goal",
       "contentType",
       "mediaKind",
+      "acceptedDate",
+      "shootDate",
+      "editDate",
+      "publishDate",
       "idempotencyKey",
     ]),
     scope.requestId
@@ -1836,6 +1902,23 @@ export async function createJobDeliverables(
       ? assertEnumValue(body.mediaKind, MEDIA_KINDS, scope.requestId, "mediaKind")
       : tplMediaKind;
 
+  const inheritedAcceptedDate =
+    body.acceptedDate !== undefined
+      ? assertValidOptionalDateOnly(body.acceptedDate, scope.requestId, "acceptedDate")
+      : jobDetail.job.acceptedDate;
+  const inheritedShootDate =
+    body.shootDate !== undefined
+      ? assertValidOptionalDateOnly(body.shootDate, scope.requestId, "shootDate")
+      : jobDetail.job.shootDate;
+  const inheritedEditDate =
+    body.editDate !== undefined
+      ? assertValidOptionalDateOnly(body.editDate, scope.requestId, "editDate")
+      : jobDetail.job.editDate;
+  const inheritedPublishDate =
+    body.publishDate !== undefined
+      ? assertValidOptionalDateOnly(body.publishDate, scope.requestId, "publishDate")
+      : jobDetail.job.publishDate;
+
   if (assignedTo && scope.workspaceKind === "team") {
     const activeAssign = await db
       .prepare(
@@ -1869,6 +1952,10 @@ export async function createJobDeliverables(
     goal,
     contentType,
     mediaKind,
+    acceptedDate: inheritedAcceptedDate,
+    shootDate: inheritedShootDate,
+    editDate: inheritedEditDate,
+    publishDate: inheritedPublishDate,
   };
 
   let idemMeta: { requestKey: string; payloadHash: string } | null = null;
@@ -1920,6 +2007,10 @@ export async function createJobDeliverables(
       goal,
       contentType,
       mediaKind,
+      inheritedPublishDate,
+      inheritedAcceptedDate,
+      inheritedShootDate,
+      inheritedEditDate,
       JSON.stringify(tplHashtags),
       scope.userId,
       nowMs + i,
@@ -1951,15 +2042,15 @@ export async function createJobDeliverables(
              id, workspace_id, code, job_id, assigned_to, pillar_id,
              title, objective, platforms_json, format, goal, content_type, media_kind,
              status, progress, publish_date, publish_at, publish_time_known,
-             product_received_date, shoot_date, edit_date,
+             product_received_date, accepted_date, shoot_date, edit_date,
              hook, production_detail, caption, cta, hashtags_json, notes,
              created_by, created_at, updated_at, version
            )
            SELECT
              ?, ?, 'CT' || ? || printf('%03d', nc.next_value - 1), ?, ?, NULL,
              ?, NULL, ?, ?, ?, ?, ?,
-             'idea', 0, NULL, NULL, 0,
-             NULL, NULL, NULL,
+             'idea', 0, ?, NULL, 0,
+             NULL, ?, ?, ?,
              NULL, NULL, NULL, NULL, ?, NULL,
              ?, ?, ?, 1
            FROM number_counters nc

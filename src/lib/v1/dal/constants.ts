@@ -113,4 +113,37 @@ export const DERIVED_FINANCE_STATUSES = [
 ] as const;
 export type DerivedFinanceStatus = (typeof DERIVED_FINANCE_STATUSES)[number];
 
+export const TRANSACTION_DIRECTIONS = ["inflow", "outflow"] as const;
+export type TransactionDirection = (typeof TRANSACTION_DIRECTIONS)[number];
+
+export const TRANSACTION_SOURCE_TYPES = [
+  "expense",
+  "receipt",
+  "manual",
+] as const;
+export type TransactionSourceType = (typeof TRANSACTION_SOURCE_TYPES)[number];
+
+export const TRANSACTION_SETTLEMENT_STATUSES = [
+  "unsettled",
+  "settled",
+] as const;
+export type TransactionSettlementStatus =
+  (typeof TRANSACTION_SETTLEMENT_STATUSES)[number];
+
+export const TRANSACTION_SORTS = [
+  "date_desc",
+  "date_asc",
+  "amount_desc",
+  "amount_asc",
+] as const;
+export type TransactionSort = (typeof TRANSACTION_SORTS)[number];
+
+export const CALENDAR_DATE_KINDS = [
+  "accepted",
+  "shoot",
+  "edit",
+  "publish",
+] as const;
+export type CalendarDateKind = (typeof CALENDAR_DATE_KINDS)[number];
+
 export const MAX_MONEY_SATANG = 9_000_000_000_000;

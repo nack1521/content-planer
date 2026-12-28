@@ -28,6 +28,7 @@ import {
   type Scope,
   type WorkspaceRole,
 } from "@/lib/v1/dal/scope";
+import { assertActiveStakeholderInWorkspace } from "@/lib/v1/dal/stakeholders";
 import {
   assertEnumValue,
   assertExpectedVersion,
@@ -165,6 +166,8 @@ export interface FinanceReceiptDto {
   amountSatang: number;
   receivedDate: string;
   receiveFileId: string | null;
+  payerStakeholderId: string | null;
+  payerNameSnapshot: string | null;
   recordedBy: string;
   recordedByName: string;
   voidedAt: number | null;
@@ -248,6 +251,8 @@ interface RawReceiptRow {
   amount_satang: number;
   received_date: string;
   receive_file_id: string | null;
+  payer_stakeholder_id?: string | null;
+  payer_name_snapshot?: string | null;
   recorded_by: string;
   recorded_by_name: string;
   voided_at: number | null;
@@ -453,6 +458,8 @@ function projectReceiptRow(row: RawReceiptRow): FinanceReceiptDto {
     amountSatang: Number(row.amount_satang),
     receivedDate: row.received_date,
     receiveFileId: row.receive_file_id,
+    payerStakeholderId: row.payer_stakeholder_id ?? null,
+    payerNameSnapshot: row.payer_name_snapshot ?? null,
     recordedBy: row.recorded_by,
     recordedByName: row.recorded_by_name,
     voidedAt: row.voided_at === null ? null : Number(row.voided_at),
@@ -780,11 +787,17 @@ export async function getScopedFinanceDetail(
       .prepare(
         `SELECT
            fr.id, fr.finance_id, fr.amount_satang, fr.received_date,
-           fr.receive_file_id, fr.recorded_by,
+           fr.receive_file_id,
+           wt.payer_stakeholder_id, wt.payer_name_snapshot,
+           fr.recorded_by,
            u.display_name AS recorded_by_name,
            fr.voided_at, fr.void_reason, fr.created_at
          FROM finance_receipts fr
          INNER JOIN users u ON u.id = fr.recorded_by
+         LEFT JOIN workspace_transactions wt
+           ON wt.workspace_id = fr.workspace_id
+          AND wt.source_type = 'receipt'
+          AND wt.source_id = fr.id
          WHERE fr.workspace_id = ? AND fr.finance_id = ?
          ORDER BY fr.received_date DESC, fr.created_at DESC, fr.id DESC`
       )
@@ -1247,7 +1260,13 @@ export async function createScopedFinanceReceipt(
   const body = rawBody as Record<string, unknown>;
   assertNoUnknownKeys(
     body,
-    new Set(["amountSatang", "receivedDate", "receiveFileId", "idempotencyKey"]),
+    new Set([
+      "amountSatang",
+      "receivedDate",
+      "receiveFileId",
+      "payerStakeholderId",
+      "idempotencyKey",
+    ]),
     scope.requestId
   );
 
@@ -1271,6 +1290,12 @@ export async function createScopedFinanceReceipt(
     scope.requestId,
     "receiveFileId"
   );
+  const payerStakeholderId = assertOptionalText(
+    body.payerStakeholderId,
+    64,
+    scope.requestId,
+    "payerStakeholderId"
+  );
   const idempotencyKey =
     meta?.idempotencyKey?.trim() ||
     (typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "") ||
@@ -1278,7 +1303,12 @@ export async function createScopedFinanceReceipt(
 
   const nowMs = meta?.nowMs ?? Date.now();
   const opName = `finance.receipt.create.v1:${fid}`;
-  const canonicalPayload = { amountSatang, receivedDate, receiveFileId };
+  const canonicalPayload = {
+    amountSatang,
+    receivedDate,
+    receiveFileId,
+    payerStakeholderId,
+  };
 
   let payloadHash: string | null = null;
   let validatedKey: string | null = null;
@@ -1319,6 +1349,9 @@ export async function createScopedFinanceReceipt(
   if (receiveFileId !== null) {
     await assertReadyFinanceFile(scope, receiveFileId, "receive");
   }
+  if (payerStakeholderId !== null) {
+    await assertActiveStakeholderInWorkspace(scope, payerStakeholderId);
+  }
 
   const receiptId = randomUUID();
   const db = scope.bindings.db;
@@ -1328,6 +1361,19 @@ export async function createScopedFinanceReceipt(
       : "";
   const fileCheckBindings =
     receiveFileId !== null ? [scope.workspaceId, receiveFileId] : [];
+  const payerCheckSql =
+    payerStakeholderId !== null
+      ? ` AND EXISTS (SELECT 1 FROM workspace_stakeholders ws WHERE ws.workspace_id = ? AND ws.id = ? AND ws.archived_at IS NULL)`
+      : "";
+  const payerCheckBindings =
+    payerStakeholderId !== null ? [scope.workspaceId, payerStakeholderId] : [];
+  const payerSnapshotExpr =
+    payerStakeholderId !== null
+      ? `(SELECT ws.name FROM workspace_stakeholders ws WHERE ws.workspace_id = ? AND ws.id = ? AND ws.archived_at IS NULL)`
+      : `NULL`;
+  const receiptTitle = `${current.finance.contentCode} ${current.finance.contentTitle}`
+    .trim()
+    .slice(0, 160);
 
   const statements: D1PreparedStatement[] = [
     db
@@ -1343,7 +1389,7 @@ export async function createScopedFinanceReceipt(
            AND fin.archived_at IS NULL
            AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
            AND ${buildActiveMemberWithRolesSql(FINANCE_STAFF_ROLES)}
-           AND (${RECEIVED_SUM_SQL_EXPR} + ?) <= ${EXPECTED_NET_SQL_EXPR}${fileCheckSql}`
+           AND (${RECEIVED_SUM_SQL_EXPR} + ?) <= ${EXPECTED_NET_SQL_EXPR}${fileCheckSql}${payerCheckSql}`
       )
       .bind(
         receiptId,
@@ -1358,7 +1404,51 @@ export async function createScopedFinanceReceipt(
         scope.workspaceId,
         scope.userId,
         amountSatang,
-        ...fileCheckBindings
+        ...fileCheckBindings,
+        ...payerCheckBindings
+      ),
+    buildBatchGuardStatement(db, {
+      workspaceId: scope.workspaceId,
+      requestId: scope.requestId,
+      expectedChanges: 1,
+      nowMs,
+    }),
+    db
+      .prepare(
+        `INSERT INTO workspace_transactions (
+           id, workspace_id, direction, source_type, source_id, content_id,
+           amount_satang, currency, transaction_date, title, counterparty, category,
+           payer_stakeholder_id, payer_name_snapshot,
+           settlement_status, settled_at, note,
+           voided_at, void_reason, created_by, created_at, updated_at, version
+         )
+         SELECT
+           ?, ?, 'inflow', 'receipt', ?, ?,
+           ?, 'THB', ?, ?, NULL, 'income',
+           ?, ${payerSnapshotExpr},
+           'settled', ?, NULL,
+           NULL, NULL, ?, ?, ?, 1
+         WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
+           AND ${buildActiveMemberWithRolesSql(FINANCE_STAFF_ROLES)}${payerCheckSql}`
+      )
+      .bind(
+        `tx-rcpt-${receiptId}`,
+        scope.workspaceId,
+        receiptId,
+        current.finance.contentId,
+        amountSatang,
+        receivedDate,
+        receiptTitle,
+        payerStakeholderId,
+        ...payerCheckBindings,
+        nowMs,
+        scope.userId,
+        nowMs,
+        nowMs,
+        scope.workspaceId,
+        scope.workspaceId,
+        scope.userId,
+        ...payerCheckBindings
       ),
     buildBatchGuardStatement(db, {
       workspaceId: scope.workspaceId,
@@ -1370,7 +1460,13 @@ export async function createScopedFinanceReceipt(
       action: "finance.receipt_create",
       entityType: "finance",
       entityId: fid,
-      diff: { receiptId, amountSatang, receivedDate, receiveFileId },
+      diff: {
+        receiptId,
+        amountSatang,
+        receivedDate,
+        receiveFileId,
+        payerStakeholderId,
+      },
       occurredAt: nowMs,
     }),
   ];
@@ -1526,6 +1622,25 @@ export async function voidScopedFinanceReceipt(
       expectedChanges: 1,
       nowMs,
     }),
+    db
+      .prepare(
+        `UPDATE workspace_transactions
+         SET voided_at = ?,
+             void_reason = ?,
+             updated_at = ?,
+             version = version + 1
+         WHERE workspace_id = ?
+           AND source_type = 'receipt'
+           AND source_id = ?
+           AND voided_at IS NULL`
+      )
+      .bind(
+        nowMs,
+        voidReason.slice(0, 300),
+        nowMs,
+        scope.workspaceId,
+        rid
+      ),
     buildAuditEventStatement(scope, {
       action: "finance.receipt_void",
       entityType: "finance",
