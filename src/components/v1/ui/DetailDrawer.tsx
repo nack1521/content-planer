@@ -30,7 +30,9 @@ export interface V1DetailDrawerProps {
   onDiscardAndClose: () => void;
   returnFocusToRef?: React.RefObject<HTMLElement | null>;
   messages: V1Messages;
-  footer?: React.ReactNode;
+  footer?:
+    | React.ReactNode
+    | ((helpers: { requestClose: () => void }) => React.ReactNode);
   children: React.ReactNode;
 }
 
@@ -79,6 +81,14 @@ export function V1DetailDrawer({
     onClose();
     restoreFocus();
   }, [isDirty, onClose, restoreFocus]);
+
+  const requestCloseFromFooter = useCallback(() => {
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    onClose();
+  }, [isDirty, onClose]);
 
   const confirmDiscard = useCallback(() => {
     setConfirmDiscardOpen(false);
@@ -282,7 +292,9 @@ export function V1DetailDrawer({
 
         {footer && (
           <div className="shrink-0 border-t border-[var(--v1-border)] bg-[var(--v1-surface)] px-5 pt-3 pb-[max(12px,env(safe-area-inset-bottom))]">
-            {footer}
+            {typeof footer === "function"
+              ? footer({ requestClose: requestCloseFromFooter })
+              : footer}
           </div>
         )}
       </div>

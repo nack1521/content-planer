@@ -6,8 +6,10 @@ import { resolveVerifiedIdentity } from "@/lib/v1/auth/identity-adapter";
 import {
   getUserPreferences,
   listScopedPillars,
+  listScopedStakeholders,
   listScopedTemplates,
   listWorkspaceMembersAndInvites,
+  type StakeholderDto,
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { getWorkspaceContext } from "@/lib/v1/services/tenancy";
@@ -55,7 +57,12 @@ export default async function V1SettingsPage({
     bindings: guard.scope.bindings,
   });
 
-  const [wsContext, userPrefs, pillars, templates, membership] =
+  const canReadStakeholders =
+    guard.scope.role === "owner" ||
+    guard.scope.role === "manager" ||
+    guard.scope.role === "secretary";
+
+  const [wsContext, userPrefs, pillars, templates, membership, stakeholders] =
     await Promise.all([
       getWorkspaceContext(guard.scope),
       identityRes.ok
@@ -73,6 +80,9 @@ export default async function V1SettingsPage({
       listScopedPillars(guard.scope),
       listScopedTemplates(guard.scope),
       listWorkspaceMembersAndInvites(guard.scope),
+      canReadStakeholders
+        ? listScopedStakeholders(guard.scope, { includeArchived: true })
+        : Promise.resolve([] as StakeholderDto[]),
     ]);
 
   return (
@@ -83,6 +93,7 @@ export default async function V1SettingsPage({
       initialTemplates={templates}
       initialMembers={membership.members}
       initialPendingInvites={membership.pendingInvites}
+      initialStakeholders={stakeholders}
     />
   );
 }

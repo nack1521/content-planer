@@ -14,11 +14,13 @@ import {
   getWorkspaceStorageQuota,
   listScopedContentItems,
   listScopedExpenses,
+  listScopedStakeholders,
   type ApprovalSlotDto,
   type ContentItemDto,
   type EligibleApproverDto,
   type ExpenseDetailDto,
   type ExpenseDto,
+  type StakeholderDto,
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
@@ -67,6 +69,9 @@ function parseExpensesSearchParams(sp: RawSearchParams) {
   )
     ? categoryRaw
     : "";
+
+  const payerStakeholderId =
+    pickSearchParam(sp, "payerStakeholderId")?.trim() ?? "";
 
   const pendingRaw = pickSearchParam(sp, "pendingMyApproval")?.trim() ?? "";
   const pendingMyApproval = pendingRaw === "1" || pendingRaw === "true";
@@ -121,6 +126,7 @@ function parseExpensesSearchParams(sp: RawSearchParams) {
     q,
     status,
     category,
+    payerStakeholderId,
     pendingMyApproval,
     archived,
     sortField,
@@ -199,29 +205,35 @@ export default async function V1ExpensesPage({
   let slotsConfigured = false;
   let quota = { usedBytes: 0, limitBytes: 100 * 1024 * 1024 };
   let contentOptions: Array<{ id: string; code: string; title: string }> = [];
+  let stakeholders: StakeholderDto[] = [];
   let initialDeepLinkDetail: ExpenseDetailDto | null = null;
   let initialDetailNotFound = false;
   let loadError: { code: string; requestId: string } | null = null;
 
   try {
-    const [listRes, slotsRes, quotaRes, contentRes] = await Promise.all([
-      listScopedExpenses(scope, {
-        search: parsed.q || undefined,
-        status: parsed.status || undefined,
-        category: parsed.category || undefined,
-        pendingMyApproval: parsed.pendingMyApproval,
-        archived: parsed.archived,
-        sortField: parsed.sortField,
-        sortDirection: parsed.sortDirection,
-        page: parsed.page,
-        limit: DEFAULT_PAGE_SIZE,
-      }),
-      getScopedApprovalSlots(scope),
-      getWorkspaceStorageQuota(scope),
-      listScopedContentItems(scope, { limit: 100 }).catch(() => ({
-        items: [] as ContentItemDto[],
-      })),
-    ]);
+    const [listRes, slotsRes, quotaRes, contentRes, stakeholdersRes] =
+      await Promise.all([
+        listScopedExpenses(scope, {
+          search: parsed.q || undefined,
+          status: parsed.status || undefined,
+          category: parsed.category || undefined,
+          payerStakeholderId: parsed.payerStakeholderId || undefined,
+          pendingMyApproval: parsed.pendingMyApproval,
+          archived: parsed.archived,
+          sortField: parsed.sortField,
+          sortDirection: parsed.sortDirection,
+          page: parsed.page,
+          limit: DEFAULT_PAGE_SIZE,
+        }),
+        getScopedApprovalSlots(scope),
+        getWorkspaceStorageQuota(scope),
+        listScopedContentItems(scope, { limit: 100 }).catch(() => ({
+          items: [] as ContentItemDto[],
+        })),
+        listScopedStakeholders(scope, { includeArchived: false }).catch(
+          () => [] as StakeholderDto[]
+        ),
+      ]);
 
     items = listRes.items;
     totalCount = listRes.total;
@@ -231,6 +243,7 @@ export default async function V1ExpensesPage({
     eligibleMembers = slotsRes.eligibleMembers;
     slotsConfigured = slotsRes.configured;
     quota = quotaRes;
+    stakeholders = stakeholdersRes;
     contentOptions = contentRes.items.map((c) => ({
       id: c.id,
       code: c.code,
@@ -274,12 +287,14 @@ export default async function V1ExpensesPage({
         initialSlotsConfigured={slotsConfigured}
         initialQuota={quota}
         contentOptions={contentOptions}
+        initialStakeholders={stakeholders}
         initialFilters={{
           view: parsed.view,
           hasExplicitView: parsed.hasExplicitView,
           q: parsed.q,
           status: parsed.status,
           category: parsed.category,
+          payerStakeholderId: parsed.payerStakeholderId,
           pendingMyApproval: parsed.pendingMyApproval,
           archived: parsed.archived,
           sortKey: parsed.sortKey,

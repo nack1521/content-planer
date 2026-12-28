@@ -66,6 +66,7 @@ export default async function V1CalendarPage({
     listCalendarContentRange(guard.scope, {
       startDate: bounds.startDate,
       endDate: bounds.endDate,
+      dateKinds: ["accepted", "shoot", "edit", "publish"],
     }),
     listScopedPillars(guard.scope),
   ]);

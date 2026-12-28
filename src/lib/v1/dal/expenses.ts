@@ -162,9 +162,9 @@ export interface ExpenseDetailDto {
   currentRevisionSlots: ExpenseRevisionSlotDto[];
   approvals: ExpenseApprovalDto[];
   eligibleSlotsForCurrentUser: Array<1 | 2>;
-  eligibleRejectSlotsForCurrentUser?: Array<1 | 2>;
+  eligibleRejectSlotsForCurrentUser: Array<1 | 2>;
   canCurrentUserApprove: boolean;
-  canCurrentUserReject?: boolean;
+  canCurrentUserReject: boolean;
   needsRevisionReset: boolean;
 }
 

@@ -50,6 +50,7 @@ export interface V1ContentDraft {
   publishTimeKnown?: boolean;
   publishTime?: string;
   productReceivedDate?: string;
+  acceptedDate?: string;
   shootDate?: string;
   editDate?: string;
   hook?: string;

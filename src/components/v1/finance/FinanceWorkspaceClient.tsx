@@ -2,7 +2,9 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { TransactionsLedgerPanel } from "@/components/v1/finance/TransactionsLedgerPanel";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import {
@@ -15,6 +17,8 @@ import type {
   FinanceItemDto,
   WorkspaceFinanceSummaryDto,
 } from "@/lib/v1/dal/finances";
+import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
+import type { TransactionListResult } from "@/lib/v1/dal/transactions";
 import {
   createIdempotencyKeyManager,
   type IdempotencyKeyManager,
@@ -52,6 +56,9 @@ interface FinanceWorkspaceClientProps {
   initialSummary: WorkspaceFinanceSummaryDto;
   initialQuota: { usedBytes: number; limitBytes: number };
   contentOptions: Array<{ id: string; code: string; title: string }>;
+  initialTab: "bills" | "transactions";
+  initialStakeholders: StakeholderDto[];
+  initialTransactionsData: TransactionListResult;
   initialFilters: FinanceInitialFilters;
   initialDeepLinkDetail: FinanceDetailDto | null;
   loadError: { code: string; requestId: string } | null;
@@ -116,6 +123,9 @@ export function FinanceWorkspaceClient({
   initialSummary,
   initialQuota,
   contentOptions,
+  initialTab,
+  initialStakeholders,
+  initialTransactionsData,
   initialFilters,
   initialDeepLinkDetail,
   loadError,
@@ -126,6 +136,17 @@ export function FinanceWorkspaceClient({
   const { locale, messages, workspace, flags } = useV1Shell();
 
   const uploadsEnabled = flags.uploads !== false;
+
+  const [activeTab, setActiveTab] = useState<"bills" | "transactions">(
+    initialTab
+  );
+  const [stakeholders, setStakeholders] =
+    useState<StakeholderDto[]>(initialStakeholders);
+  const handleStakeholderCreated = useCallback((created: StakeholderDto) => {
+    setStakeholders((prev) =>
+      prev.some((s) => s.id === created.id) ? prev : [...prev, created]
+    );
+  }, []);
 
   const [items, setItems] = useState<FinanceItemDto[]>(initialItems);
   const [totalCount, setTotalCount] = useState(initialTotalCount);
@@ -192,6 +213,8 @@ export function FinanceWorkspaceClient({
   const [receiptDate, setReceiptDate] = useState(() =>
     getTodayBangkokDateOnly()
   );
+  const [receiptPayerStakeholderId, setReceiptPayerStakeholderId] =
+    useState("");
   const [receiptSlipFileId, setReceiptSlipFileId] = useState<string | null>(
     null
   );
@@ -210,6 +233,11 @@ export function FinanceWorkspaceClient({
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
   const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
+  // T-034: monotonic session token + active finance id ref prevent cross-record upload/finalize races.
+  const drawerSessionTokenRef = useRef(0);
+  const activeFinanceIdRef = useRef<string | null>(
+    initialDeepLinkDetail?.finance.id ?? null
+  );
 
   const getIdempotencyManager = useCallback((): IdempotencyKeyManager => {
     if (!idempotencyRef.current) {
@@ -223,6 +251,7 @@ export function FinanceWorkspaceClient({
     setDefaultReceiptDate(today);
     setReceiptDate(today);
     setReceiptAmountThb("");
+    setReceiptPayerStakeholderId("");
     setReceiptSlipFileId(null);
     setVoidingReceiptId(null);
     setVoidReceiptReason("");
@@ -238,6 +267,7 @@ export function FinanceWorkspaceClient({
   const invoiceUploadId = useId();
   const receiptAmountId = useId();
   const receiptDateId = useId();
+  const receiptPayerId = useId();
   const receiptSlipUploadId = useId();
   const dueFromFilterId = useId();
   const dueToFilterId = useId();
@@ -251,6 +281,7 @@ export function FinanceWorkspaceClient({
     const coreDirty = JSON.stringify(form) !== JSON.stringify(baseline);
     const receiptDraftDirty =
       receiptAmountThb.trim() !== "" ||
+      receiptPayerStakeholderId !== "" ||
       receiptSlipFileId !== null ||
       receiptDate !== defaultReceiptDate ||
       voidReceiptReason.trim() !== "";
@@ -260,6 +291,7 @@ export function FinanceWorkspaceClient({
     form,
     baseline,
     receiptAmountThb,
+    receiptPayerStakeholderId,
     receiptSlipFileId,
     receiptDate,
     defaultReceiptDate,
@@ -295,8 +327,14 @@ export function FinanceWorkspaceClient({
       targetPage?: number;
       detailKey?: string | null;
       viewOverride?: FinanceViewMode;
+      tabOverride?: "bills" | "transactions";
     }) => {
       const next = new URLSearchParams();
+      const targetTab = overrides?.tabOverride ?? activeTab;
+      if (targetTab === "transactions") {
+        next.set("tab", "transactions");
+        return `${pathname}?${next.toString()}`;
+      }
       const targetPage = overrides?.targetPage ?? page;
       const targetView = overrides?.viewOverride ?? viewMode;
       const targetDetail =
@@ -323,6 +361,7 @@ export function FinanceWorkspaceClient({
     },
     [
       pathname,
+      activeTab,
       viewMode,
       search,
       statusFilter,
@@ -336,6 +375,13 @@ export function FinanceWorkspaceClient({
       activeDetailKey,
     ]
   );
+
+  const handleTabChange = (nextTab: "bills" | "transactions") => {
+    setActiveTab(nextTab);
+    router.replace(buildFinanceUrl({ tabOverride: nextTab }), {
+      scroll: false,
+    });
+  };
 
   const fetchFinances = useCallback(
     async (opts?: { targetPage?: number; silent?: boolean }) => {
@@ -430,7 +476,9 @@ export function FinanceWorkspaceClient({
   }, []);
 
   const loadFinanceDetail = useCallback(
-    async (financeId: string) => {
+    async (financeId: string, expectedSessionToken?: number) => {
+      const sessionToken =
+        expectedSessionToken ?? drawerSessionTokenRef.current;
       setDrawerError(null);
       try {
         const res = await fetch(
@@ -441,11 +489,23 @@ export function FinanceWorkspaceClient({
             credentials: "same-origin",
           }
         );
+        if (
+          drawerSessionTokenRef.current !== sessionToken ||
+          activeFinanceIdRef.current !== financeId
+        ) {
+          return;
+        }
         const data = (await res.json().catch(() => null)) as
           | ({ ok: true; requestId?: string } & FinanceDetailDto)
           | { ok?: false; code?: string; requestId?: string }
           | null;
 
+        if (
+          drawerSessionTokenRef.current !== sessionToken ||
+          activeFinanceIdRef.current !== financeId
+        ) {
+          return;
+        }
         if (!res.ok || !data || !("finance" in data)) {
           setDrawerError({
             text: messages.finance.loadError,
@@ -458,6 +518,12 @@ export function FinanceWorkspaceClient({
           receipts: data.receipts,
         });
       } catch {
+        if (
+          drawerSessionTokenRef.current !== sessionToken ||
+          activeFinanceIdRef.current !== financeId
+        ) {
+          return;
+        }
         setDrawerError({ text: messages.finance.loadError, requestId: null });
       }
     },
@@ -503,13 +569,19 @@ export function FinanceWorkspaceClient({
     }
     lastSyncedDetailRef.current = urlDetailParam;
     const timer = window.setTimeout(() => {
+      drawerSessionTokenRef.current += 1;
+      const nextToken = drawerSessionTokenRef.current;
       idempotencyRef.current?.clearAll();
+      setUploadingInvoice(false);
+      setUploadingReceiptSlip(false);
       resetReceiptDraft();
       if (!urlDetailParam) {
+        activeFinanceIdRef.current = null;
         setActiveDetailKey(null);
         return;
       }
       if (urlDetailParam === "new") {
+        activeFinanceIdRef.current = null;
         const blank = buildFinanceBaseline(null);
         setActiveDetail(null);
         setBaseline(blank);
@@ -517,20 +589,25 @@ export function FinanceWorkspaceClient({
         setActiveDetailKey("new");
         return;
       }
+      activeFinanceIdRef.current = urlDetailParam;
       setActiveDetailKey(urlDetailParam);
-      void loadFinanceDetail(urlDetailParam);
+      void loadFinanceDetail(urlDetailParam, nextToken);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [urlDetailParam, loadFinanceDetail, resetReceiptDraft]);
 
   const openCreateDrawer = (triggerEl?: HTMLElement | null) => {
     if (triggerEl) returnFocusRef.current = triggerEl;
+    drawerSessionTokenRef.current += 1;
+    activeFinanceIdRef.current = null;
     const blank = buildFinanceBaseline(null);
     setActiveDetail(null);
     setBaseline(blank);
     setForm(blank);
     setDrawerError(null);
     setInvoiceError(null);
+    setUploadingInvoice(false);
+    setUploadingReceiptSlip(false);
     resetReceiptDraft();
     idempotencyRef.current?.clearAll();
     setActiveDetailKey("new");
@@ -543,12 +620,17 @@ export function FinanceWorkspaceClient({
     triggerEl?: HTMLElement | null
   ) => {
     if (triggerEl) returnFocusRef.current = triggerEl;
+    drawerSessionTokenRef.current += 1;
+    const nextToken = drawerSessionTokenRef.current;
+    activeFinanceIdRef.current = finance.id;
     const snap = buildFinanceBaseline(finance);
     setActiveDetail({ finance, receipts: [] });
     setBaseline(snap);
     setForm(snap);
     setDrawerError(null);
     setInvoiceError(null);
+    setUploadingInvoice(false);
+    setUploadingReceiptSlip(false);
     resetReceiptDraft();
     idempotencyRef.current?.clearAll();
     setActiveDetailKey(finance.id);
@@ -556,13 +638,17 @@ export function FinanceWorkspaceClient({
     router.replace(buildFinanceUrl({ detailKey: finance.id }), {
       scroll: false,
     });
-    void loadFinanceDetail(finance.id);
+    void loadFinanceDetail(finance.id, nextToken);
   };
 
   const closeDrawer = () => {
+    drawerSessionTokenRef.current += 1;
+    activeFinanceIdRef.current = null;
     setActiveDetailKey(null);
     setDrawerError(null);
     setInvoiceError(null);
+    setUploadingInvoice(false);
+    setUploadingReceiptSlip(false);
     resetReceiptDraft();
     idempotencyRef.current?.clearAll();
     lastSyncedDetailRef.current = null;
@@ -660,12 +746,15 @@ export function FinanceWorkspaceClient({
         }
         getIdempotencyManager().clear("finance:create");
         const createdId = data.finance.id;
+        drawerSessionTokenRef.current += 1;
+        const nextToken = drawerSessionTokenRef.current;
+        activeFinanceIdRef.current = createdId;
         setActiveDetailKey(createdId);
         lastSyncedDetailRef.current = createdId;
         router.replace(buildFinanceUrl({ detailKey: createdId }), {
           scroll: false,
         });
-        await loadFinanceDetail(createdId);
+        await loadFinanceDetail(createdId, nextToken);
         await fetchFinances({ silent: true });
       } else {
         const res = await fetch(
@@ -721,9 +810,10 @@ export function FinanceWorkspaceClient({
   const uploadPrivateFinanceFile = useCallback(
     async (
       file: File,
-      purpose: "invoice" | "receive"
+      purpose: "invoice" | "receive",
+      targetFinanceId: string
     ): Promise<{ fileId: string } | { error: string; requestId: string | null }> => {
-      if (!activeFinance) {
+      if (!targetFinanceId) {
         return { error: messages.app.genericError, requestId: null };
       }
       if (file.size <= 0 || file.size > MAX_FILE_SIZE_BYTES) {
@@ -738,7 +828,7 @@ export function FinanceWorkspaceClient({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             purpose,
-            targetId: activeFinance.id,
+            targetId: targetFinanceId,
             originalName:
               file.name || (purpose === "invoice" ? "invoice.pdf" : "receipt.jpg"),
             declaredMime:
@@ -813,7 +903,7 @@ export function FinanceWorkspaceClient({
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            targetId: activeFinance.id,
+            targetId: targetFinanceId,
             attachToTarget: false,
           }),
         }
@@ -837,31 +927,50 @@ export function FinanceWorkspaceClient({
 
       return { fileId: finData.file.id };
     },
-    [activeFinance, workspace.id, messages]
+    [workspace.id, messages]
   );
 
   const handleInvoiceUpload = async (file: File) => {
     if (!activeFinance || !uploadsEnabled || uploadingInvoice) return;
+    const targetFinanceId = activeFinance.id;
+    const targetVersion = activeFinance.version;
+    const sessionToken = drawerSessionTokenRef.current;
     setUploadingInvoice(true);
     setInvoiceError(null);
     try {
-      const uploaded = await uploadPrivateFinanceFile(file, "invoice");
+      const uploaded = await uploadPrivateFinanceFile(
+        file,
+        "invoice",
+        targetFinanceId
+      );
+      if (
+        drawerSessionTokenRef.current !== sessionToken ||
+        activeFinanceIdRef.current !== targetFinanceId
+      ) {
+        return;
+      }
       if ("error" in uploaded) {
         setInvoiceError({ text: uploaded.error, requestId: uploaded.requestId });
         return;
       }
       const patchRes = await fetch(
-        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/finances/${encodeURIComponent(activeFinance.id)}`,
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/finances/${encodeURIComponent(targetFinanceId)}`,
         {
           method: "PATCH",
           credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             invoiceFileId: uploaded.fileId,
-            expectedVersion: activeFinance.version,
+            expectedVersion: targetVersion,
           }),
         }
       );
+      if (
+        drawerSessionTokenRef.current !== sessionToken ||
+        activeFinanceIdRef.current !== targetFinanceId
+      ) {
+        return;
+      }
       const patchData = (await patchRes.json().catch(() => null)) as
         | ({
             ok?: boolean;
@@ -869,6 +978,12 @@ export function FinanceWorkspaceClient({
             requestId?: string;
           } & Partial<FinanceDetailDto>)
         | null;
+      if (
+        drawerSessionTokenRef.current !== sessionToken ||
+        activeFinanceIdRef.current !== targetFinanceId
+      ) {
+        return;
+      }
       if (!patchRes.ok || !patchData?.finance || !patchData.receipts) {
         setInvoiceError({
           text: patchData?.message || messages.app.genericError,
@@ -882,28 +997,54 @@ export function FinanceWorkspaceClient({
       });
       await fetchFinances({ silent: true });
     } catch {
-      setInvoiceError({ text: messages.app.genericError, requestId: null });
+      if (
+        drawerSessionTokenRef.current === sessionToken &&
+        activeFinanceIdRef.current === targetFinanceId
+      ) {
+        setInvoiceError({ text: messages.app.genericError, requestId: null });
+      }
     } finally {
-      setUploadingInvoice(false);
+      if (drawerSessionTokenRef.current === sessionToken) {
+        setUploadingInvoice(false);
+      }
       if (invoiceInputRef.current) invoiceInputRef.current.value = "";
     }
   };
 
   const handleReceiptSlipUpload = async (file: File) => {
     if (!activeFinance || !uploadsEnabled || uploadingReceiptSlip) return;
+    const targetFinanceId = activeFinance.id;
+    const sessionToken = drawerSessionTokenRef.current;
     setUploadingReceiptSlip(true);
     setReceiptError(null);
     try {
-      const uploaded = await uploadPrivateFinanceFile(file, "receive");
+      const uploaded = await uploadPrivateFinanceFile(
+        file,
+        "receive",
+        targetFinanceId
+      );
+      if (
+        drawerSessionTokenRef.current !== sessionToken ||
+        activeFinanceIdRef.current !== targetFinanceId
+      ) {
+        return;
+      }
       if ("error" in uploaded) {
         setReceiptError({ text: uploaded.error, requestId: uploaded.requestId });
         return;
       }
       setReceiptSlipFileId(uploaded.fileId);
     } catch {
-      setReceiptError({ text: messages.app.genericError, requestId: null });
+      if (
+        drawerSessionTokenRef.current === sessionToken &&
+        activeFinanceIdRef.current === targetFinanceId
+      ) {
+        setReceiptError({ text: messages.app.genericError, requestId: null });
+      }
     } finally {
-      setUploadingReceiptSlip(false);
+      if (drawerSessionTokenRef.current === sessionToken) {
+        setUploadingReceiptSlip(false);
+      }
       if (receiptSlipInputRef.current) receiptSlipInputRef.current.value = "";
     }
   };
@@ -956,6 +1097,7 @@ export function FinanceWorkspaceClient({
       amountSatang,
       receivedDate: receiptDate,
       receiveFileId: receiptSlipFileId,
+      payerStakeholderId: receiptPayerStakeholderId.trim() || null,
     };
     const idempotencyKey = getIdempotencyManager().getOrCreateKey(
       receiptScope,
@@ -1131,20 +1273,64 @@ export function FinanceWorkspaceClient({
           <h1 className="text-2xl leading-8 font-semibold tracking-tight text-[var(--v1-text)]">
             {messages.finance.title}
           </h1>
-          <span className="v1-tabular text-sm text-[var(--v1-text-muted)]">
-            {totalCount} {messages.finance.countLabel}
-          </span>
+          {activeTab === "bills" && (
+            <span className="v1-tabular text-sm text-[var(--v1-text-muted)]">
+              {totalCount} {messages.finance.countLabel}
+            </span>
+          )}
         </div>
 
-        <button
-          type="button"
-          data-v1-new-finance-btn="true"
-          onClick={(event) => openCreateDrawer(event.currentTarget)}
-          className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] transition-colors hover:bg-[var(--v1-accent-hover)] active:bg-[var(--v1-accent-active)]"
-        >
-          {messages.finance.newFinanceButton}
-        </button>
+        {activeTab === "bills" && (
+          <button
+            type="button"
+            data-v1-new-finance-btn="true"
+            onClick={(event) => openCreateDrawer(event.currentTarget)}
+            className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] transition-colors hover:bg-[var(--v1-accent-hover)] active:bg-[var(--v1-accent-active)]"
+          >
+            {messages.finance.newFinanceButton}
+          </button>
+        )}
       </div>
+
+      {/* Finance tabs: Bills & Receipts vs Transactions & Payers */}
+      <div
+        role="tablist"
+        aria-label={messages.finance.title}
+        className="flex flex-wrap gap-1 border-b border-[var(--v1-border)] pb-2"
+      >
+        {(["bills", "transactions"] as const).map((tab) => {
+          const selected = activeTab === tab;
+          return (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              data-v1-finance-tab={tab}
+              onClick={() => handleTabChange(tab)}
+              className={`inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] border px-4 text-sm font-medium transition-colors ${
+                selected
+                  ? "border-[var(--v1-border-control)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
+                  : "border-transparent text-[var(--v1-text-muted)] hover:bg-[var(--v1-hover-surface)] hover:text-[var(--v1-text)]"
+              }`}
+            >
+              {tab === "bills"
+                ? messages.finance.tabBills
+                : messages.finance.tabTransactions}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === "transactions" ? (
+        <TransactionsLedgerPanel
+          initialData={initialTransactionsData}
+          stakeholders={stakeholders}
+          contentOptions={contentOptions}
+          onStakeholderCreated={handleStakeholderCreated}
+        />
+      ) : (
+        <>
 
       {/* Workspace Summary Strip */}
       <section
@@ -1187,14 +1373,14 @@ export function FinanceWorkspaceClient({
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder={messages.finance.searchPlaceholder}
-          className="min-h-[44px] min-w-0 flex-1 basis-52 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 text-sm text-[var(--v1-text)] placeholder:text-[var(--v1-text-muted)]"
+          className="v1-input min-w-0 flex-1 basis-52"
         />
 
         <select
           aria-label={messages.finance.filterStatus}
           value={statusFilter}
           onChange={(event) => setStatusFilter(event.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="">
             {messages.finance.filterStatus}: {messages.app.all}
@@ -1219,7 +1405,7 @@ export function FinanceWorkspaceClient({
               type="date"
               value={dueFromFilter}
               onChange={(event) => setDueFromFilter(event.target.value)}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input"
             />
           </div>
 
@@ -1235,7 +1421,7 @@ export function FinanceWorkspaceClient({
               type="date"
               value={dueToFilter}
               onChange={(event) => setDueToFilter(event.target.value)}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input"
             />
           </div>
 
@@ -1251,7 +1437,7 @@ export function FinanceWorkspaceClient({
               type="date"
               value={receivedFromFilter}
               onChange={(event) => setReceivedFromFilter(event.target.value)}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input"
             />
           </div>
 
@@ -1267,7 +1453,7 @@ export function FinanceWorkspaceClient({
               type="date"
               value={receivedToFilter}
               onChange={(event) => setReceivedToFilter(event.target.value)}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input"
             />
           </div>
         </div>
@@ -1278,7 +1464,7 @@ export function FinanceWorkspaceClient({
           onChange={(event) =>
             setArchivedFilter(event.target.value as "active" | "archived" | "all")
           }
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="active">{messages.planner.archivedActive}</option>
           <option value="archived">{messages.planner.archivedOnly}</option>
@@ -1289,7 +1475,7 @@ export function FinanceWorkspaceClient({
           aria-label={messages.finance.sortBy}
           value={sortKey}
           onChange={(event) => setSortKey(event.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="due_date:asc">{messages.finance.sortDueAsc}</option>
           <option value="created_at:desc">{messages.finance.sortCreatedDesc}</option>
@@ -1604,12 +1790,13 @@ export function FinanceWorkspaceClient({
         onDiscardAndClose={closeDrawer}
         returnFocusToRef={returnFocusRef}
         messages={messages}
-        footer={
+        footer={({ requestClose }) => (
           <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
-              onClick={closeDrawer}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-4 text-sm font-medium text-[var(--v1-text)]"
+              data-v1-finance-cancel-btn="true"
+              onClick={requestClose}
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-4 text-sm font-medium text-[var(--v1-text)]"
             >
               {messages.app.cancel}
             </button>
@@ -1618,12 +1805,12 @@ export function FinanceWorkspaceClient({
               disabled={mutating}
               data-v1-finance-save-btn="true"
               onClick={() => void handleSaveFinance()}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-50"
+              className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-50"
             >
               {mutating ? messages.app.saving : messages.app.save}
             </button>
           </div>
-        }
+        )}
       >
         <div className="space-y-5">
           {drawerError && (
@@ -1657,7 +1844,7 @@ export function FinanceWorkspaceClient({
                   onChange={(e) =>
                     setForm((prev) => ({ ...prev, contentId: e.target.value }))
                   }
-                  className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                  className="v1-select w-full"
                 >
                   <option value="">
                     {messages.finance.selectContentPlaceholder}
@@ -1688,7 +1875,7 @@ export function FinanceWorkspaceClient({
                     setForm((prev) => ({ ...prev, feeThb: e.target.value }))
                   }
                   placeholder="0"
-                  className="v1-tabular min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 text-right text-sm text-[var(--v1-text)]"
+                  className="v1-input v1-tabular w-full text-right"
                 />
               </div>
 
@@ -1711,7 +1898,7 @@ export function FinanceWorkspaceClient({
                     }))
                   }
                   placeholder="0"
-                  className="v1-tabular min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 text-right text-sm text-[var(--v1-text)]"
+                  className="v1-input v1-tabular w-full text-right"
                 />
               </div>
             </div>
@@ -1735,7 +1922,7 @@ export function FinanceWorkspaceClient({
                         : 300) as WithholdingBps,
                     }))
                   }
-                  className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                  className="v1-select w-full"
                 >
                   <option value="300">{messages.finance.withholding3}</option>
                   <option value="0">{messages.finance.withholding0}</option>
@@ -1761,7 +1948,7 @@ export function FinanceWorkspaceClient({
                       withholdingBase: e.target.value as WithholdingBase,
                     }))
                   }
-                  className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                  className="v1-select w-full"
                 >
                   <option value="fee">{messages.finance.baseFeeOnly}</option>
                   <option value="fee_and_commission">
@@ -1785,7 +1972,7 @@ export function FinanceWorkspaceClient({
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, dueDate: e.target.value }))
                 }
-                className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-input w-full"
               />
             </div>
           </div>
@@ -2065,6 +2252,9 @@ export function FinanceWorkspaceClient({
                             </span>
                             <span className="ml-2 text-xs text-[var(--v1-text-muted)]">
                               {rec.receivedDate} · {rec.recordedByName}
+                              {rec.payerNameSnapshot
+                                ? ` · ${rec.payerNameSnapshot}`
+                                : ""}
                             </span>
                           </div>
                           {isVoided && (
@@ -2118,7 +2308,7 @@ export function FinanceWorkspaceClient({
                               placeholder={
                                 messages.finance.receiptVoidReasonPlaceholder
                               }
-                              className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 text-sm text-[var(--v1-text)]"
+                              className="v1-input w-full"
                             />
                             <div className="flex gap-2">
                               <button
@@ -2171,7 +2361,7 @@ export function FinanceWorkspaceClient({
                         placeholder={satangToThbInput(
                           activeFinance.outstandingSatang
                         )}
-                        className="v1-tabular min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 text-right text-sm text-[var(--v1-text)]"
+                        className="v1-input v1-tabular w-full text-right"
                       />
                     </div>
                     <div>
@@ -2186,10 +2376,20 @@ export function FinanceWorkspaceClient({
                         type="date"
                         value={receiptDate}
                         onChange={(e) => setReceiptDate(e.target.value)}
-                        className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                        className="v1-input w-full"
                       />
                     </div>
                   </div>
+
+                  <StakeholderQuickSelect
+                    id={receiptPayerId}
+                    label={messages.finance.receiptPayerLabel}
+                    noneLabel={messages.finance.receiptPayerNone}
+                    value={receiptPayerStakeholderId}
+                    stakeholders={stakeholders}
+                    onChange={setReceiptPayerStakeholderId}
+                    onStakeholderCreated={handleStakeholderCreated}
+                  />
 
                   {uploadsEnabled && (
                     <div className="flex flex-wrap items-center gap-2">
@@ -2238,6 +2438,8 @@ export function FinanceWorkspaceClient({
           )}
         </div>
       </V1DetailDrawer>
+        </>
+      )}
     </div>
   );
 }

@@ -823,14 +823,14 @@ export function ItemsWorkspaceClient({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={messages.items.searchPlaceholder}
-          className="min-h-[44px] min-w-0 flex-1 basis-[220px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] placeholder:text-[var(--v1-text-muted)]"
+          className="v1-input min-w-0 flex-1 basis-[220px]"
         />
 
         <select
           aria-label={messages.items.filterStatus}
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="">
             {messages.items.filterStatus}: {messages.app.all}
@@ -849,7 +849,7 @@ export function ItemsWorkspaceClient({
             onChange={(e) =>
               setArchivedFilter(e.target.value as "active" | "archived" | "all")
             }
-            className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            className="v1-select"
           >
             <option value="active">{messages.planner.archivedActive}</option>
             <option value="archived">{messages.planner.archivedOnly}</option>
@@ -861,7 +861,7 @@ export function ItemsWorkspaceClient({
           aria-label={messages.items.sortBy}
           value={sortKey}
           onChange={(e) => setSortKey(e.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="created_at:desc">{messages.items.sortCreatedDesc}</option>
           <option value="name:asc">{messages.items.sortNameAsc}</option>
@@ -1273,7 +1273,7 @@ export function ItemsWorkspaceClient({
               value={form.name}
               onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
               placeholder={messages.items.namePlaceholder}
-              className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-base text-[var(--v1-text)] disabled:opacity-60"
+              className="v1-input mt-1 w-full"
             />
           </div>
 
@@ -1294,7 +1294,7 @@ export function ItemsWorkspaceClient({
                   setForm((f) => ({ ...f, brand: e.target.value }))
                 }
                 placeholder={messages.items.brandPlaceholder}
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                className="v1-input mt-1 w-full"
               />
             </div>
 
@@ -1315,7 +1315,7 @@ export function ItemsWorkspaceClient({
                     status: e.target.value as ItemStatus,
                   }))
                 }
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                className="v1-select mt-1 w-full"
               >
                 {ITEM_STATUSES.map((st) => (
                   <option key={st} value={st}>
@@ -1342,7 +1342,7 @@ export function ItemsWorkspaceClient({
                 setForm((f) => ({ ...f, productUrl: e.target.value }))
               }
               placeholder="https://..."
-              className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+              className="v1-input mt-1 w-full"
             />
           </div>
 
@@ -1361,7 +1361,7 @@ export function ItemsWorkspaceClient({
                 onChange={(e) =>
                   setForm((f) => ({ ...f, ownerUserId: e.target.value }))
                 }
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                className="v1-select mt-1 w-full"
               >
                 <option value="">{messages.app.none}</option>
                 {members.map((m) => (
@@ -1388,7 +1388,7 @@ export function ItemsWorkspaceClient({
               onChange={(e) =>
                 setForm((f) => ({ ...f, hashtagsText: e.target.value }))
               }
-              className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+              className="v1-input mt-1 w-full"
             />
           </div>
         </div>

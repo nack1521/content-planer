@@ -25,6 +25,7 @@ import {
   type ContentLinkType,
 } from "@/lib/v1/dal/validation";
 import type { ContentPillarDto } from "@/lib/v1/dal/workspace-settings";
+import { getTimelineSequenceWarnings } from "@/lib/v1/ui/dates";
 
 type DrawerTab =
   | "overview"
@@ -72,6 +73,7 @@ function buildBaseline(
     pillarId: item?.pillarId ?? "",
     progress: item?.progress ?? 0,
     status: item?.status ?? defaultStatus ?? (defaultPublishDate ? "scheduled" : "idea"),
+    acceptedDate: item?.acceptedDate ?? "",
     publishDate: item?.publishDate ?? defaultPublishDate ?? "",
     publishTimeKnown: item?.publishTimeKnown ?? false,
     publishTime:
@@ -109,6 +111,7 @@ function normalizeDraftForDiff(draft: V1ContentDraft): string {
     pillarId: draft.pillarId ?? "",
     progress: draft.progress ?? 0,
     status: draft.status,
+    acceptedDate: draft.acceptedDate ?? "",
     publishDate: draft.publishDate,
     publishTimeKnown: Boolean(draft.publishTimeKnown),
     publishTime: draft.publishTime ?? "",
@@ -158,6 +161,7 @@ export function ContentDetailDrawer({
   const contentTypeId = useId();
   const mediaKindId = useId();
   const progressId = useId();
+  const acceptedDateId = useId();
   const publishDateId = useId();
   const publishTimeId = useId();
   const shootDateId = useId();
@@ -558,6 +562,7 @@ export function ContentDetailDrawer({
             pillarId: form.pillarId || null,
             status: form.status,
             progress: Number(form.progress ?? 0),
+            acceptedDate: form.acceptedDate || null,
             publishDate: form.publishDate || null,
             publishTimeKnown,
             publishAt: publishTimeKnown ? publishAt : null,
@@ -878,6 +883,17 @@ export function ContentDetailDrawer({
     }
   };
 
+  const timelineWarnings = useMemo(
+    () =>
+      getTimelineSequenceWarnings({
+        acceptedDate: form.acceptedDate,
+        shootDate: form.shootDate,
+        editDate: form.editDate,
+        publishDate: form.publishDate,
+      }),
+    [form.acceptedDate, form.shootDate, form.editDate, form.publishDate]
+  );
+
   const statusChoices = isKol ? KOL_EDITABLE_CONTENT_STATUSES : CONTENT_STATUSES;
   const drawerTitle = isCreate
     ? messages.drawer.newDraftTitle
@@ -1059,7 +1075,7 @@ export function ContentDetailDrawer({
                 value={form.title}
                 onChange={(e) => patchForm({ title: e.target.value })}
                 placeholder={messages.drawer.titlePlaceholder}
-                className="mt-1 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-base text-[var(--v1-text)] disabled:opacity-60"
+                className="v1-input mt-1 block w-full"
               />
             </div>
 
@@ -1077,7 +1093,7 @@ export function ContentDetailDrawer({
                     disabled={isReadOnly}
                     value={form.status}
                     onChange={(e) => patchForm({ status: e.target.value })}
-                    className="min-h-[44px] min-w-0 flex-1 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                    className="v1-select min-w-0 flex-1"
                   >
                     {statusChoices.map((st) => (
                       <option key={st} value={st}>
@@ -1101,7 +1117,7 @@ export function ContentDetailDrawer({
                   disabled={isReadOnly || isKol}
                   value={form.pillarId ?? ""}
                   onChange={(e) => patchForm({ pillarId: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                  className="v1-select mt-1 w-full"
                 >
                   <option value="">{messages.app.none}</option>
                   {pillars.map((p) => (
@@ -1127,7 +1143,7 @@ export function ContentDetailDrawer({
                       disabled={isReadOnly || isKol}
                       aria-pressed={checked}
                       onClick={() => togglePlatform(pl)}
-                      className={`inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium transition-colors ${
+                      className={`inline-flex min-h-[44px] cursor-pointer items-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium transition-colors ${
                         checked
                           ? "border-[var(--v1-accent)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
                           : "border-[var(--v1-border-control)] bg-[var(--v1-surface)] text-[var(--v1-text-muted)]"
@@ -1140,15 +1156,92 @@ export function ContentDetailDrawer({
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <label
-                  htmlFor={publishDateId}
-                  className="block text-sm font-medium text-[var(--v1-text)]"
-                >
-                  {messages.drawer.publishDateLabel}
-                </label>
-                <div className="mt-1 flex items-center gap-2">
+            {/* 4-Step Timeline Block */}
+            <section
+              data-v1-content-timeline="true"
+              className="space-y-3 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-bg)] p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[var(--v1-text)]">
+                  {messages.drawer.timelineTitle}
+                </h3>
+                {form.publishDate && !isReadOnly && !isKol && (
+                  <button
+                    type="button"
+                    data-v1-clear-publish-date="true"
+                    onClick={() =>
+                      patchForm({
+                        publishDate: "",
+                        publishTimeKnown: false,
+                        publishTime: "",
+                        ...(form.status === "scheduled"
+                          ? { status: "editing" }
+                          : {}),
+                      })
+                    }
+                    className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+                  >
+                    {messages.drawer.clearPublishDate}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor={acceptedDateId}
+                    className="block text-xs font-medium text-[var(--v1-text)]"
+                  >
+                    {messages.drawer.acceptedDateLabel}
+                  </label>
+                  <input
+                    id={acceptedDateId}
+                    type="date"
+                    disabled={isReadOnly || isKol}
+                    value={form.acceptedDate ?? ""}
+                    onChange={(e) => patchForm({ acceptedDate: e.target.value })}
+                    className="v1-input mt-1 w-full"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={shootDateId}
+                    className="block text-xs font-medium text-[var(--v1-text)]"
+                  >
+                    {messages.drawer.shootDateLabel}
+                  </label>
+                  <input
+                    id={shootDateId}
+                    type="date"
+                    disabled={isReadOnly || isKol}
+                    value={form.shootDate ?? ""}
+                    onChange={(e) => patchForm({ shootDate: e.target.value })}
+                    className="v1-input mt-1 w-full"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={editDateId}
+                    className="block text-xs font-medium text-[var(--v1-text)]"
+                  >
+                    {messages.drawer.editDateLabel}
+                  </label>
+                  <input
+                    id={editDateId}
+                    type="date"
+                    disabled={isReadOnly || isKol}
+                    value={form.editDate ?? ""}
+                    onChange={(e) => patchForm({ editDate: e.target.value })}
+                    className="v1-input mt-1 w-full"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor={publishDateId}
+                    className="block text-xs font-medium text-[var(--v1-text)]"
+                  >
+                    {messages.drawer.publishShortLabel}
+                  </label>
                   <input
                     id={publishDateId}
                     type="date"
@@ -1162,32 +1255,35 @@ export function ContentDetailDrawer({
                           : {}),
                       })
                     }
-                    className="min-h-[44px] min-w-0 flex-1 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                    className="v1-input mt-1 w-full"
                   />
-                  {form.publishDate && !isReadOnly && !isKol && (
-                    <button
-                      type="button"
-                      data-v1-clear-publish-date="true"
-                      onClick={() =>
-                        patchForm({
-                          publishDate: "",
-                          publishTimeKnown: false,
-                          publishTime: "",
-                          ...(form.status === "scheduled"
-                            ? { status: "editing" }
-                            : {}),
-                        })
-                      }
-                      className="inline-flex min-h-[44px] shrink-0 items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
-                    >
-                      {messages.drawer.clearPublishDate}
-                    </button>
-                  )}
                 </div>
               </div>
 
-              <div>
-                <label className="flex min-h-[24px] items-center gap-2 text-sm font-medium text-[var(--v1-text)]">
+              {timelineWarnings.length > 0 && (
+                <div
+                  role="status"
+                  data-v1-timeline-warning="true"
+                  className="flex items-start gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-warning-border)] bg-[var(--v1-warning-bg)] px-3 py-2 text-xs text-[var(--v1-warning)]"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 20 20"
+                    fill="currentColor"
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                  >
+                    <path
+                      fillRule="evenodd"
+                      d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 6a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 6zm0 9a1 1 0 100-2 1 1 0 000 2z"
+                      clipRule="evenodd"
+                    />
+                  </svg>
+                  <span>{messages.drawer.timelineOrderWarning}</span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-sm font-medium text-[var(--v1-text)]">
                   <input
                     type="checkbox"
                     disabled={isReadOnly || isKol || !form.publishDate}
@@ -1212,11 +1308,11 @@ export function ContentDetailDrawer({
                     aria-label={messages.drawer.publishTimeLabel}
                     value={form.publishTime || "09:00"}
                     onChange={(e) => patchForm({ publishTime: e.target.value })}
-                    className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                    className="v1-input w-40"
                   />
                 )}
               </div>
-            </div>
+            </section>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <div>
@@ -1231,7 +1327,7 @@ export function ContentDetailDrawer({
                   disabled={isReadOnly || isKol}
                   value={form.format ?? ""}
                   onChange={(e) => patchForm({ format: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                  className="v1-select mt-1 w-full"
                 >
                   <option value="">{messages.app.none}</option>
                   {CONTENT_FORMATS.map((f) => (
@@ -1254,7 +1350,7 @@ export function ContentDetailDrawer({
                   disabled={isReadOnly || isKol}
                   value={form.goal ?? ""}
                   onChange={(e) => patchForm({ goal: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                  className="v1-select mt-1 w-full"
                 >
                   <option value="">{messages.app.none}</option>
                   {CONTENT_GOALS.map((g) => (
@@ -1277,7 +1373,7 @@ export function ContentDetailDrawer({
                   disabled={isReadOnly || isKol}
                   value={form.contentType ?? "other"}
                   onChange={(e) => patchForm({ contentType: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                  className="v1-select mt-1 w-full"
                 >
                   {CONTENT_TYPES.map((ct) => (
                     <option key={ct} value={ct}>
@@ -1299,7 +1395,7 @@ export function ContentDetailDrawer({
                   disabled={isReadOnly || isKol}
                   value={form.mediaKind ?? "video"}
                   onChange={(e) => patchForm({ mediaKind: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                  className="v1-select mt-1 w-full"
                 >
                   {MEDIA_KINDS.map((mk) => (
                     <option key={mk} value={mk}>
@@ -1323,7 +1419,7 @@ export function ContentDetailDrawer({
                 disabled={isReadOnly || isKol}
                 value={form.objective ?? ""}
                 onChange={(e) => patchForm({ objective: e.target.value })}
-                className="mt-1 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                className="v1-input mt-1 block w-full"
               />
             </div>
 
@@ -1351,7 +1447,7 @@ export function ContentDetailDrawer({
 
         {tab === "production" && (
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label
                   htmlFor={prodReceivedId}
@@ -1367,67 +1463,35 @@ export function ContentDetailDrawer({
                   onChange={(e) =>
                     patchForm({ productReceivedDate: e.target.value })
                   }
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                  className="v1-input mt-1 w-full"
                 />
               </div>
-              <div>
-                <label
-                  htmlFor={shootDateId}
-                  className="block text-xs font-medium text-[var(--v1-text)]"
-                >
-                  {messages.drawer.shootDateLabel}
-                </label>
-                <input
-                  id={shootDateId}
-                  type="date"
-                  disabled={isReadOnly || isKol}
-                  value={form.shootDate ?? ""}
-                  onChange={(e) => patchForm({ shootDate: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)] disabled:opacity-60"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor={editDateId}
-                  className="block text-xs font-medium text-[var(--v1-text)]"
-                >
-                  {messages.drawer.editDateLabel}
-                </label>
-                <input
-                  id={editDateId}
-                  type="date"
-                  disabled={isReadOnly || isKol}
-                  value={form.editDate ?? ""}
-                  onChange={(e) => patchForm({ editDate: e.target.value })}
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)] disabled:opacity-60"
-                />
-              </div>
-            </div>
 
-            <div>
-              <label
-                htmlFor={progressId}
-                className="block text-sm font-medium text-[var(--v1-text)]"
-              >
-                {messages.drawer.progressLabel}
-              </label>
-              <input
-                id={progressId}
-                type="number"
-                min={0}
-                max={100}
-                disabled={isReadOnly}
-                value={form.progress ?? 0}
-                onChange={(e) =>
-                  patchForm({
-                    progress: Math.min(
-                      100,
-                      Math.max(0, Number(e.target.value) || 0)
-                    ),
-                  })
-                }
-                className="mt-1 min-h-[44px] w-32 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
-              />
+              <div>
+                <label
+                  htmlFor={progressId}
+                  className="block text-xs font-medium text-[var(--v1-text)]"
+                >
+                  {messages.drawer.progressLabel}
+                </label>
+                <input
+                  id={progressId}
+                  type="number"
+                  min={0}
+                  max={100}
+                  disabled={isReadOnly}
+                  value={form.progress ?? 0}
+                  onChange={(e) =>
+                    patchForm({
+                      progress: Math.min(
+                        100,
+                        Math.max(0, Number(e.target.value) || 0)
+                      ),
+                    })
+                  }
+                  className="v1-input v1-tabular mt-1 w-32"
+                />
+              </div>
             </div>
 
             <div>
@@ -1496,7 +1560,7 @@ export function ContentDetailDrawer({
                 disabled={isReadOnly}
                 value={form.cta ?? ""}
                 onChange={(e) => patchForm({ cta: e.target.value })}
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                className="v1-input mt-1 w-full"
               />
             </div>
 
@@ -1513,7 +1577,7 @@ export function ContentDetailDrawer({
                 disabled={isReadOnly}
                 value={form.hashtagsText ?? ""}
                 onChange={(e) => patchForm({ hashtagsText: e.target.value })}
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                className="v1-input mt-1 w-full"
               />
             </div>
           </div>
@@ -1568,7 +1632,7 @@ export function ContentDetailDrawer({
                     onChange={(e) =>
                       setNewLinkType(e.target.value as ContentLinkType)
                     }
-                    className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+                    className="v1-select w-full"
                   >
                     {CONTENT_LINK_TYPES.map((lt) => (
                       <option key={lt} value={lt}>
@@ -1580,7 +1644,7 @@ export function ContentDetailDrawer({
                     aria-label={messages.drawer.platformsLabel}
                     value={newLinkPlatform}
                     onChange={(e) => setNewLinkPlatform(e.target.value)}
-                    className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+                    className="v1-select w-full"
                   >
                     <option value="">{messages.app.none}</option>
                     {V1_PLATFORMS.map((pl) => (
@@ -1596,7 +1660,7 @@ export function ContentDetailDrawer({
                   onChange={(e) => setNewLinkUrl(e.target.value)}
                   placeholder="https://..."
                   aria-label={messages.drawer.linkUrlLabel}
-                  className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                  className="v1-input w-full"
                 />
                 <input
                   type="text"
@@ -1604,7 +1668,7 @@ export function ContentDetailDrawer({
                   onChange={(e) => setNewLinkLabel(e.target.value)}
                   placeholder={messages.drawer.linkLabelField}
                   aria-label={messages.drawer.linkLabelField}
-                  className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                  className="v1-input w-full"
                 />
                 <button
                   type="button"
@@ -1683,7 +1747,7 @@ export function ContentDetailDrawer({
                         }}
                         placeholder="https://..."
                         data-v1-submission-url="true"
-                        className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                        className="v1-input mt-1 w-full"
                       />
                     </div>
                     <div>
@@ -1969,7 +2033,7 @@ export function ContentDetailDrawer({
                         placeholder={
                           messages.drawer.linkedItemsSearchPlaceholder
                         }
-                        className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                        className="v1-input w-full"
                       />
                     </div>
 
@@ -1981,7 +2045,7 @@ export function ContentDetailDrawer({
                           setSelectedAttachItemId(e.target.value)
                         }
                         data-v1-attach-item-select="true"
-                        className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+                        className="v1-select w-full"
                       >
                         <option value="">{messages.app.none}</option>
                         {itemCandidates.map((cand) => (
@@ -2005,7 +2069,7 @@ export function ContentDetailDrawer({
                           max={10000}
                           value={attachQuantity}
                           onChange={(e) => setAttachQuantity(e.target.value)}
-                          className="v1-tabular min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                          className="v1-input v1-tabular w-full"
                         />
                       </div>
                     </div>

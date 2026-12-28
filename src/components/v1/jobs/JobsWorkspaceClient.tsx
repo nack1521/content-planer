@@ -24,6 +24,7 @@ import type { JobAssignmentDto, JobDetailDto } from "@/lib/v1/dal/jobs";
 import type { TemplateDto } from "@/lib/v1/dal/views-templates";
 import type { WorkspaceMemberItemDto } from "@/lib/v1/dal/workspace-settings";
 import { buildWorkspacePath } from "@/lib/v1/i18n";
+import { getTimelineSequenceWarnings } from "@/lib/v1/ui/dates";
 
 type JobsViewMode = "table" | "card" | "kanban";
 type DrawerTab = "overview" | "assignments" | "deliverables";
@@ -58,6 +59,10 @@ interface JobFormState {
   clipCount: string;
   postCount: string;
   deadlineDate: string;
+  acceptedDate: string;
+  shootDate: string;
+  editDate: string;
+  publishDate: string;
   budgetBaht: string;
   briefUrl: string;
   location: string;
@@ -137,6 +142,10 @@ function buildJobBaseline(
       clipCount: "0",
       postCount: "0",
       deadlineDate: "",
+      acceptedDate: "",
+      shootDate: "",
+      editDate: "",
+      publishDate: "",
       budgetBaht: "0",
       briefUrl: "",
       location: "",
@@ -157,6 +166,10 @@ function buildJobBaseline(
     clipCount: String(job.clipCount),
     postCount: String(job.postCount),
     deadlineDate: job.deadlineDate ?? "",
+    acceptedDate: job.acceptedDate ?? "",
+    shootDate: job.shootDate ?? "",
+    editDate: job.editDate ?? "",
+    publishDate: job.publishDate ?? "",
     budgetBaht: staff ? satangToBahtInput(staff.budgetSatang) : "0",
     briefUrl: job.briefUrl ?? "",
     location: job.location ?? "",
@@ -259,6 +272,10 @@ export function JobsWorkspaceClient({
   const brandInputId = useId();
   const modeInputId = useId();
   const deadlineInputId = useId();
+  const acceptedDateInputId = useId();
+  const shootDateInputId = useId();
+  const editDateInputId = useId();
+  const publishDateInputId = useId();
   const clipInputId = useId();
   const postInputId = useId();
   const budgetInputId = useId();
@@ -598,6 +615,10 @@ export function JobsWorkspaceClient({
         clipCount: clipNum,
         postCount: postNum,
         deadlineDate: form.deadlineDate || null,
+        acceptedDate: form.acceptedDate || null,
+        shootDate: form.shootDate || null,
+        editDate: form.editDate || null,
+        publishDate: form.publishDate || null,
         briefUrl: form.briefUrl.trim() || null,
         location: form.location.trim() || null,
         terms: form.terms.trim() || null,
@@ -992,6 +1013,17 @@ export function JobsWorkspaceClient({
     [detailData]
   );
 
+  const jobTimelineWarnings = useMemo(
+    () =>
+      getTimelineSequenceWarnings({
+        acceptedDate: form.acceptedDate,
+        shootDate: form.shootDate,
+        editDate: form.editDate,
+        publishDate: form.publishDate,
+      }),
+    [form.acceptedDate, form.shootDate, form.editDate, form.publishDate]
+  );
+
   const groupedByStatus = useMemo(() => {
     const map = new Map<JobStatus, RoleScopedJobDto[]>();
     for (const st of JOB_STATUSES) {
@@ -1030,7 +1062,7 @@ export function JobsWorkspaceClient({
                   void handleApplyJobTemplate(e.target.value);
                 }
               }}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-select"
             >
               <option value="">{messages.jobs.applyTemplate}</option>
               {jobTemplates.map((tpl) => (
@@ -1085,14 +1117,14 @@ export function JobsWorkspaceClient({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={messages.jobs.searchPlaceholder}
-          className="min-h-[44px] min-w-0 flex-1 basis-[220px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] placeholder:text-[var(--v1-text-muted)]"
+          className="v1-input min-w-0 flex-1 basis-[220px]"
         />
 
         <select
           aria-label={messages.jobs.filterStatus}
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="">
             {messages.jobs.filterStatus}: {messages.app.all}
@@ -1108,7 +1140,7 @@ export function JobsWorkspaceClient({
           aria-label={messages.jobs.filterMode}
           value={modeFilter}
           onChange={(e) => setModeFilter(e.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="">
             {messages.jobs.filterMode}: {messages.app.all}
@@ -1127,7 +1159,7 @@ export function JobsWorkspaceClient({
             onChange={(e) =>
               setArchivedFilter(e.target.value as "active" | "archived" | "all")
             }
-            className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+            className="v1-select"
           >
             <option value="active">{messages.planner.archivedActive}</option>
             <option value="archived">{messages.planner.archivedOnly}</option>
@@ -1139,7 +1171,7 @@ export function JobsWorkspaceClient({
           aria-label={messages.jobs.sortBy}
           value={sortKey}
           onChange={(e) => setSortKey(e.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="created_at:desc">{messages.jobs.sortCreatedDesc}</option>
           <option value="deadline_date:asc">{messages.jobs.sortDeadlineAsc}</option>
@@ -1448,7 +1480,7 @@ export function JobsWorkspaceClient({
                                 void handleStatusTransition(job, val, true);
                               }
                             }}
-                            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2 text-xs text-[var(--v1-text)]"
+                            className="v1-select w-full"
                           >
                             <option value="">
                               {messages.jobs.moveStageLabel}
@@ -1707,7 +1739,7 @@ export function JobsWorkspaceClient({
                   value={form.title}
                   onChange={(e) => setForm((f) => ({ ...f, title: e.target.value }))}
                   placeholder={messages.jobs.titlePlaceholder}
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-base text-[var(--v1-text)] disabled:opacity-60"
+                  className="v1-input mt-1 w-full"
                 />
               </div>
 
@@ -1728,7 +1760,7 @@ export function JobsWorkspaceClient({
                       setForm((f) => ({ ...f, brand: e.target.value }))
                     }
                     placeholder={messages.jobs.brandPlaceholder}
-                    className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                    className="v1-input mt-1 w-full"
                   />
                 </div>
 
@@ -1746,7 +1778,7 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, mode: e.target.value }))
                     }
-                    className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                    className="v1-select mt-1 w-full"
                   >
                     {JOB_MODES.map((m) => (
                       <option key={m} value={m}>
@@ -1773,7 +1805,7 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, deadlineDate: e.target.value }))
                     }
-                    className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                    className="v1-input mt-1 w-full"
                   />
                 </div>
                 <div>
@@ -1793,7 +1825,7 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, clipCount: e.target.value }))
                     }
-                    className="v1-tabular mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                    className="v1-input v1-tabular mt-1 w-full"
                   />
                 </div>
                 <div>
@@ -1813,10 +1845,115 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, postCount: e.target.value }))
                     }
-                    className="v1-tabular mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                    className="v1-input v1-tabular mt-1 w-full"
                   />
                 </div>
               </div>
+
+              {/* 4-Step Timeline Block */}
+              <section
+                data-v1-job-timeline="true"
+                className="space-y-2.5 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-bg)] p-3"
+              >
+                <h3 className="text-sm font-semibold text-[var(--v1-text)]">
+                  {messages.drawer.timelineTitle}
+                </h3>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor={acceptedDateInputId}
+                      className="block text-xs font-medium text-[var(--v1-text)]"
+                    >
+                      {messages.drawer.acceptedDateLabel}
+                    </label>
+                    <input
+                      id={acceptedDateInputId}
+                      type="date"
+                      disabled={!canCreateOrEdit}
+                      value={form.acceptedDate}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, acceptedDate: e.target.value }))
+                      }
+                      className="v1-input mt-1 w-full"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={shootDateInputId}
+                      className="block text-xs font-medium text-[var(--v1-text)]"
+                    >
+                      {messages.drawer.shootDateLabel}
+                    </label>
+                    <input
+                      id={shootDateInputId}
+                      type="date"
+                      disabled={!canCreateOrEdit}
+                      value={form.shootDate}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, shootDate: e.target.value }))
+                      }
+                      className="v1-input mt-1 w-full"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={editDateInputId}
+                      className="block text-xs font-medium text-[var(--v1-text)]"
+                    >
+                      {messages.drawer.editDateLabel}
+                    </label>
+                    <input
+                      id={editDateInputId}
+                      type="date"
+                      disabled={!canCreateOrEdit}
+                      value={form.editDate}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, editDate: e.target.value }))
+                      }
+                      className="v1-input mt-1 w-full"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor={publishDateInputId}
+                      className="block text-xs font-medium text-[var(--v1-text)]"
+                    >
+                      {messages.drawer.publishShortLabel}
+                    </label>
+                    <input
+                      id={publishDateInputId}
+                      type="date"
+                      disabled={!canCreateOrEdit}
+                      value={form.publishDate}
+                      onChange={(e) =>
+                        setForm((f) => ({ ...f, publishDate: e.target.value }))
+                      }
+                      className="v1-input mt-1 w-full"
+                    />
+                  </div>
+                </div>
+                {jobTimelineWarnings.length > 0 && (
+                  <div
+                    role="status"
+                    data-v1-job-timeline-warning="true"
+                    className="flex items-start gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-warning-border)] bg-[var(--v1-warning-bg)] px-3 py-2 text-xs text-[var(--v1-warning)]"
+                  >
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 20 20"
+                      fill="currentColor"
+                      className="mt-0.5 h-4 w-4 shrink-0"
+                    >
+                      <path
+                        fillRule="evenodd"
+                        d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 6a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 6zm0 9a1 1 0 100-2 1 1 0 000 2z"
+                        clipRule="evenodd"
+                      />
+                    </svg>
+                    <span>{messages.drawer.timelineOrderWarning}</span>
+                  </div>
+                )}
+              </section>
 
               {canSeeBudgetAndPrivate && (
                 <div>
@@ -1835,7 +1972,7 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, budgetBaht: e.target.value }))
                     }
-                    className="v1-tabular mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-right text-sm text-[var(--v1-text)]"
+                    className="v1-input v1-tabular mt-1 w-full text-right"
                   />
                 </div>
               )}
@@ -1856,7 +1993,7 @@ export function JobsWorkspaceClient({
                     setForm((f) => ({ ...f, briefUrl: e.target.value }))
                   }
                   placeholder="https://..."
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                  className="v1-input mt-1 w-full"
                 />
               </div>
 
@@ -1875,7 +2012,7 @@ export function JobsWorkspaceClient({
                   onChange={(e) =>
                     setForm((f) => ({ ...f, location: e.target.value }))
                   }
-                  className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                  className="v1-input mt-1 w-full"
                 />
               </div>
 
@@ -1895,7 +2032,7 @@ export function JobsWorkspaceClient({
                       onChange={(e) =>
                         setForm((f) => ({ ...f, inquiryStatus: e.target.value }))
                       }
-                      className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                      className="v1-select mt-1 w-full"
                     >
                       {JOB_INQUIRY_STATUSES.map((s) => (
                         <option key={s} value={s}>
@@ -1920,7 +2057,7 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, shippingStatus: e.target.value }))
                     }
-                    className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                    className="v1-select mt-1 w-full"
                   >
                     {JOB_SHIPPING_STATUSES.map((s) => (
                       <option key={s} value={s}>
@@ -1944,7 +2081,7 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, deliveryStatus: e.target.value }))
                     }
-                    className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)] disabled:opacity-60"
+                    className="v1-select mt-1 w-full"
                   >
                     {JOB_DELIVERY_STATUSES.map((s) => (
                       <option key={s} value={s}>
@@ -2028,7 +2165,7 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, cancelReason: e.target.value }))
                     }
-                    className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                    className="v1-input mt-1 w-full"
                   />
                 </div>
               )}
@@ -2098,7 +2235,7 @@ export function JobsWorkspaceClient({
                           id={assignMemberInputId}
                           value={assignUserId}
                           onChange={(e) => setAssignUserId(e.target.value)}
-                          className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                          className="v1-select mt-1 w-full"
                         >
                           <option value="">{messages.app.none}</option>
                           {members.map((m) => (
@@ -2123,7 +2260,7 @@ export function JobsWorkspaceClient({
                           step="0.01"
                           value={assignFeeBaht}
                           onChange={(e) => setAssignFeeBaht(e.target.value)}
-                          className="v1-tabular mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-right text-sm text-[var(--v1-text)]"
+                          className="v1-input v1-tabular mt-1 w-full text-right"
                         />
                       </div>
 
@@ -2185,6 +2322,9 @@ export function JobsWorkspaceClient({
                     <h3 className="text-sm font-semibold text-[var(--v1-text)]">
                       {messages.jobs.deliverablesCreateHeading}
                     </h3>
+                    <p className="text-xs text-[var(--v1-text-muted)]">
+                      {messages.jobs.deliverablesInheritNote}
+                    </p>
 
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>
@@ -2201,7 +2341,7 @@ export function JobsWorkspaceClient({
                           max={20}
                           value={delivCount}
                           onChange={(e) => setDelivCount(e.target.value)}
-                          className="v1-tabular mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                          className="v1-input v1-tabular mt-1 w-full"
                         />
                       </div>
 
@@ -2216,7 +2356,7 @@ export function JobsWorkspaceClient({
                           id={delivTemplateInputId}
                           value={delivTemplateId}
                           onChange={(e) => setDelivTemplateId(e.target.value)}
-                          className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+                          className="v1-select mt-1 w-full"
                         >
                           <option value="">{messages.app.none}</option>
                           {contentTemplates.map((tpl) => (
@@ -2240,7 +2380,7 @@ export function JobsWorkspaceClient({
                           id={delivAssigneeInputId}
                           value={delivAssigneeId}
                           onChange={(e) => setDelivAssigneeId(e.target.value)}
-                          className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+                          className="v1-select mt-1 w-full"
                         >
                           <option value="">{messages.app.none}</option>
                           {activeAssignments.map((a) => (
@@ -2264,7 +2404,7 @@ export function JobsWorkspaceClient({
                         type="text"
                         value={delivPrefix}
                         onChange={(e) => setDelivPrefix(e.target.value)}
-                        className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                        className="v1-input mt-1 w-full"
                       />
                     </div>
 

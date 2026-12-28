@@ -490,7 +490,7 @@ export function TasksWorkspaceClient({
               aria-label={messages.views.applyTemplate}
               value=""
               onChange={(e) => void handleApplyTemplate(e.target.value)}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-select"
             >
               <option value="">{messages.views.applyTemplate}</option>
               {templates.map((t) => (
@@ -525,7 +525,7 @@ export function TasksWorkspaceClient({
           }}
           placeholder={messages.app.search}
           aria-label={messages.app.search}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-input w-full"
         />
         <select
           aria-label={messages.tasks.statusLabel}
@@ -534,7 +534,7 @@ export function TasksWorkspaceClient({
             setStatusFilter(e.target.value);
             setPage(1);
           }}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select w-full"
         >
           <option value="">
             {messages.tasks.statusLabel}: {messages.app.all}
@@ -552,7 +552,7 @@ export function TasksWorkspaceClient({
             setPriorityFilter(e.target.value);
             setPage(1);
           }}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select w-full"
         >
           <option value="">
             {messages.tasks.priorityLabel}: {messages.app.all}
@@ -813,7 +813,7 @@ export function TasksWorkspaceClient({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder={messages.tasks.titlePlaceholder}
-              className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-base text-[var(--v1-text)] disabled:opacity-60"
+              className="v1-input mt-1 w-full"
             />
           </div>
 
@@ -830,7 +830,7 @@ export function TasksWorkspaceClient({
                 disabled={isReadOnly}
                 value={status}
                 onChange={(e) => setStatus(e.target.value as TaskStatus)}
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-select mt-1 w-full"
               >
                 {TASK_STATUSES.map((st) => (
                   <option key={st} value={st}>
@@ -853,7 +853,7 @@ export function TasksWorkspaceClient({
                 disabled={isReadOnly || isKol}
                 value={dueDate}
                 onChange={(e) => setDueDate(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-input mt-1 w-full"
               />
             </div>
 
@@ -869,7 +869,7 @@ export function TasksWorkspaceClient({
                 disabled={isReadOnly || isKol}
                 value={priority}
                 onChange={(e) => setPriority(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-select mt-1 w-full"
               >
                 <option value="">{messages.app.none}</option>
                 {TASK_PRIORITIES.map((p) => (
@@ -892,7 +892,7 @@ export function TasksWorkspaceClient({
                 disabled={isReadOnly || isKol}
                 value={taskType}
                 onChange={(e) => setTaskType(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-select mt-1 w-full"
               >
                 <option value="">{messages.app.none}</option>
                 {TASK_TYPES.map((tt) => (
@@ -919,14 +919,14 @@ export function TasksWorkspaceClient({
                 value={contentSearch}
                 onChange={(e) => setContentSearch(e.target.value)}
                 placeholder={messages.tasks.contentSearchPlaceholder}
-                className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-input w-full"
               />
               <select
                 aria-label={messages.tasks.contentLabel}
                 data-v1-task-content-select="true"
                 value={contentId}
                 onChange={(e) => setContentId(e.target.value)}
-                className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-select w-full"
               >
                 <option value="">{messages.tasks.standaloneOption}</option>
                 {contentOptions.map((opt) => (
@@ -950,7 +950,7 @@ export function TasksWorkspaceClient({
                 id={assigneeId}
                 value={assignedTo}
                 onChange={(e) => setAssignedTo(e.target.value)}
-                className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-select mt-1 w-full"
               >
                 <option value="">{messages.app.none}</option>
                 {members.map((m) => (

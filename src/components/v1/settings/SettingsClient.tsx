@@ -18,6 +18,7 @@ import {
   PILLAR_COLOR_TOKENS,
   type PillarColorToken,
 } from "@/lib/v1/dal/validation";
+import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
 import type { TemplateDto } from "@/lib/v1/dal/views-templates";
 import type {
   ContentPillarDto,
@@ -33,6 +34,7 @@ interface SettingsClientProps {
   initialTemplates: TemplateDto[];
   initialMembers: WorkspaceMemberItemDto[];
   initialPendingInvites: PendingInviteItemDto[];
+  initialStakeholders: StakeholderDto[];
 }
 
 export function SettingsClient({
@@ -42,6 +44,7 @@ export function SettingsClient({
   initialTemplates,
   initialMembers,
   initialPendingInvites,
+  initialStakeholders,
 }: SettingsClientProps) {
   const router = useRouter();
   const {
@@ -62,12 +65,17 @@ export function SettingsClient({
 
   const isOwner = role === "owner";
   const canManageTeamMeta = role === "owner" || role === "manager";
+  const canManageStakeholders =
+    role === "owner" || role === "manager" || role === "secretary";
   const isTeam = workspace.kind === "team";
 
   const localeSelectId = useId();
   const themeSelectId = useId();
   const sidebarCheckboxId = useId();
   const wsNameId = useId();
+  const stkNameId = useId();
+  const stkRoleId = useId();
+  const stkNoteId = useId();
 
   // Personal UI prefs
   const [selectedLocale, setSelectedLocale] = useState<V1Locale>(locale);
@@ -106,6 +114,20 @@ export function SettingsClient({
   const [inviteRole, setInviteRole] = useState<
     "manager" | "secretary" | "kol" | "viewer"
   >("kol");
+
+  // Workspace Stakeholders (Personal & Team)
+  const [stakeholders, setStakeholders] =
+    useState<StakeholderDto[]>(initialStakeholders);
+  const [showArchivedStakeholders, setShowArchivedStakeholders] =
+    useState(false);
+  const [stkName, setStkName] = useState("");
+  const [stkRoleLabel, setStkRoleLabel] = useState("");
+  const [stkNote, setStkNote] = useState("");
+  const [editingStkId, setEditingStkId] = useState<string | null>(null);
+  const [editStkName, setEditStkName] = useState("");
+  const [editStkRole, setEditStkRole] = useState("");
+  const [editStkNote, setEditStkNote] = useState("");
+  const [stkBusy, setStkBusy] = useState(false);
 
   const [signingOut, setSigningOut] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -394,6 +416,180 @@ export function SettingsClient({
     }
   }
 
+  async function handleAddStakeholder(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canManageStakeholders || !stkName.trim() || stkBusy) return;
+    setStkBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/stakeholders`,
+        {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": crypto.randomUUID(),
+          },
+          body: JSON.stringify({
+            name: stkName.trim(),
+            roleLabel: stkRoleLabel.trim() || null,
+            note: stkNote.trim() || null,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        stakeholder?: StakeholderDto;
+      } | null;
+      if (res.ok && data?.stakeholder) {
+        setStakeholders((prev) => [...prev, data.stakeholder!]);
+        setStkName("");
+        setStkRoleLabel("");
+        setStkNote("");
+        setFeedback({
+          kind: "success",
+          text: messages.stakeholders.saveSuccess,
+        });
+      } else {
+        setFeedback({
+          kind: "error",
+          text:
+            res.status === 409
+              ? messages.stakeholders.duplicateError
+              : messages.settings.saveError,
+        });
+      }
+    } finally {
+      setStkBusy(false);
+    }
+  }
+
+  async function handleSaveEditStakeholder(stk: StakeholderDto) {
+    if (!canManageStakeholders || !editStkName.trim() || stkBusy) return;
+    setStkBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/stakeholders/${encodeURIComponent(stk.id)}`,
+        {
+          method: "PATCH",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            expectedVersion: stk.version,
+            name: editStkName.trim(),
+            roleLabel: editStkRole.trim() || null,
+            note: editStkNote.trim() || null,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        stakeholder?: StakeholderDto;
+      } | null;
+      if (res.ok && data?.stakeholder) {
+        setStakeholders((prev) =>
+          prev.map((item) =>
+            item.id === stk.id ? data.stakeholder! : item
+          )
+        );
+        setEditingStkId(null);
+        setFeedback({
+          kind: "success",
+          text: messages.stakeholders.saveSuccess,
+        });
+      } else {
+        setFeedback({
+          kind: "error",
+          text:
+            res.status === 409
+              ? messages.stakeholders.duplicateError
+              : messages.settings.saveError,
+        });
+      }
+    } finally {
+      setStkBusy(false);
+    }
+  }
+
+  async function handleArchiveStakeholder(stk: StakeholderDto) {
+    if (!canManageStakeholders || stkBusy) return;
+    setStkBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/stakeholders/${encodeURIComponent(stk.id)}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expectedVersion: stk.version }),
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        stakeholder?: StakeholderDto;
+      } | null;
+      if (res.ok && data?.stakeholder) {
+        setStakeholders((prev) =>
+          prev.map((item) =>
+            item.id === stk.id ? data.stakeholder! : item
+          )
+        );
+      } else {
+        setFeedback({ kind: "error", text: messages.settings.saveError });
+      }
+    } finally {
+      setStkBusy(false);
+    }
+  }
+
+  async function handleRestoreStakeholder(stk: StakeholderDto) {
+    if (!canManageStakeholders || stkBusy) return;
+    setStkBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/stakeholders/${encodeURIComponent(stk.id)}`,
+        {
+          method: "PATCH",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            expectedVersion: stk.version,
+            restore: true,
+          }),
+        }
+      );
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean;
+        stakeholder?: StakeholderDto;
+      } | null;
+      if (res.ok && data?.stakeholder) {
+        setStakeholders((prev) =>
+          prev.map((item) =>
+            item.id === stk.id ? data.stakeholder! : item
+          )
+        );
+        setFeedback({
+          kind: "success",
+          text: messages.stakeholders.saveSuccess,
+        });
+      } else {
+        setFeedback({
+          kind: "error",
+          text:
+            res.status === 409
+              ? messages.stakeholders.duplicateError
+              : messages.settings.saveError,
+        });
+      }
+    } finally {
+      setStkBusy(false);
+    }
+  }
+
   async function handleSignOut() {
     if (signingOut) return;
     setSigningOut(true);
@@ -426,6 +622,15 @@ export function SettingsClient({
     workspace.kind === "personal"
       ? messages.nav.personalBadge
       : messages.nav.teamBadge;
+  const stakeholderPresets = [
+    messages.stakeholders.presetInfluencer,
+    messages.stakeholders.presetManager,
+    messages.stakeholders.presetCentral,
+    messages.stakeholders.presetProduction,
+  ];
+  const visibleStakeholders = stakeholders.filter((s) =>
+    showArchivedStakeholders ? true : s.archivedAt === null
+  );
 
   return (
     <div className="max-w-3xl space-y-6" data-v1-page="settings">
@@ -467,7 +672,7 @@ export function SettingsClient({
               id={localeSelectId}
               value={selectedLocale}
               onChange={(e) => setSelectedLocale(e.target.value as V1Locale)}
-              className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-select mt-1.5 block w-full"
             >
               <option value="th">ไทย (TH)</option>
               <option value="en">English (EN)</option>
@@ -485,7 +690,7 @@ export function SettingsClient({
               id={themeSelectId}
               value={selectedTheme}
               onChange={(e) => setSelectedTheme(e.target.value as V1Theme)}
-              className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-select mt-1.5 block w-full"
             >
               <option value="light">{messages.nav.themeLight}</option>
               <option value="dark">{messages.nav.themeDark}</option>
@@ -566,7 +771,7 @@ export function SettingsClient({
               disabled={!isOwner}
               value={wsName}
               onChange={(e) => setWsName(e.target.value)}
-              className="mt-1.5 block min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-60"
+              className="v1-input mt-1.5 block w-full"
             />
           </div>
           <dl className="grid grid-cols-2 gap-2 text-sm">
@@ -643,6 +848,249 @@ export function SettingsClient({
         )}
       </form>
 
+      {/* 2.5 Workspace Stakeholders (Personal & Team) */}
+      {canManageStakeholders && (
+        <section
+          data-v1-settings-stakeholders="true"
+          className="space-y-4 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-semibold text-[var(--v1-text)]">
+                {messages.stakeholders.sectionTitle}
+              </h2>
+              <p className="mt-0.5 text-xs text-[var(--v1-text-muted)]">
+                {messages.stakeholders.sectionHint}
+              </p>
+            </div>
+            <label className="inline-flex min-h-[44px] items-center gap-2 text-xs text-[var(--v1-text)]">
+              <input
+                type="checkbox"
+                checked={showArchivedStakeholders}
+                onChange={(e) => setShowArchivedStakeholders(e.target.checked)}
+                className="h-4 w-4 accent-[var(--v1-accent)]"
+              />
+              <span>{messages.stakeholders.showArchived}</span>
+            </label>
+          </div>
+
+          {visibleStakeholders.length === 0 ? (
+            <p className="text-sm text-[var(--v1-text-muted)]">
+              {messages.stakeholders.emptyTitle}
+            </p>
+          ) : (
+            <ul className="divide-y divide-[var(--v1-border)]">
+              {visibleStakeholders.map((stk) => {
+                const isArchived = stk.archivedAt !== null;
+                const isEditing = editingStkId === stk.id;
+                return (
+                  <li
+                    key={stk.id}
+                    data-v1-stakeholder-row={stk.id}
+                    className="py-3 text-sm"
+                  >
+                    {isEditing ? (
+                      <div className="space-y-2">
+                        <div className="grid gap-2 sm:grid-cols-3">
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={editStkName}
+                            onChange={(e) => setEditStkName(e.target.value)}
+                            aria-label={messages.stakeholders.nameLabel}
+                            className="v1-input w-full"
+                          />
+                          <input
+                            type="text"
+                            maxLength={60}
+                            value={editStkRole}
+                            onChange={(e) => setEditStkRole(e.target.value)}
+                            placeholder={messages.stakeholders.roleLabel}
+                            aria-label={messages.stakeholders.roleLabel}
+                            className="v1-input w-full"
+                          />
+                          <input
+                            type="text"
+                            maxLength={300}
+                            value={editStkNote}
+                            onChange={(e) => setEditStkNote(e.target.value)}
+                            placeholder={messages.stakeholders.noteLabel}
+                            aria-label={messages.stakeholders.noteLabel}
+                            className="v1-input w-full"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={stkBusy || editStkName.trim().length === 0}
+                            onClick={() => void handleSaveEditStakeholder(stk)}
+                            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-50"
+                          >
+                            {messages.app.save}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingStkId(null)}
+                            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm text-[var(--v1-text)]"
+                          >
+                            {messages.app.cancel}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-medium text-[var(--v1-text)]">
+                            {stk.name}
+                            {stk.roleLabel ? (
+                              <span className="ml-2 text-xs font-normal text-[var(--v1-text-muted)]">
+                                ({stk.roleLabel})
+                              </span>
+                            ) : null}
+                            {isArchived ? (
+                              <span className="ml-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] px-1.5 py-0.5 text-xs text-[var(--v1-text-muted)]">
+                                {messages.stakeholders.archivedTag}
+                              </span>
+                            ) : null}
+                          </p>
+                          {stk.note && (
+                            <p className="mt-0.5 text-xs text-[var(--v1-text-muted)]">
+                              {stk.note}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {!isArchived ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingStkId(stk.id);
+                                  setEditStkName(stk.name);
+                                  setEditStkRole(stk.roleLabel ?? "");
+                                  setEditStkNote(stk.note ?? "");
+                                }}
+                                className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-xs font-medium text-[var(--v1-text)]"
+                              >
+                                {messages.stakeholders.editButton}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={stkBusy}
+                                onClick={() => void handleArchiveStakeholder(stk)}
+                                className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-xs font-medium text-[var(--v1-danger)]"
+                              >
+                                {messages.stakeholders.archiveButton}
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={stkBusy}
+                              onClick={() => void handleRestoreStakeholder(stk)}
+                              className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-xs font-medium text-[var(--v1-text)]"
+                            >
+                              {messages.stakeholders.restoreButton}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          <form
+            onSubmit={handleAddStakeholder}
+            className="space-y-3 border-t border-[var(--v1-border)] pt-4"
+          >
+            <div className="grid gap-2 sm:grid-cols-3">
+              <div>
+                <label
+                  htmlFor={stkNameId}
+                  className="mb-1 block text-xs font-medium text-[var(--v1-text)]"
+                >
+                  {messages.stakeholders.nameLabel}
+                </label>
+                <input
+                  id={stkNameId}
+                  type="text"
+                  maxLength={80}
+                  value={stkName}
+                  onChange={(e) => setStkName(e.target.value)}
+                  placeholder={messages.stakeholders.namePlaceholder}
+                  data-v1-stakeholder-name-input="true"
+                  className="v1-input w-full"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={stkRoleId}
+                  className="mb-1 block text-xs font-medium text-[var(--v1-text)]"
+                >
+                  {messages.stakeholders.roleLabel}
+                </label>
+                <input
+                  id={stkRoleId}
+                  type="text"
+                  maxLength={60}
+                  value={stkRoleLabel}
+                  onChange={(e) => setStkRoleLabel(e.target.value)}
+                  placeholder={messages.stakeholders.rolePlaceholder}
+                  className="v1-input w-full"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={stkNoteId}
+                  className="mb-1 block text-xs font-medium text-[var(--v1-text)]"
+                >
+                  {messages.stakeholders.noteLabel}
+                </label>
+                <input
+                  id={stkNoteId}
+                  type="text"
+                  maxLength={300}
+                  value={stkNote}
+                  onChange={(e) => setStkNote(e.target.value)}
+                  className="v1-input w-full"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5">
+                {stakeholderPresets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    aria-pressed={stkRoleLabel === preset}
+                    onClick={() => setStkRoleLabel(preset)}
+                    className={`inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium ${
+                      stkRoleLabel === preset
+                        ? "border-[var(--v1-accent)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
+                        : "border-[var(--v1-border-control)] bg-[var(--v1-surface)] text-[var(--v1-text-muted)]"
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="submit"
+                disabled={stkBusy || stkName.trim().length === 0}
+                data-v1-stakeholder-add-btn="true"
+                className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-50"
+              >
+                {messages.stakeholders.addButton}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
       {/* 3. Content Pillars */}
       <section className="space-y-4 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-5 shadow-[var(--v1-shadow-card)] sm:p-6">
         <h2 className="text-base font-semibold text-[var(--v1-text)]">
@@ -678,20 +1126,20 @@ export function SettingsClient({
               value={pillarTh}
               onChange={(e) => setPillarTh(e.target.value)}
               placeholder={messages.settings.pillarNameTh}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input w-full"
             />
             <input
               type="text"
               value={pillarEn}
               onChange={(e) => setPillarEn(e.target.value)}
               placeholder={messages.settings.pillarNameEn}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input w-full"
             />
             <select
               aria-label={messages.settings.pillarColor}
               value={pillarColor}
               onChange={(e) => setPillarColor(e.target.value as PillarColorToken)}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-select w-full"
             >
               {PILLAR_COLOR_TOKENS.map((c) => (
                 <option key={c} value={c}>
@@ -745,13 +1193,13 @@ export function SettingsClient({
               onChange={(e) => setTplName(e.target.value)}
               placeholder={messages.settings.templateName}
               data-v1-template-name="true"
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input w-full"
             />
             <select
               aria-label={messages.settings.templateModule}
               value={tplModule}
               onChange={(e) => setTplModule(e.target.value as TemplateModuleKey)}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+              className="v1-select w-full"
             >
               {TEMPLATE_MODULES.map((m) => (
                 <option key={m} value={m}>
@@ -763,7 +1211,7 @@ export function SettingsClient({
               aria-label={messages.settings.templateAudience}
               value={tplAudience}
               onChange={(e) => setTplAudience(e.target.value as TemplateAudience)}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+              className="v1-select w-full"
             >
               {TEMPLATE_AUDIENCES.map((a) => (
                 <option key={a} value={a}>
@@ -776,7 +1224,7 @@ export function SettingsClient({
               value={tplPrefix}
               onChange={(e) => setTplPrefix(e.target.value)}
               placeholder={messages.settings.templatePrefix}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input w-full"
             />
             <button
               type="submit"
@@ -823,7 +1271,7 @@ export function SettingsClient({
                           onChange={(e) =>
                             void handleChangeMemberRole(m, e.target.value)
                           }
-                          className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2 text-xs text-[var(--v1-text)]"
+                          className="v1-select"
                         >
                           {(["manager", "secretary", "kol", "viewer"] as const).map(
                             (r) => (
@@ -869,7 +1317,7 @@ export function SettingsClient({
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
                   placeholder={messages.settings.inviteEmail}
-                  className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                  className="v1-input w-full"
                 />
                 <select
                   aria-label={messages.settings.inviteRole}
@@ -879,7 +1327,7 @@ export function SettingsClient({
                       e.target.value as "manager" | "secretary" | "kol" | "viewer"
                     )
                   }
-                  className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                  className="v1-select w-full"
                 >
                   {(["manager", "secretary", "kol", "viewer"] as const).map(
                     (r) => (

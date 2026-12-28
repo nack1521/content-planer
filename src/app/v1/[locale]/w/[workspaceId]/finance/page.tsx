@@ -14,9 +14,13 @@ import {
   isValidDateOnly,
   listScopedContentItems,
   listScopedFinances,
+  listScopedStakeholders,
+  listScopedTransactions,
   type ContentItemDto,
   type FinanceDetailDto,
   type FinanceItemDto,
+  type StakeholderDto,
+  type TransactionListResult,
   type WorkspaceFinanceSummaryDto,
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
@@ -48,6 +52,10 @@ function pickSearchParam(
 }
 
 function parseFinanceSearchParams(sp: RawSearchParams) {
+  const rawTab = pickSearchParam(sp, "tab")?.trim();
+  const tab: "bills" | "transactions" =
+    rawTab === "transactions" ? "transactions" : "bills";
+
   const rawView = pickSearchParam(sp, "view");
   const hasExplicitView = rawView === "table" || rawView === "card";
   const view: "table" | "card" = rawView === "card" ? "card" : "table";
@@ -119,6 +127,7 @@ function parseFinanceSearchParams(sp: RawSearchParams) {
   const detail = pickSearchParam(sp, "detail")?.trim() || null;
 
   return {
+    tab,
     view,
     hasExplicitView,
     q,
@@ -135,6 +144,20 @@ function parseFinanceSearchParams(sp: RawSearchParams) {
     detail,
   };
 }
+
+const EMPTY_TRANSACTIONS: TransactionListResult = {
+  items: [],
+  total: 0,
+  page: 1,
+  pageSize: DEFAULT_PAGE_SIZE,
+  totalPages: 1,
+  summary: {
+    totalInflowSatang: 0,
+    totalOutflowSatang: 0,
+    netCashflowSatang: 0,
+    byStakeholder: [],
+  },
+};
 
 const EMPTY_SUMMARY: WorkspaceFinanceSummaryDto = {
   totalGrossSatang: 0,
@@ -217,12 +240,21 @@ export default async function V1FinancePage({
   let summary: WorkspaceFinanceSummaryDto = EMPTY_SUMMARY;
   let quota = { usedBytes: 0, limitBytes: 100 * 1024 * 1024 };
   let contentOptions: Array<{ id: string; code: string; title: string }> = [];
+  let stakeholders: StakeholderDto[] = [];
+  let transactionsData: TransactionListResult = EMPTY_TRANSACTIONS;
   let initialDeepLinkDetail: FinanceDetailDto | null = null;
   let initialDetailNotFound = false;
   let loadError: { code: string; requestId: string } | null = null;
 
   try {
-    const [listRes, summaryRes, quotaRes, contentRes] = await Promise.all([
+    const [
+      listRes,
+      summaryRes,
+      quotaRes,
+      contentRes,
+      stakeholdersRes,
+      txRes,
+    ] = await Promise.all([
       listScopedFinances(scope, {
         search: parsed.q || undefined,
         status: parsed.status || undefined,
@@ -241,6 +273,13 @@ export default async function V1FinancePage({
       listScopedContentItems(scope, { limit: 100 }).catch(() => ({
         items: [] as ContentItemDto[],
       })),
+      listScopedStakeholders(scope, { includeArchived: false }).catch(
+        () => [] as StakeholderDto[]
+      ),
+      listScopedTransactions(scope, {
+        page: 1,
+        limit: DEFAULT_PAGE_SIZE,
+      }).catch(() => EMPTY_TRANSACTIONS),
     ]);
 
     items = listRes.items;
@@ -249,6 +288,8 @@ export default async function V1FinancePage({
     totalPages = Math.max(1, Math.ceil(listRes.total / listRes.limit));
     summary = summaryRes;
     quota = quotaRes;
+    stakeholders = stakeholdersRes;
+    transactionsData = txRes;
     contentOptions = contentRes.items.map((c) => ({
       id: c.id,
       code: c.code,
@@ -290,6 +331,9 @@ export default async function V1FinancePage({
         initialSummary={summary}
         initialQuota={quota}
         contentOptions={contentOptions}
+        initialTab={parsed.tab}
+        initialStakeholders={stakeholders}
+        initialTransactionsData={transactionsData}
         initialFilters={{
           view: parsed.view,
           hasExplicitView: parsed.hasExplicitView,

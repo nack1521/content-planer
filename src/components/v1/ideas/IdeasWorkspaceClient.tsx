@@ -259,7 +259,7 @@ export function IdeasWorkspaceClient({
                 placeholder={messages.ideas.quickCapturePlaceholder}
                 aria-label={messages.ideas.quickCapturePlaceholder}
                 data-v1-idea-quick-input="true"
-                className="min-h-[44px] min-w-[200px] flex-1 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-input min-w-[200px] flex-1"
               />
               <button
                 type="submit"
@@ -445,7 +445,7 @@ export function IdeasWorkspaceClient({
               id={refPlatformId}
               value={refPlatform}
               onChange={(e) => setRefPlatform(e.target.value as V1Platform)}
-              className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-select mt-1 w-full"
             >
               {V1_PLATFORMS.map((pl) => (
                 <option key={pl} value={pl}>
@@ -466,7 +466,7 @@ export function IdeasWorkspaceClient({
               type="text"
               value={refLabel}
               onChange={(e) => setRefLabel(e.target.value)}
-              className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input mt-1 w-full"
             />
           </div>
           <div>
@@ -482,7 +482,7 @@ export function IdeasWorkspaceClient({
               value={refUrl}
               placeholder="https://..."
               onChange={(e) => setRefUrl(e.target.value)}
-              className="mt-1 min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input mt-1 w-full"
             />
           </div>
           <div>

@@ -776,7 +776,7 @@ export function LoginOtpClient({
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               placeholder={copy.emailPlaceholder}
-              className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-[#768396] bg-white px-3.5 py-2.5 text-base text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
+              className="v1-input mt-1.5 block w-full bg-white text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
             />
           </div>
 
@@ -820,7 +820,7 @@ export function LoginOtpClient({
                   value={turnstileToken}
                   onChange={(event) => setTurnstileToken(event.target.value)}
                   placeholder="mock-turnstile-ok-..."
-                  className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-[#768396] bg-white px-3.5 py-2 text-sm text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
+                  className="v1-input min-w-0 flex-1 bg-white text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
                 />
                 <button
                   type="button"
@@ -911,7 +911,7 @@ export function LoginOtpClient({
                 setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))
               }
               placeholder="000000"
-              className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-[#768396] bg-white px-3.5 py-2.5 text-center font-mono tabular-nums text-lg tracking-[0.3em] text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
+              className="v1-input mt-1.5 block w-full bg-white text-center font-mono tabular-nums tracking-[0.3em] text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
             />
           </div>
 
@@ -931,7 +931,7 @@ export function LoginOtpClient({
               value={displayName}
               onChange={(event) => setDisplayName(event.target.value)}
               placeholder={copy.displayNamePlaceholder}
-              className="mt-1.5 block min-h-[44px] w-full rounded-lg border border-[#768396] bg-white px-3.5 py-2.5 text-base text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
+              className="v1-input mt-1.5 block w-full bg-white text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
             />
           </div>
 

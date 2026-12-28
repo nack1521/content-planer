@@ -4,6 +4,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import {
+  CALENDAR_DATE_KINDS,
+  type CalendarDateKind,
+} from "@/lib/v1/dal/constants";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
 import { getBangkokMonthBounds } from "@/lib/v1/dal/validation";
 import type { ContentPillarDto } from "@/lib/v1/dal/workspace-settings";
@@ -15,6 +19,52 @@ interface CalendarWorkspaceClientProps {
   initialItems: ContentItemDto[];
   pillars: ContentPillarDto[];
 }
+
+interface CalendarDayEntry {
+  item: ContentItemDto;
+  kind: CalendarDateKind;
+  date: string;
+}
+
+function CalendarKindShape({ kind }: { kind: CalendarDateKind }) {
+  if (kind === "accepted") {
+    return (
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" className="shrink-0">
+        <circle cx="5" cy="5" r="4" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (kind === "shoot") {
+    return (
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" className="shrink-0">
+        <polygon points="5,1 9,9 1,9" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (kind === "edit") {
+    return (
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" className="shrink-0">
+        <rect x="1.5" y="1.5" width="7" height="7" fill="currentColor" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" className="shrink-0">
+      <polygon points="5,1 9,5 5,9 1,5" fill="currentColor" />
+    </svg>
+  );
+}
+
+const KIND_STYLE_CLASS: Record<CalendarDateKind, string> = {
+  accepted:
+    "border-[var(--v1-border-control)] bg-[var(--v1-surface)] text-[var(--v1-text)]",
+  shoot:
+    "border-[var(--v1-warning-border)] bg-[var(--v1-warning-bg)] text-[var(--v1-warning)]",
+  edit:
+    "border-[var(--v1-accent)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]",
+  publish:
+    "border-[var(--v1-success-border)] bg-[var(--v1-success-bg)] text-[var(--v1-success)]",
+};
 
 export function CalendarWorkspaceClient({
   initialYear,
@@ -30,6 +80,12 @@ export function CalendarWorkspaceClient({
   const [year, setYear] = useState(initialYear);
   const [month, setMonth] = useState(initialMonth);
   const [items, setItems] = useState<ContentItemDto[]>(initialItems);
+  const [activeKinds, setActiveKinds] = useState<CalendarDateKind[]>([
+    "accepted",
+    "shoot",
+    "edit",
+    "publish",
+  ]);
   const [selectedDay, setSelectedDay] = useState<string>(todayBangkok);
   const [loading, setLoading] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -46,14 +102,28 @@ export function CalendarWorkspaceClient({
     [year, month]
   );
 
+  const kindLabels = useMemo<Record<CalendarDateKind, string>>(
+    () => ({
+      accepted: messages.calendar.kindAccepted,
+      shoot: messages.calendar.kindShoot,
+      edit: messages.calendar.kindEdit,
+      publish: messages.calendar.kindPublish,
+    }),
+    [messages.calendar]
+  );
+
   const fetchRange = useCallback(
-    async (y: number, m: number) => {
+    async (y: number, m: number, kinds: readonly CalendarDateKind[]) => {
       const b = getBangkokMonthBounds(y, m);
+      if (kinds.length === 0) {
+        setItems([]);
+        return;
+      }
       setLoading(true);
       setErrorBanner(null);
       try {
         const res = await fetch(
-          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/calendar?startDate=${b.startDate}&endDate=${b.endDate}`,
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/calendar?startDate=${b.startDate}&endDate=${b.endDate}&dateKinds=${encodeURIComponent(kinds.join(","))}`,
           { method: "GET", cache: "no-store", credentials: "same-origin" }
         );
         const data = (await res.json().catch(() => null)) as {
@@ -79,19 +149,43 @@ export function CalendarWorkspaceClient({
       didMountRef.current = true;
       return;
     }
-    void fetchRange(year, month);
-  }, [year, month, fetchRange]);
+    void fetchRange(year, month, activeKinds);
+  }, [year, month, activeKinds, fetchRange]);
 
-  const itemsByDate = useMemo(() => {
-    const map = new Map<string, ContentItemDto[]>();
+  const toggleDateKind = (kind: CalendarDateKind) => {
+    setActiveKinds((prev) => {
+      if (prev.includes(kind)) {
+        if (prev.length === 1) {
+          return prev;
+        }
+        return prev.filter((k) => k !== kind);
+      }
+      return CALENDAR_DATE_KINDS.filter((k) => k === kind || prev.includes(k));
+    });
+  };
+
+  const entriesByDate = useMemo(() => {
+    const map = new Map<string, CalendarDayEntry[]>();
+    const addEntry = (
+      date: string | null | undefined,
+      kind: CalendarDateKind,
+      item: ContentItemDto
+    ) => {
+      if (!date || !activeKinds.includes(kind)) return;
+      if (date < bounds.startDate || date > bounds.endDate) return;
+      const list = map.get(date) ?? [];
+      list.push({ item, kind, date });
+      map.set(date, list);
+    };
+
     for (const item of items) {
-      if (!item.publishDate) continue;
-      const list = map.get(item.publishDate) ?? [];
-      list.push(item);
-      map.set(item.publishDate, list);
+      addEntry(item.acceptedDate, "accepted", item);
+      addEntry(item.shootDate, "shoot", item);
+      addEntry(item.editDate, "edit", item);
+      addEntry(item.publishDate, "publish", item);
     }
     return map;
-  }, [items]);
+  }, [items, activeKinds, bounds.startDate, bounds.endDate]);
 
   const calendarCells = useMemo(() => {
     const cells: Array<{ date: string | null; dayNum: number | null }> = [];
@@ -131,7 +225,7 @@ export function CalendarWorkspaceClient({
     drawerKey && drawerKey !== "new"
       ? items.find((i) => i.id === drawerKey) ?? null
       : null;
-  const selectedDayItems = itemsByDate.get(selectedDay) ?? [];
+  const selectedDayEntries = entriesByDate.get(selectedDay) ?? [];
 
   return (
     <div className="space-y-4" data-v1-page="calendar">
@@ -192,6 +286,38 @@ export function CalendarWorkspaceClient({
         </div>
       </div>
 
+      {/* 4-Stage Milestone Filter Chips */}
+      <div
+        role="group"
+        aria-label={messages.calendar.filterDateKindsLabel}
+        data-v1-calendar-date-chips="true"
+        className="flex flex-wrap items-center gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3"
+      >
+        <span className="text-xs font-semibold text-[var(--v1-text-muted)]">
+          {messages.calendar.filterDateKindsLabel}
+        </span>
+        {CALENDAR_DATE_KINDS.map((kind) => {
+          const pressed = activeKinds.includes(kind);
+          return (
+            <button
+              key={kind}
+              type="button"
+              aria-pressed={pressed}
+              data-v1-calendar-kind-chip={kind}
+              onClick={() => toggleDateKind(kind)}
+              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--v1-radius-control)] border px-3 text-sm font-medium transition-colors ${
+                pressed
+                  ? KIND_STYLE_CLASS[kind]
+                  : "border-[var(--v1-border)] bg-[var(--v1-bg)] text-[var(--v1-text-muted)] opacity-70"
+              }`}
+            >
+              <CalendarKindShape kind={kind} />
+              <span>{kindLabels[kind]}</span>
+            </button>
+          );
+        })}
+      </div>
+
       {errorBanner && (
         <p
           role="alert"
@@ -221,7 +347,9 @@ export function CalendarWorkspaceClient({
         </div>
         <div className="grid grid-cols-7 divide-x divide-y divide-[var(--v1-border)]">
           {calendarCells.map((cell, idx) => {
-            const cellItems = cell.date ? itemsByDate.get(cell.date) ?? [] : [];
+            const cellEntries = cell.date
+              ? entriesByDate.get(cell.date) ?? []
+              : [];
             const isToday = cell.date === todayBangkok;
             const isSelected = cell.date === selectedDay;
             return (
@@ -245,19 +373,24 @@ export function CalendarWorkspaceClient({
                       {cell.dayNum}
                     </button>
                     <div className="mt-1 space-y-1">
-                      {cellItems.map((item) => (
+                      {cellEntries.map((entry) => (
                         <button
-                          key={item.id}
+                          key={`${entry.item.id}-${entry.kind}`}
                           type="button"
-                          data-v1-calendar-item={item.id}
+                          data-v1-calendar-item={entry.item.id}
+                          data-v1-calendar-entry-kind={entry.kind}
                           onClick={(e) => {
                             returnFocusRef.current = e.currentTarget;
                             setCreateForDate(undefined);
-                            setDrawerKey(item.id);
+                            setDrawerKey(entry.item.id);
                           }}
-                          className="block w-full truncate rounded-[6px] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-2 py-1 text-left text-xs font-medium text-[var(--v1-text)] hover:bg-[var(--v1-active-pill)]"
+                          className={`flex w-full items-center gap-1 truncate rounded-[6px] border px-2 py-1 text-left text-xs font-medium hover:opacity-90 ${KIND_STYLE_CLASS[entry.kind]}`}
                         >
-                          {item.title}
+                          <CalendarKindShape kind={entry.kind} />
+                          <span className="shrink-0 font-semibold">
+                            [{kindLabels[entry.kind]}]
+                          </span>
+                          <span className="truncate">{entry.item.title}</span>
                         </button>
                       ))}
                     </div>
@@ -282,7 +415,7 @@ export function CalendarWorkspaceClient({
               if (!cell.date) {
                 return <span key={`m-empty-${idx}`} />;
               }
-              const count = (itemsByDate.get(cell.date) ?? []).length;
+              const count = (entriesByDate.get(cell.date) ?? []).length;
               const isSelected = cell.date === selectedDay;
               return (
                 <button
@@ -316,27 +449,36 @@ export function CalendarWorkspaceClient({
           <h2 className="v1-tabular text-sm font-semibold text-[var(--v1-text)]">
             {selectedDay}
           </h2>
-          {selectedDayItems.length === 0 ? (
+          {selectedDayEntries.length === 0 ? (
             <p className="mt-2 text-sm text-[var(--v1-text-muted)]">
               {messages.calendar.dayEmpty}
             </p>
           ) : (
             <ul className="mt-3 space-y-2">
-              {selectedDayItems.map((item) => (
-                <li key={item.id}>
+              {selectedDayEntries.map((entry) => (
+                <li key={`${entry.item.id}-${entry.kind}`}>
                   <button
                     type="button"
+                    data-v1-calendar-mobile-entry={entry.kind}
                     onClick={(e) => {
                       returnFocusRef.current = e.currentTarget;
                       setCreateForDate(undefined);
-                      setDrawerKey(item.id);
+                      setDrawerKey(entry.item.id);
                     }}
                     className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] px-3 py-2 text-left"
                   >
-                    <span className="truncate text-sm font-medium text-[var(--v1-text)]">
-                      {item.title}
-                    </span>
-                    <V1StatusBadge status={item.status} messages={messages} />
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span
+                        className={`inline-flex shrink-0 items-center gap-1 rounded-[6px] border px-1.5 py-0.5 text-xs font-semibold ${KIND_STYLE_CLASS[entry.kind]}`}
+                      >
+                        <CalendarKindShape kind={entry.kind} />
+                        <span>{kindLabels[entry.kind]}</span>
+                      </span>
+                      <span className="truncate text-sm font-medium text-[var(--v1-text)]">
+                        {entry.item.title}
+                      </span>
+                    </div>
+                    <V1StatusBadge status={entry.item.status} messages={messages} />
                   </button>
                 </li>
               ))}
@@ -354,7 +496,7 @@ export function CalendarWorkspaceClient({
         onClose={() => setDrawerKey(null)}
         onSaved={() => {
           setDrawerKey(null);
-          void fetchRange(year, month);
+          void fetchRange(year, month, activeKinds);
         }}
         returnFocusToRef={returnFocusRef}
       />

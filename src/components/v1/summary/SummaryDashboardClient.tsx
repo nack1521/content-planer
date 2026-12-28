@@ -275,7 +275,7 @@ export function SummaryDashboardClient({
                 type="date"
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
-                className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+                className="v1-input"
               />
             </div>
 
@@ -291,7 +291,7 @@ export function SummaryDashboardClient({
                 type="date"
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
-                className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+                className="v1-input"
               />
             </div>
 

@@ -1,8 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import {
@@ -16,6 +18,8 @@ import type {
   ExpenseDetailDto,
   ExpenseDto,
 } from "@/lib/v1/dal/expenses";
+import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
+import { buildWorkspacePath } from "@/lib/v1/i18n";
 import {
   createIdempotencyKeyManager,
   type IdempotencyKeyManager,
@@ -36,6 +40,7 @@ interface ExpensesInitialFilters {
   q: string;
   status: string;
   category: string;
+  payerStakeholderId: string;
   pendingMyApproval: boolean;
   archived: "active" | "archived" | "all";
   sortKey: string;
@@ -52,6 +57,7 @@ interface ExpensesWorkspaceClientProps {
   initialSlotsConfigured: boolean;
   initialQuota: { usedBytes: number; limitBytes: number };
   contentOptions: Array<{ id: string; code: string; title: string }>;
+  initialStakeholders: StakeholderDto[];
   initialFilters: ExpensesInitialFilters;
   initialDeepLinkDetail: ExpenseDetailDto | null;
   loadError: { code: string; requestId: string } | null;
@@ -62,8 +68,23 @@ interface ExpenseFormState {
   contentId: string;
   amountThb: string;
   payee: string;
+  payerStakeholderId: string;
+  expenseDate: string;
   description: string;
   replacementOf: string;
+}
+
+function getTodayBangkokDateOnly(): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Bangkok",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
 }
 
 function buildExpenseBaseline(expense: ExpenseDto | null): ExpenseFormState {
@@ -73,6 +94,8 @@ function buildExpenseBaseline(expense: ExpenseDto | null): ExpenseFormState {
       contentId: "",
       amountThb: "",
       payee: "",
+      payerStakeholderId: "",
+      expenseDate: getTodayBangkokDateOnly(),
       description: "",
       replacementOf: "",
     };
@@ -82,6 +105,8 @@ function buildExpenseBaseline(expense: ExpenseDto | null): ExpenseFormState {
     contentId: expense.contentId ?? "",
     amountThb: satangToThbInput(expense.amountSatang),
     payee: expense.payee,
+    payerStakeholderId: expense.payerStakeholderId ?? "",
+    expenseDate: expense.expenseDate ?? "",
     description: expense.description ?? "",
     replacementOf: expense.replacementOf ?? "",
   };
@@ -121,6 +146,7 @@ export function ExpensesWorkspaceClient({
   initialSlotsConfigured,
   initialQuota,
   contentOptions,
+  initialStakeholders,
   initialFilters,
   initialDeepLinkDetail,
   loadError,
@@ -172,9 +198,14 @@ export function ExpensesWorkspaceClient({
   );
   const viewExplicitRef = useRef<boolean>(initialFilters.hasExplicitView);
 
+  const [stakeholders, setStakeholders] =
+    useState<StakeholderDto[]>(initialStakeholders);
   const [search, setSearch] = useState(initialFilters.q);
   const [statusFilter, setStatusFilter] = useState(initialFilters.status);
   const [categoryFilter, setCategoryFilter] = useState(initialFilters.category);
+  const [payerFilter, setPayerFilter] = useState(
+    initialFilters.payerStakeholderId
+  );
   const [pendingMineOnly, setPendingMineOnly] = useState(
     initialFilters.pendingMyApproval
   );
@@ -237,6 +268,8 @@ export function ExpensesWorkspaceClient({
   const contentInputId = useId();
   const amountInputId = useId();
   const payeeInputId = useId();
+  const payerInputId = useId();
+  const expenseDateInputId = useId();
   const descInputId = useId();
   const slipUploadId = useId();
   const decisionCommentId = useId();
@@ -287,6 +320,7 @@ export function ExpensesWorkspaceClient({
       if (search.trim()) next.set("q", search.trim());
       if (statusFilter) next.set("status", statusFilter);
       if (categoryFilter) next.set("category", categoryFilter);
+      if (payerFilter) next.set("payerStakeholderId", payerFilter);
       if (pendingMineOnly) next.set("pendingMyApproval", "1");
       if (archivedFilter !== "active") next.set("archived", archivedFilter);
       if (sortKey !== "created_at:desc") next.set("sort", sortKey);
@@ -301,6 +335,7 @@ export function ExpensesWorkspaceClient({
       search,
       statusFilter,
       categoryFilter,
+      payerFilter,
       pendingMineOnly,
       archivedFilter,
       sortKey,
@@ -321,6 +356,7 @@ export function ExpensesWorkspaceClient({
       if (search.trim()) qs.set("q", search.trim());
       if (statusFilter) qs.set("status", statusFilter);
       if (categoryFilter) qs.set("category", categoryFilter);
+      if (payerFilter) qs.set("payerStakeholderId", payerFilter);
       if (pendingMineOnly) qs.set("pendingMyApproval", "1");
       if (archivedFilter !== "active") qs.set("archived", archivedFilter);
       if (sortField) qs.set("sortField", sortField);
@@ -379,6 +415,7 @@ export function ExpensesWorkspaceClient({
       search,
       statusFilter,
       categoryFilter,
+      payerFilter,
       pendingMineOnly,
       archivedFilter,
     ]
@@ -461,7 +498,10 @@ export function ExpensesWorkspaceClient({
           currentRevisionSlots: data.currentRevisionSlots,
           approvals: data.approvals,
           eligibleSlotsForCurrentUser: data.eligibleSlotsForCurrentUser,
+          eligibleRejectSlotsForCurrentUser:
+            data.eligibleRejectSlotsForCurrentUser ?? [],
           canCurrentUserApprove: data.canCurrentUserApprove,
+          canCurrentUserReject: Boolean(data.canCurrentUserReject),
           needsRevisionReset: data.needsRevisionReset,
         });
       } catch {
@@ -527,6 +567,7 @@ export function ExpensesWorkspaceClient({
     search,
     statusFilter,
     categoryFilter,
+    payerFilter,
     pendingMineOnly,
     archivedFilter,
     sortKey,
@@ -571,6 +612,9 @@ export function ExpensesWorkspaceClient({
           contentId: replacementSource.contentId ?? "",
           amountThb: satangToThbInput(replacementSource.amountSatang),
           payee: replacementSource.payee,
+          payerStakeholderId: replacementSource.payerStakeholderId ?? "",
+          expenseDate:
+            replacementSource.expenseDate ?? getTodayBangkokDateOnly(),
           description: replacementSource.description ?? "",
           replacementOf: replacementSource.id,
         }
@@ -608,7 +652,9 @@ export function ExpensesWorkspaceClient({
       currentRevisionSlots: [],
       approvals: [],
       eligibleSlotsForCurrentUser: [],
+      eligibleRejectSlotsForCurrentUser: [],
       canCurrentUserApprove: false,
+      canCurrentUserReject: false,
       needsRevisionReset: false,
     });
     setActiveDetailKey(expense.id);
@@ -650,6 +696,7 @@ export function ExpensesWorkspaceClient({
     setSearch("");
     setStatusFilter("");
     setCategoryFilter("");
+    setPayerFilter("");
     setPendingMineOnly(false);
     setArchivedFilter("active");
     setSortKey("created_at:desc");
@@ -753,6 +800,8 @@ export function ExpensesWorkspaceClient({
     try {
       const contentIdValue = form.contentId.trim() || null;
       const descValue = form.description.trim() || null;
+      const payerIdValue = form.payerStakeholderId.trim() || null;
+      const expenseDateValue = form.expenseDate.trim() || null;
 
       if (!activeExpense) {
         const createPayload = {
@@ -760,6 +809,8 @@ export function ExpensesWorkspaceClient({
           contentId: contentIdValue,
           amountSatang,
           payee: payeeTrimmed,
+          payerStakeholderId: payerIdValue,
+          expenseDate: expenseDateValue,
           description: descValue,
           replacementOf: form.replacementOf.trim() || null,
         };
@@ -816,6 +867,8 @@ export function ExpensesWorkspaceClient({
               contentId: contentIdValue,
               amountSatang,
               payee: payeeTrimmed,
+              payerStakeholderId: payerIdValue,
+              expenseDate: expenseDateValue,
               description: descValue,
               expectedVersion: activeExpense.version,
             }),
@@ -845,7 +898,10 @@ export function ExpensesWorkspaceClient({
           currentRevisionSlots: data.currentRevisionSlots,
           approvals: data.approvals,
           eligibleSlotsForCurrentUser: data.eligibleSlotsForCurrentUser,
+          eligibleRejectSlotsForCurrentUser:
+            data.eligibleRejectSlotsForCurrentUser ?? [],
           canCurrentUserApprove: Boolean(data.canCurrentUserApprove),
+          canCurrentUserReject: Boolean(data.canCurrentUserReject),
           needsRevisionReset: Boolean(data.needsRevisionReset),
         });
         await fetchExpenses({ silent: true });
@@ -1030,7 +1086,10 @@ export function ExpensesWorkspaceClient({
           currentRevisionSlots: patchData.currentRevisionSlots,
           approvals: patchData.approvals,
           eligibleSlotsForCurrentUser: patchData.eligibleSlotsForCurrentUser,
+          eligibleRejectSlotsForCurrentUser:
+            patchData.eligibleRejectSlotsForCurrentUser ?? [],
           canCurrentUserApprove: Boolean(patchData.canCurrentUserApprove),
+          canCurrentUserReject: Boolean(patchData.canCurrentUserReject),
           needsRevisionReset: Boolean(patchData.needsRevisionReset),
         });
         await fetchExpenses({ silent: true });
@@ -1118,7 +1177,10 @@ export function ExpensesWorkspaceClient({
         currentRevisionSlots: data.currentRevisionSlots,
         approvals: data.approvals,
         eligibleSlotsForCurrentUser: data.eligibleSlotsForCurrentUser,
+        eligibleRejectSlotsForCurrentUser:
+          data.eligibleRejectSlotsForCurrentUser ?? [],
         canCurrentUserApprove: Boolean(data.canCurrentUserApprove),
+        canCurrentUserReject: Boolean(data.canCurrentUserReject),
         needsRevisionReset: Boolean(data.needsRevisionReset),
       });
       await fetchExpenses({ silent: true });
@@ -1137,7 +1199,9 @@ export function ExpensesWorkspaceClient({
   };
 
   const handleApprovalDecision = async (decision: "approved" | "rejected") => {
-    if (!activeExpense || !activeDetail?.canCurrentUserApprove) return;
+    if (!activeExpense || !activeDetail) return;
+    if (decision === "approved" && !activeDetail.canCurrentUserApprove) return;
+    if (decision === "rejected" && !activeDetail.canCurrentUserReject) return;
     const trimmedComment = decisionComment.trim();
     if (decision === "rejected" && !trimmedComment) {
       setDrawerError({
@@ -1146,7 +1210,10 @@ export function ExpensesWorkspaceClient({
       });
       return;
     }
-    const chosenSlot = activeDetail.eligibleSlotsForCurrentUser[0];
+    const chosenSlot =
+      decision === "approved"
+        ? activeDetail.eligibleSlotsForCurrentUser[0]
+        : activeDetail.eligibleRejectSlotsForCurrentUser[0];
     await runWorkflowAction("approvals", {
       decision,
       comment: trimmedComment || null,
@@ -1208,6 +1275,7 @@ export function ExpensesWorkspaceClient({
     search.trim().length > 0 ||
     statusFilter.length > 0 ||
     categoryFilter.length > 0 ||
+    payerFilter.length > 0 ||
     pendingMineOnly ||
     archivedFilter !== "active";
 
@@ -1263,9 +1331,15 @@ export function ExpensesWorkspaceClient({
         <div
           role="note"
           data-v1-personal-expense-notice="true"
-          className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-4 py-3 text-sm text-[var(--v1-text-muted)]"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-4 py-3 text-sm text-[var(--v1-text-muted)]"
         >
-          {messages.expenses.personalDraftNotice}
+          <span>{messages.expenses.personalDraftNotice}</span>
+          <Link
+            href={`${buildWorkspacePath(locale, workspace.id, "finance")}?tab=transactions`}
+            className="inline-flex min-h-[44px] items-center font-medium text-[var(--v1-accent)] underline underline-offset-2"
+          >
+            {messages.expenses.openTransactionsLink}
+          </Link>
         </div>
       )}
 
@@ -1303,14 +1377,14 @@ export function ExpensesWorkspaceClient({
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder={messages.expenses.searchPlaceholder}
-          className="min-h-[44px] min-w-0 flex-1 basis-52 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 text-sm text-[var(--v1-text)] placeholder:text-[var(--v1-text-muted)]"
+          className="v1-input min-w-0 flex-1 basis-52"
         />
 
         <select
           aria-label={messages.expenses.filterStatus}
           value={statusFilter}
           onChange={(event) => setStatusFilter(event.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="">
             {messages.expenses.filterStatus}: {messages.app.all}
@@ -1326,7 +1400,7 @@ export function ExpensesWorkspaceClient({
           aria-label={messages.expenses.filterCategory}
           value={categoryFilter}
           onChange={(event) => setCategoryFilter(event.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="">
             {messages.expenses.filterCategory}: {messages.app.all}
@@ -1338,8 +1412,24 @@ export function ExpensesWorkspaceClient({
           ))}
         </select>
 
+        <select
+          aria-label={messages.expenses.filterPayer}
+          value={payerFilter}
+          onChange={(event) => setPayerFilter(event.target.value)}
+          className="v1-select"
+        >
+          <option value="">
+            {messages.expenses.filterPayer}: {messages.app.all}
+          </option>
+          {stakeholders.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+
         {isTeam && (
-          <label className="inline-flex min-h-[44px] items-center gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]">
+          <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]">
             <input
               type="checkbox"
               checked={pendingMineOnly}
@@ -1356,7 +1446,7 @@ export function ExpensesWorkspaceClient({
           onChange={(event) =>
             setArchivedFilter(event.target.value as "active" | "archived" | "all")
           }
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="active">{messages.planner.archivedActive}</option>
           <option value="archived">{messages.planner.archivedOnly}</option>
@@ -1367,7 +1457,7 @@ export function ExpensesWorkspaceClient({
           aria-label={messages.expenses.sortBy}
           value={sortKey}
           onChange={(event) => setSortKey(event.target.value)}
-          className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+          className="v1-select"
         >
           <option value="created_at:desc">{messages.expenses.sortCreatedDesc}</option>
           <option value="amount_satang:desc">{messages.expenses.sortAmountDesc}</option>
@@ -1483,6 +1573,7 @@ export function ExpensesWorkspaceClient({
             <thead className="sticky top-0 z-10 bg-[var(--v1-surface)]">
               <tr className="h-[44px] border-b border-[var(--v1-border)] text-xs font-semibold text-[var(--v1-text-muted)]">
                 <th className="px-3 py-2">{messages.expenses.colPayee}</th>
+                <th className="px-3 py-2">{messages.expenses.colPayer}</th>
                 <th className="px-3 py-2">{messages.expenses.colCategory}</th>
                 <th className="px-3 py-2">{messages.expenses.colContent}</th>
                 <th className="px-3 py-2 text-right">
@@ -1510,7 +1601,11 @@ export function ExpensesWorkspaceClient({
                     <div className="max-w-[220px] truncate">{exp.payee}</div>
                     <div className="text-xs text-[var(--v1-text-muted)]">
                       {exp.requesterName} · R{exp.revision}
+                      {exp.expenseDate ? ` · ${exp.expenseDate}` : ""}
                     </div>
+                  </td>
+                  <td className="px-3 py-2.5 text-[var(--v1-text-muted)]">
+                    {exp.payerNameSnapshot ?? messages.expenses.payerNoneOption}
                   </td>
                   <td className="px-3 py-2.5 text-[var(--v1-text-muted)]">
                     {categoryLabels[exp.category]}
@@ -1596,8 +1691,12 @@ export function ExpensesWorkspaceClient({
 
               <div className="flex items-center justify-between gap-2 border-t border-[var(--v1-border)] pt-3">
                 <span className="v1-tabular text-xs text-[var(--v1-text-muted)]">
+                  {exp.payerNameSnapshot
+                    ? `${messages.expenses.colPayer}: ${exp.payerNameSnapshot}`
+                    : messages.expenses.payerNoneOption}
+                  {exp.expenseDate ? ` · ${exp.expenseDate}` : ""}
                   {isTeam
-                    ? `${messages.expenses.colApprovals}: ${exp.approvalsCount}/2`
+                    ? ` · ${messages.expenses.colApprovals}: ${exp.approvalsCount}/2`
                     : ""}
                 </span>
                 <button
@@ -1715,7 +1814,7 @@ export function ExpensesWorkspaceClient({
                     id={slot1PrimaryId}
                     value={slot1Primary}
                     onChange={(e) => setSlot1Primary(e.target.value)}
-                    className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                    className="v1-select w-full"
                   >
                     <option value="">
                       {messages.expenses.selectMemberPlaceholder}
@@ -1738,7 +1837,7 @@ export function ExpensesWorkspaceClient({
                     id={slot1BackupId}
                     value={slot1Backup}
                     onChange={(e) => setSlot1Backup(e.target.value)}
-                    className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                    className="v1-select w-full"
                   >
                     <option value="">{messages.expenses.noBackupOption}</option>
                     {eligibleMembers.map((m) => (
@@ -1765,7 +1864,7 @@ export function ExpensesWorkspaceClient({
                     id={slot2PrimaryId}
                     value={slot2Primary}
                     onChange={(e) => setSlot2Primary(e.target.value)}
-                    className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                    className="v1-select w-full"
                   >
                     <option value="">
                       {messages.expenses.selectMemberPlaceholder}
@@ -1788,7 +1887,7 @@ export function ExpensesWorkspaceClient({
                     id={slot2BackupId}
                     value={slot2Backup}
                     onChange={(e) => setSlot2Backup(e.target.value)}
-                    className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+                    className="v1-select w-full"
                   >
                     <option value="">{messages.expenses.noBackupOption}</option>
                     {eligibleMembers.map((m) => (
@@ -1854,26 +1953,28 @@ export function ExpensesWorkspaceClient({
         returnFocusToRef={returnFocusRef}
         messages={messages}
         footer={
-          isEditable ? (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={closeDrawer}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-4 text-sm font-medium text-[var(--v1-text)]"
-              >
-                {messages.app.cancel}
-              </button>
-              <button
-                type="button"
-                disabled={mutating}
-                data-v1-expense-save-btn="true"
-                onClick={() => void handleSaveExpense()}
-                className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-50"
-              >
-                {mutating ? messages.app.saving : messages.app.save}
-              </button>
-            </div>
-          ) : undefined
+          isEditable
+            ? ({ requestClose }) => (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={requestClose}
+                    className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-4 text-sm font-medium text-[var(--v1-text)]"
+                  >
+                    {messages.app.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mutating}
+                    data-v1-expense-save-btn="true"
+                    onClick={() => void handleSaveExpense()}
+                    className="inline-flex min-h-[44px] cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-50"
+                  >
+                    {mutating ? messages.app.saving : messages.app.save}
+                  </button>
+                </div>
+              )
+            : undefined
         }
       >
         <div className="space-y-5">
@@ -1966,7 +2067,7 @@ export function ExpensesWorkspaceClient({
                     category: e.target.value as ExpenseCategory,
                   }))
                 }
-                className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-65"
+                className="v1-select w-full"
               >
                 {EXPENSE_CATEGORIES.map((cat) => (
                   <option key={cat} value={cat}>
@@ -1990,7 +2091,7 @@ export function ExpensesWorkspaceClient({
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, contentId: e.target.value }))
                 }
-                className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-65"
+                className="v1-select w-full"
               >
                 <option value="">{messages.expenses.unlinkedOverhead}</option>
                 {contentOptions.map((c) => (
@@ -2001,25 +2102,49 @@ export function ExpensesWorkspaceClient({
               </select>
             </div>
 
-            <div>
-              <label
-                htmlFor={amountInputId}
-                className="mb-1 block text-sm font-medium text-[var(--v1-text)]"
-              >
-                {messages.expenses.amountLabel}
-              </label>
-              <input
-                id={amountInputId}
-                type="text"
-                inputMode="decimal"
-                disabled={!isEditable}
-                value={form.amountThb}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, amountThb: e.target.value }))
-                }
-                placeholder={messages.expenses.amountPlaceholder}
-                className="v1-tabular min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 text-right text-sm text-[var(--v1-text)] disabled:opacity-65"
-              />
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor={amountInputId}
+                  className="mb-1 block text-sm font-medium text-[var(--v1-text)]"
+                >
+                  {messages.expenses.amountLabel}
+                </label>
+                <input
+                  id={amountInputId}
+                  type="text"
+                  inputMode="decimal"
+                  disabled={!isEditable}
+                  value={form.amountThb}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, amountThb: e.target.value }))
+                  }
+                  placeholder={messages.expenses.amountPlaceholder}
+                  className="v1-input v1-tabular w-full text-right"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor={expenseDateInputId}
+                  className="mb-1 block text-sm font-medium text-[var(--v1-text)]"
+                >
+                  {messages.expenses.expenseDateLabel}
+                </label>
+                <input
+                  id={expenseDateInputId}
+                  type="date"
+                  disabled={!isEditable}
+                  value={form.expenseDate}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      expenseDate: e.target.value,
+                    }))
+                  }
+                  className="v1-input w-full"
+                />
+              </div>
             </div>
 
             <div>
@@ -2038,9 +2163,28 @@ export function ExpensesWorkspaceClient({
                   setForm((prev) => ({ ...prev, payee: e.target.value }))
                 }
                 placeholder={messages.expenses.payeePlaceholder}
-                className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 text-sm text-[var(--v1-text)] disabled:opacity-65"
+                className="v1-input w-full"
               />
             </div>
+
+            <StakeholderQuickSelect
+              id={payerInputId}
+              label={messages.expenses.payerLabel}
+              noneLabel={messages.expenses.payerNoneOption}
+              value={form.payerStakeholderId}
+              disabled={!isEditable}
+              stakeholders={stakeholders}
+              onChange={(payerStakeholderId) =>
+                setForm((prev) => ({ ...prev, payerStakeholderId }))
+              }
+              onStakeholderCreated={(created) =>
+                setStakeholders((prev) =>
+                  prev.some((s) => s.id === created.id)
+                    ? prev
+                    : [...prev, created]
+                )
+              }
+            />
 
             <div>
               <label
@@ -2058,7 +2202,7 @@ export function ExpensesWorkspaceClient({
                   setForm((prev) => ({ ...prev, description: e.target.value }))
                 }
                 placeholder={messages.expenses.descriptionPlaceholder}
-                className="w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 py-2 text-sm text-[var(--v1-text)] disabled:opacity-65"
+                className="w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 py-2 text-sm text-[var(--v1-text)] disabled:opacity-65"
               />
             </div>
           </div>
@@ -2279,9 +2423,20 @@ export function ExpensesWorkspaceClient({
                 )}
               </div>
 
-              {/* Approve / Reject Controls */}
-              {activeDetail.canCurrentUserApprove && (
+              {/* Approve / Reject Controls (T-033: allow Reject even when Approve is deadlocked) */}
+              {(activeDetail.canCurrentUserApprove ||
+                activeDetail.canCurrentUserReject) && (
                 <div className="space-y-2.5 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] p-3">
+                  {!activeDetail.canCurrentUserApprove &&
+                    activeDetail.canCurrentUserReject && (
+                      <p
+                        role="note"
+                        data-v1-reject-only-notice="true"
+                        className="text-xs text-[var(--v1-warning)]"
+                      >
+                        {messages.expenses.rejectOnlyNotice}
+                      </p>
+                    )}
                   <label
                     htmlFor={decisionCommentId}
                     className="block text-sm font-medium text-[var(--v1-text)]"
@@ -2294,24 +2449,24 @@ export function ExpensesWorkspaceClient({
                     value={decisionComment}
                     onChange={(e) => setDecisionComment(e.target.value)}
                     placeholder={messages.expenses.decisionCommentPlaceholder}
-                    className="w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 py-2 text-sm text-[var(--v1-text)]"
+                    className="w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 py-2 text-sm text-[var(--v1-text)]"
                   />
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
-                      disabled={mutating}
+                      disabled={mutating || !activeDetail.canCurrentUserApprove}
                       data-v1-expense-approve-btn="true"
                       onClick={() => void handleApprovalDecision("approved")}
-                      className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-50"
+                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {messages.expenses.approveButton}
                     </button>
                     <button
                       type="button"
-                      disabled={mutating}
+                      disabled={mutating || !activeDetail.canCurrentUserReject}
                       data-v1-expense-reject-btn="true"
                       onClick={() => void handleApprovalDecision("rejected")}
-                      className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] px-4 text-sm font-semibold text-[var(--v1-danger)] disabled:opacity-50"
+                      className="inline-flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] px-4 text-sm font-semibold text-[var(--v1-danger)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {messages.expenses.rejectButton}
                     </button>
@@ -2359,7 +2514,7 @@ export function ExpensesWorkspaceClient({
                 value={voidReason}
                 onChange={(e) => setVoidReason(e.target.value)}
                 placeholder={messages.expenses.voidReasonPlaceholder}
-                className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-bg)] px-3 text-sm text-[var(--v1-text)]"
+                className="v1-input w-full"
               />
               <button
                 type="button"

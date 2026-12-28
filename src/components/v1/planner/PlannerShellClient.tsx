@@ -11,6 +11,7 @@ import {
   CONTENT_FORMATS,
   CONTENT_GOALS,
   CONTENT_STATUSES,
+  getBangkokDateOnly,
   KOL_EDITABLE_CONTENT_STATUSES,
 } from "@/lib/v1/dal/validation";
 import type {
@@ -18,6 +19,10 @@ import type {
   TemplateDto,
 } from "@/lib/v1/dal/views-templates";
 import type { ContentPillarDto } from "@/lib/v1/dal/workspace-settings";
+import {
+  getCompactMilestoneSummary,
+  type MilestoneStageKey,
+} from "@/lib/v1/ui/dates";
 
 type PlannerViewMode = "table" | "card" | "kanban";
 
@@ -603,6 +608,30 @@ export function PlannerShellClient({
   const formatMap = messages.formats as Record<string, string>;
   const goalMap = messages.goals as Record<string, string>;
   const moveStages = isKol ? KOL_EDITABLE_CONTENT_STATUSES : CONTENT_STATUSES;
+  const [todayBangkok] = useState(() => getBangkokDateOnly(Date.now()));
+  const milestoneStageLabels = useMemo<Record<MilestoneStageKey, string>>(
+    () => ({
+      accepted: messages.calendar.kindAccepted,
+      shoot: messages.calendar.kindShoot,
+      edit: messages.calendar.kindEdit,
+      publish: messages.calendar.kindPublish,
+    }),
+    [messages.calendar]
+  );
+
+  const renderMilestoneText = (item: ContentItemDto): string => {
+    const next = getCompactMilestoneSummary(
+      {
+        acceptedDate: item.acceptedDate,
+        shootDate: item.shootDate,
+        editDate: item.editDate,
+        publishDate: item.publishDate,
+      },
+      todayBangkok
+    );
+    if (!next) return "-";
+    return `${milestoneStageLabels[next.stage]} ${next.date}`;
+  };
 
   return (
     <div className="space-y-4" data-v1-page="planner">
@@ -653,7 +682,7 @@ export function PlannerShellClient({
               value=""
               data-v1-apply-template-select="true"
               onChange={(e) => void handleApplyTemplate(e.target.value)}
-              className="min-h-[44px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-select"
             >
               <option value="">{messages.views.applyTemplate}</option>
               {initialTemplates.map((tpl) => (
@@ -690,7 +719,7 @@ export function PlannerShellClient({
             placeholder={messages.planner.searchPlaceholder}
             aria-label={messages.app.search}
             data-v1-planner-search="true"
-            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] sm:col-span-2"
+            className="v1-input w-full sm:col-span-2"
           />
 
           <select
@@ -700,7 +729,7 @@ export function PlannerShellClient({
               setStatusFilter(e.target.value);
               setPage(1);
             }}
-            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+            className="v1-select w-full"
           >
             <option value="">
               {messages.planner.filterStatus}: {messages.app.all}
@@ -719,7 +748,7 @@ export function PlannerShellClient({
               setPlatformFilter(e.target.value);
               setPage(1);
             }}
-            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+            className="v1-select w-full"
           >
             <option value="">
               {messages.planner.filterPlatform}: {messages.app.all}
@@ -738,7 +767,7 @@ export function PlannerShellClient({
               setPillarFilter(e.target.value);
               setPage(1);
             }}
-            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+            className="v1-select w-full"
           >
             <option value="">
               {messages.planner.filterPillar}: {messages.app.all}
@@ -757,7 +786,7 @@ export function PlannerShellClient({
               setSortKey(e.target.value);
               setPage(1);
             }}
-            className="min-h-[44px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-sm text-[var(--v1-text)]"
+            className="v1-select w-full"
           >
             <option value="created_at:desc">{messages.planner.sortCreatedDesc}</option>
             <option value="publish_date:asc">{messages.planner.sortPublishAsc}</option>
@@ -774,7 +803,7 @@ export function PlannerShellClient({
               setFormatFilter(e.target.value);
               setPage(1);
             }}
-            className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+            className="v1-select"
           >
             <option value="">
               {messages.planner.filterFormat}: {messages.app.all}
@@ -793,7 +822,7 @@ export function PlannerShellClient({
               setGoalFilter(e.target.value);
               setPage(1);
             }}
-            className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+            className="v1-select"
           >
             <option value="">
               {messages.planner.filterGoal}: {messages.app.all}
@@ -814,7 +843,7 @@ export function PlannerShellClient({
               );
               setPage(1);
             }}
-            className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+            className="v1-select"
           >
             <option value="active">{messages.planner.archivedActive}</option>
             <option value="archived">{messages.planner.archivedOnly}</option>
@@ -826,7 +855,7 @@ export function PlannerShellClient({
             value={activeViewId}
             data-v1-saved-view-select="true"
             onChange={(e) => applySavedView(e.target.value)}
-            className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+            className="v1-select"
           >
             <option value="">{messages.views.defaultView}</option>
             {savedViews.map((v) => (
@@ -844,7 +873,7 @@ export function PlannerShellClient({
             type="button"
             data-v1-save-view-trigger="true"
             onClick={() => setSaveViewOpen((prev) => !prev)}
-            className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+            className="inline-flex min-h-[44px] cursor-pointer items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
           >
             {messages.views.saveView}
           </button>
@@ -853,7 +882,7 @@ export function PlannerShellClient({
             <button
               type="button"
               onClick={clearAllFilters}
-              className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs font-medium text-[var(--v1-text-muted)] hover:text-[var(--v1-text)]"
+              className="inline-flex min-h-[44px] cursor-pointer items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text-muted)] hover:text-[var(--v1-text)]"
             >
               {messages.app.clearFilters}
             </button>
@@ -872,7 +901,7 @@ export function PlannerShellClient({
               onChange={(e) => setNewViewName(e.target.value)}
               placeholder={messages.views.viewNamePlaceholder}
               data-v1-save-view-name="true"
-              className="min-h-[40px] min-w-[180px] flex-1 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]"
+              className="v1-input min-w-[180px] flex-1"
             />
             {canManageShared && (
               <select
@@ -882,7 +911,7 @@ export function PlannerShellClient({
                     e.target.value as "private" | "workspace"
                   )
                 }
-                className="min-h-[40px] rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2.5 text-xs text-[var(--v1-text)]"
+                className="v1-select"
               >
                 <option value="private">{messages.views.privateView}</option>
                 <option value="workspace">{messages.views.workspaceView}</option>
@@ -891,7 +920,7 @@ export function PlannerShellClient({
             <button
               type="submit"
               data-v1-save-view-submit="true"
-              className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-3 text-xs font-semibold text-[var(--v1-on-accent)]"
+              className="inline-flex min-h-[44px] cursor-pointer items-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)]"
             >
               {messages.app.save}
             </button>
@@ -986,9 +1015,9 @@ export function PlannerShellClient({
                       >
                         {item.title}
                       </button>
-                      {item.publishDate && (
+                      {renderMilestoneText(item) !== "-" && (
                         <p className="v1-tabular mt-1 text-xs text-[var(--v1-text-muted)]">
-                          {item.publishDate}
+                          {renderMilestoneText(item)}
                         </p>
                       )}
                       {!isReadOnly && (
@@ -998,7 +1027,7 @@ export function PlannerShellClient({
                           onChange={(e) =>
                             void handleStageMove(item, e.target.value)
                           }
-                          className="mt-2 min-h-[40px] w-full rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-2 text-xs text-[var(--v1-text)]"
+                          className="v1-select mt-2 w-full"
                         >
                           {moveStages.map((st) => (
                             <option key={st} value={st}>
@@ -1037,7 +1066,7 @@ export function PlannerShellClient({
                       {messages.planner.colPillar}
                     </th>
                     <th scope="col" className="px-4 font-semibold">
-                      {messages.planner.colPublishDate}
+                      {messages.planner.colNextDate}
                     </th>
                     <th scope="col" className="px-4 text-right font-semibold">
                       {messages.planner.colAction}
@@ -1067,8 +1096,8 @@ export function PlannerShellClient({
                       <td className="px-4 py-3 text-xs text-[var(--v1-text-muted)]">
                         {(item.pillarId && pillarNameMap.get(item.pillarId)) || "-"}
                       </td>
-                      <td className="v1-tabular px-4 py-3 text-[var(--v1-text-muted)]">
-                        {item.publishDate ?? "-"}
+                      <td className="v1-tabular px-4 py-3 whitespace-nowrap text-[var(--v1-text-muted)]">
+                        {renderMilestoneText(item)}
                       </td>
                       <td className="px-4 py-2 text-right">
                         <button
@@ -1113,7 +1142,7 @@ export function PlannerShellClient({
                 </div>
                 <div className="mt-3 flex items-center justify-between gap-2">
                   <span className="v1-tabular text-sm text-[var(--v1-text-muted)]">
-                    {item.publishDate ?? "-"}
+                    {renderMilestoneText(item)}
                   </span>
                   <button
                     type="button"
