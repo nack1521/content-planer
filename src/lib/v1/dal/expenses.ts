@@ -1564,10 +1564,7 @@ export async function updateScopedExpense(
   expenseId: string,
   rawBody: unknown,
   meta?: { nowMs?: number }
-): Promise<{
-  expense: ExpenseDto;
-  revisionReset: boolean;
-}> {
+): Promise<ExpenseDetailDto & { revisionReset: boolean }> {
   await assertExpensesModuleAndRole(scope);
   const id = expenseId.trim();
   if (!id) {
@@ -1908,7 +1905,7 @@ export async function updateScopedExpense(
 
   const updated = await getScopedExpenseDetail(scope, id);
   return {
-    expense: updated.expense,
+    ...updated,
     revisionReset: shouldResetRevision,
   };
 }

@@ -1503,7 +1503,17 @@ describe("U05.5 — Stakeholders, Payer Transactions, 4-Date Workflow & P2 Regre
       { params: Promise.resolve({ workspaceId: pWs, expenseId: pExp.id }) }
     );
     assert.equal(expAmtPatch.status, 200);
-    const expAfterAmt = (await expAmtPatch.json()).expense;
+    const expAmtBody = await expAmtPatch.json();
+    // T-038: PATCH /expenses/[id] returns full ExpenseDetailDto contract alongside revisionReset (Personal)
+    assert.equal(expAmtBody.revisionReset, false);
+    assert.ok(Array.isArray(expAmtBody.currentRevisionSlots));
+    assert.ok(Array.isArray(expAmtBody.approvals));
+    assert.ok(Array.isArray(expAmtBody.eligibleSlotsForCurrentUser));
+    assert.ok(Array.isArray(expAmtBody.eligibleRejectSlotsForCurrentUser));
+    assert.equal(typeof expAmtBody.canCurrentUserApprove, "boolean");
+    assert.equal(typeof expAmtBody.canCurrentUserReject, "boolean");
+    assert.equal(typeof expAmtBody.needsRevisionReset, "boolean");
+    const expAfterAmt = expAmtBody.expense;
     assert.equal(expAfterAmt.amountSatang, 55000);
     assert.equal(expAfterAmt.payerStakeholderId, stkB.id);
     assert.equal(expAfterAmt.payerNameSnapshot, "Payer B");
@@ -1652,13 +1662,37 @@ describe("U05.5 — Stakeholders, Payer Transactions, 4-Date Workflow & P2 Regre
       ).json()
     ).expense;
 
+    // T-038: PATCH /expenses/[id] returns full ExpenseDetailDto contract alongside revisionReset (Team)
+    const tExpPatchRes = await expenseDetailRoute.PATCH(
+      makeRequest(`/api/v1/workspaces/${teamId}/expenses/${tExp.id}`, {
+        method: "PATCH",
+        cookie: secretary.cookie,
+        json: {
+          expectedVersion: tExp.version,
+          payee: "Lighting Rig Pro",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: teamId, expenseId: tExp.id }) }
+    );
+    assert.equal(tExpPatchRes.status, 200);
+    const tExpPatchBody = await tExpPatchRes.json();
+    assert.equal(tExpPatchBody.revisionReset, false);
+    assert.ok(Array.isArray(tExpPatchBody.currentRevisionSlots));
+    assert.ok(Array.isArray(tExpPatchBody.approvals));
+    assert.ok(Array.isArray(tExpPatchBody.eligibleSlotsForCurrentUser));
+    assert.ok(Array.isArray(tExpPatchBody.eligibleRejectSlotsForCurrentUser));
+    assert.equal(typeof tExpPatchBody.canCurrentUserApprove, "boolean");
+    assert.equal(typeof tExpPatchBody.canCurrentUserReject, "boolean");
+    assert.equal(typeof tExpPatchBody.needsRevisionReset, "boolean");
+    assert.equal(tExpPatchBody.expense.payee, "Lighting Rig Pro");
+
     const tSub = (
       await (
         await expenseSubmitRoute.POST(
           makeRequest(`/api/v1/workspaces/${teamId}/expenses/${tExp.id}/submit`, {
             method: "POST",
             cookie: secretary.cookie,
-            json: { expectedVersion: tExp.version },
+            json: { expectedVersion: tExpPatchBody.expense.version },
           }),
           { params: Promise.resolve({ workspaceId: teamId, expenseId: tExp.id }) }
         )

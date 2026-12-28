@@ -720,7 +720,7 @@ export function TransactionsLedgerPanel({
           <button
             type="button"
             onClick={() => setExportNotice(null)}
-            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] px-2.5 text-xs font-semibold underline-offset-2 hover:underline"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] px-2.5 text-xs font-semibold underline-offset-2 hover:underline"
           >
             {messages.app.close}
           </button>

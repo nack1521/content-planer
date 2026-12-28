@@ -129,6 +129,10 @@ export function SettingsClient({
   const [editStkRole, setEditStkRole] = useState("");
   const [editStkNote, setEditStkNote] = useState("");
   const [stkBusy, setStkBusy] = useState(false);
+  const [stakeholderFeedback, setStakeholderFeedback] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
   const [idemManager] = useState(() => createIdempotencyKeyManager());
 
   const [signingOut, setSigningOut] = useState(false);
@@ -422,7 +426,7 @@ export function SettingsClient({
     event.preventDefault();
     if (!canManageStakeholders || !stkName.trim() || stkBusy) return;
     setStkBusy(true);
-    setFeedback(null);
+    setStakeholderFeedback(null);
     const payload = {
       name: stkName.trim(),
       roleLabel: stkRoleLabel.trim() || null,
@@ -460,12 +464,12 @@ export function SettingsClient({
         setStkName("");
         setStkRoleLabel("");
         setStkNote("");
-        setFeedback({
+        setStakeholderFeedback({
           kind: "success",
           text: messages.stakeholders.saveSuccess,
         });
       } else {
-        setFeedback({
+        setStakeholderFeedback({
           kind: "error",
           text:
             res.status === 409
@@ -474,7 +478,7 @@ export function SettingsClient({
         });
       }
     } catch {
-      setFeedback({
+      setStakeholderFeedback({
         kind: "error",
         text: messages.settings.saveError,
       });
@@ -486,7 +490,7 @@ export function SettingsClient({
   async function handleSaveEditStakeholder(stk: StakeholderDto) {
     if (!canManageStakeholders || !editStkName.trim() || stkBusy) return;
     setStkBusy(true);
-    setFeedback(null);
+    setStakeholderFeedback(null);
     try {
       const res = await fetch(
         `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/stakeholders/${encodeURIComponent(stk.id)}`,
@@ -513,12 +517,12 @@ export function SettingsClient({
           )
         );
         setEditingStkId(null);
-        setFeedback({
+        setStakeholderFeedback({
           kind: "success",
           text: messages.stakeholders.saveSuccess,
         });
       } else {
-        setFeedback({
+        setStakeholderFeedback({
           kind: "error",
           text:
             res.status === 409
@@ -526,6 +530,11 @@ export function SettingsClient({
               : messages.settings.saveError,
         });
       }
+    } catch {
+      setStakeholderFeedback({
+        kind: "error",
+        text: messages.settings.saveError,
+      });
     } finally {
       setStkBusy(false);
     }
@@ -534,7 +543,7 @@ export function SettingsClient({
   async function handleArchiveStakeholder(stk: StakeholderDto) {
     if (!canManageStakeholders || stkBusy) return;
     setStkBusy(true);
-    setFeedback(null);
+    setStakeholderFeedback(null);
     try {
       const res = await fetch(
         `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/stakeholders/${encodeURIComponent(stk.id)}`,
@@ -555,9 +564,21 @@ export function SettingsClient({
             item.id === stk.id ? data.stakeholder! : item
           )
         );
+        setStakeholderFeedback({
+          kind: "success",
+          text: messages.stakeholders.saveSuccess,
+        });
       } else {
-        setFeedback({ kind: "error", text: messages.settings.saveError });
+        setStakeholderFeedback({
+          kind: "error",
+          text: messages.settings.saveError,
+        });
       }
+    } catch {
+      setStakeholderFeedback({
+        kind: "error",
+        text: messages.settings.saveError,
+      });
     } finally {
       setStkBusy(false);
     }
@@ -566,7 +587,7 @@ export function SettingsClient({
   async function handleRestoreStakeholder(stk: StakeholderDto) {
     if (!canManageStakeholders || stkBusy) return;
     setStkBusy(true);
-    setFeedback(null);
+    setStakeholderFeedback(null);
     try {
       const res = await fetch(
         `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/stakeholders/${encodeURIComponent(stk.id)}`,
@@ -590,12 +611,12 @@ export function SettingsClient({
             item.id === stk.id ? data.stakeholder! : item
           )
         );
-        setFeedback({
+        setStakeholderFeedback({
           kind: "success",
           text: messages.stakeholders.saveSuccess,
         });
       } else {
-        setFeedback({
+        setStakeholderFeedback({
           kind: "error",
           text:
             res.status === 409
@@ -603,6 +624,11 @@ export function SettingsClient({
               : messages.settings.saveError,
         });
       }
+    } catch {
+      setStakeholderFeedback({
+        kind: "error",
+        text: messages.settings.saveError,
+      });
     } finally {
       setStkBusy(false);
     }
@@ -1077,6 +1103,20 @@ export function SettingsClient({
                 />
               </div>
             </div>
+
+            {stakeholderFeedback && (
+              <div
+                role={stakeholderFeedback.kind === "error" ? "alert" : "status"}
+                data-v1-stakeholder-feedback={stakeholderFeedback.kind}
+                className={
+                  stakeholderFeedback.kind === "success"
+                    ? "rounded-[var(--v1-radius-control)] border border-[var(--v1-success-border)] bg-[var(--v1-success-bg)] px-3.5 py-2.5 text-sm text-[var(--v1-success)]"
+                    : "rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] bg-[var(--v1-danger-bg)] px-3.5 py-2.5 text-sm text-[var(--v1-danger)]"
+                }
+              >
+                {stakeholderFeedback.text}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1.5">
