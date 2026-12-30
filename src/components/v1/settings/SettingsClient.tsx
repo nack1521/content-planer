@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import {
   MODULE_KEYS,
@@ -133,6 +133,18 @@ export function SettingsClient({
     kind: "success" | "error";
     text: string;
   } | null>(null);
+  useEffect(() => {
+    if (!stakeholderFeedback) return;
+    const button = document.querySelector("[data-v1-stakeholder-add-btn]");
+    const nav = document.querySelector("[data-v1-mobile-nav]");
+    if (!button || !nav || !nav.getClientRects().length) return;
+    const rect = button.getBoundingClientRect();
+    const bottom = nav.getBoundingClientRect().top;
+    if (rect.top >= 0 && rect.bottom > bottom - 8) {
+      button.scrollIntoView({ block: "center", behavior: "instant" });
+    }
+  }, [stakeholderFeedback]);
+
   const [idemManager] = useState(() => createIdempotencyKeyManager());
 
   const [signingOut, setSigningOut] = useState(false);
