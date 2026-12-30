@@ -23,4 +23,6 @@ export * from "@/lib/v1/dal/expenses";
 export * from "@/lib/v1/dal/finances";
 export * from "@/lib/v1/dal/stakeholders";
 export * from "@/lib/v1/dal/transactions";
+export * from "@/lib/v1/dal/billing";
+export * from "@/lib/v1/dal/billing-files";
 export * from "@/lib/v1/dal/dashboard";

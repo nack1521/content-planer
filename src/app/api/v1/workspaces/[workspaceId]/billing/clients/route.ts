@@ -1,0 +1,102 @@
+import { randomUUID } from "node:crypto";
+import { errorResponseFromUnknown, jsonNoStore } from "@/lib/v1/auth/csrf";
+import {
+  readJsonObjectBody,
+  resolveMutationScope,
+} from "@/lib/v1/auth/route-helpers";
+import {
+  createScopedBillingClient,
+  listScopedBillingClients,
+} from "@/lib/v1/dal/billing";
+import { DalError } from "@/lib/v1/dal/errors";
+import { resolveScope } from "@/lib/v1/dal/scope";
+import {
+  extractIdempotencyKey,
+  parsePositiveIntQuery,
+} from "@/lib/v1/dal/validation";
+
+export const dynamic = "force-dynamic";
+
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ workspaceId: string }> }
+): Promise<Response> {
+  const requestId = randomUUID();
+  try {
+    const { workspaceId } = await context.params;
+    const scope = await resolveScope(request.headers, workspaceId, {
+      moduleKey: "finance",
+      allowedRoles: ["owner", "manager", "secretary"],
+      requestId,
+    });
+
+    const url = new URL(request.url);
+    const archivedParam = url.searchParams.get("archived") ?? "active";
+    if (
+      archivedParam !== "active" &&
+      archivedParam !== "archived" &&
+      archivedParam !== "all"
+    ) {
+      throw new DalError(422, "INVALID_INPUT", requestId, "Invalid archived param");
+    }
+
+    const page = parsePositiveIntQuery(
+      url.searchParams.get("page"),
+      1,
+      1,
+      10000,
+      requestId
+    );
+    const limit = parsePositiveIntQuery(
+      url.searchParams.get("limit"),
+      25,
+      1,
+      100,
+      requestId
+    );
+
+    const result = await listScopedBillingClients(scope, {
+      search: url.searchParams.get("q") ?? undefined,
+      archived: archivedParam,
+      page,
+      limit,
+    });
+
+    return jsonNoStore({ ok: true, ...result, requestId });
+  } catch (error) {
+    return errorResponseFromUnknown(error, requestId);
+  }
+}
+
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ workspaceId: string }> }
+): Promise<Response> {
+  const requestId = randomUUID();
+  try {
+    const { workspaceId } = await context.params;
+    const scope = await resolveMutationScope(request, workspaceId, {
+      moduleKey: "finance",
+      allowedRoles: ["owner", "manager", "secretary"],
+      requestId,
+    });
+
+    const body = await readJsonObjectBody(request, requestId);
+    const idempotencyKey = extractIdempotencyKey(request, body);
+    const created = await createScopedBillingClient(scope, body, {
+      idempotencyKey,
+    });
+
+    return jsonNoStore(
+      {
+        ok: true,
+        client: created.client,
+        replayed: created.replayed,
+        requestId,
+      },
+      { status: created.replayed ? 200 : 201 }
+    );
+  } catch (error) {
+    return errorResponseFromUnknown(error, requestId);
+  }
+}
