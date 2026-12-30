@@ -33,6 +33,7 @@ export type V1WorkspaceSection =
   | "items"
   | "expenses"
   | "finance"
+  | "playground"
   | "settings";
 
 export function buildWorkspacePath(
