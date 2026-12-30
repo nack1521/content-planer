@@ -224,7 +224,7 @@ export function DraftDocumentEditor({
   };
 
   // Live exact integer satang calculation via Phase 1A engine
-  const preview = useMemo(() => {
+  const preview = (() => {
     const vatBps = parsePercentToBps(vatPct, 1500);
     const whtBps = parsePercentToBps(whtPct, 1500);
     const docDiscount = parseThbToSatang(discountThb, { allowZero: true });
@@ -311,18 +311,7 @@ export function DraftDocumentEditor({
     } catch {
       return { ok: false as const, reason: b.errorInvalidInput };
     }
-  }, [
-    b.errorInvalidInput,
-    b.installmentSumMismatch,
-    discountThb,
-    docType,
-    installments,
-    items,
-    pricingMode,
-    vatMode,
-    vatPct,
-    whtPct,
-  ]);
+  })();
 
   const requestClose = () => {
     if (dirty) {

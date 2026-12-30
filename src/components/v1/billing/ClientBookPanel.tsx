@@ -67,7 +67,8 @@ export function ClientBookPanel({
   const b = messages.billing;
   const idPrefix = useId();
   const [clients, setClients] = useState<BillingClientDto[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const [refreshSeq, setRefreshSeq] = useState(0);
   const [search, setSearch] = useState("");
   const [archivedFilter, setArchivedFilter] = useState<
     "active" | "archived" | "all"
@@ -92,19 +93,27 @@ export function ClientBookPanel({
   const abortRef = useRef<AbortController | null>(null);
   const idemRef = useRef(createIdempotencyKeyManager());
 
-  const fetchClients = useCallback(
-    async (targetPage = page) => {
-      abortRef.current?.abort();
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
+  const requestKey = `${workspaceId}|${archivedFilter}|${search}|${page}|${refreshSeq}`;
+  const loading = loadedKey !== requestKey;
 
-      setLoading(true);
-      setErrorBanner(null);
+  const fetchClients = useCallback((targetPage?: number) => {
+    if (typeof targetPage === "number") {
+      setPage(targetPage);
+    }
+    setRefreshSeq((s) => s + 1);
+  }, []);
+
+  useEffect(() => {
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    const run = async () => {
       try {
         const qs = new URLSearchParams();
         if (search.trim()) qs.set("q", search.trim());
         qs.set("archived", archivedFilter);
-        qs.set("page", String(targetPage));
+        qs.set("page", String(page));
         qs.set("limit", "25");
 
         const res = await fetch(
@@ -120,37 +129,41 @@ export function ClientBookPanel({
           requestId?: string;
         } | null;
 
+        if (ctrl.signal.aborted) return;
         if (!res.ok || !data?.items) {
           if (res.status === 403) onAccessDenied();
           const err = formatBillingApiError(res.status, data, messages);
           setErrorBanner({ text: err.text, requestId: err.requestId });
           setClients([]);
+          setLoadedKey(requestKey);
           return;
         }
+        setErrorBanner(null);
         setClients(data.items);
-        setPage(data.page ?? 1);
         setTotalPages(data.totalPages ?? 1);
+        setLoadedKey(requestKey);
       } catch (e) {
         if ((e as Error)?.name === "AbortError") return;
         setErrorBanner({ text: b.errorServiceUnavailable });
-      } finally {
-        setLoading(false);
+        setLoadedKey(requestKey);
       }
-    },
-    [archivedFilter, b.errorServiceUnavailable, messages, onAccessDenied, page, search, workspaceId]
-  );
-
-  useEffect(() => {
-    setClients([]);
-    setEditingClient(null);
-    setConfirmArchive(null);
-    idemRef.current.clearAll();
-    void fetchClients(1);
-    return () => {
-      abortRef.current?.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId, archivedFilter, search]);
+
+    void run();
+    return () => {
+      ctrl.abort();
+    };
+  }, [
+    archivedFilter,
+    b.errorServiceUnavailable,
+    messages,
+    onAccessDenied,
+    page,
+    refreshSeq,
+    requestKey,
+    search,
+    workspaceId,
+  ]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

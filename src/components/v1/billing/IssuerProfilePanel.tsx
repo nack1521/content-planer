@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   billingFileReadUrl,
   bpsToPercentString,
@@ -130,12 +130,6 @@ export function IssuerProfilePanel({
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const sigInputRef = useRef<HTMLInputElement | null>(null);
   const idemRef = useRef(createIdempotencyKeyManager());
-
-  useEffect(() => {
-    setForm(buildFormFromProfile(profile));
-    setFeedback(null);
-    idemRef.current.clearAll();
-  }, [profile, workspaceId]);
 
   const canTickPromptPay =
     form.promptpayProxyType !== "" &&

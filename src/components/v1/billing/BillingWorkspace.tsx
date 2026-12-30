@@ -7,11 +7,13 @@ import {
   formatSatangBaht,
 } from "@/components/v1/billing/billing-helpers";
 import { ClientBookPanel } from "@/components/v1/billing/ClientBookPanel";
+import { DocumentDetailPanel } from "@/components/v1/billing/DocumentDetailPanel";
 import {
   DraftDocumentEditor,
   type DraftEditorSeed,
 } from "@/components/v1/billing/DraftDocumentEditor";
 import { IssuerProfilePanel } from "@/components/v1/billing/IssuerProfilePanel";
+import { PrintSheet } from "@/components/v1/billing/PrintSheet";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import type {
   BillingClientDto,
@@ -20,6 +22,7 @@ import type {
   BillingDocumentDto,
   BillingDocumentStatus,
   BillingProfileDto,
+  InstallmentPromptPayQrDto,
 } from "@/lib/v1/dal/billing";
 import type { FinanceItemDto } from "@/lib/v1/dal/finances";
 import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
@@ -56,9 +59,43 @@ export function getDocumentStatusLabel(
   }
 }
 
-export function BillingWorkspace({
+async function waitForPrintSheetAssets(): Promise<void> {
+  if (typeof document === "undefined") return;
+  if (document.fonts && document.fonts.ready) {
+    await document.fonts.ready.catch(() => {});
+  }
+  const sheet = document.querySelector<HTMLElement>(
+    '[data-v1-billing-print-sheet="true"]'
+  );
+  if (!sheet) return;
+  const imgs = Array.from(sheet.querySelectorAll("img"));
+  await Promise.all(
+    imgs.map((img) => {
+      if (img.complete) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const done = () => resolve();
+        img.addEventListener("load", done, { once: true });
+        img.addEventListener("error", done, { once: true });
+        window.setTimeout(done, 2500);
+      });
+    })
+  );
+}
+
+export function BillingWorkspace(props: BillingWorkspaceProps) {
+  const { workspace, role } = useV1Shell();
+  // Keying by workspace + role immediately unmounts, aborts, and purges all sensitive billing state on switch
+  return (
+    <BillingWorkspaceInner
+      key={`${workspace.id}:${role}`}
+      {...props}
+    />
+  );
+}
+
+function BillingWorkspaceInner({
   finances,
-  stakeholders: _stakeholders,
+  stakeholders,
   onRefreshFinances,
 }: BillingWorkspaceProps) {
   const { locale, messages, workspace, role, flags } = useV1Shell();
@@ -73,11 +110,12 @@ export function BillingWorkspace({
   const [accessDenied, setAccessDenied] = useState(!canAccess);
 
   const [profile, setProfile] = useState<BillingProfileDto | null>(null);
-  const [profileLoading, setProfileLoading] = useState(true);
+  const [profileLoading, setProfileLoading] = useState(canAccess);
   const [clients, setClients] = useState<BillingClientDto[]>([]);
 
   const [documents, setDocuments] = useState<BillingDocumentDto[]>([]);
-  const [docsLoading, setDocsLoading] = useState(true);
+  const [loadedDocsKey, setLoadedDocsKey] = useState<string | null>(null);
+  const [docsRefreshSeq, setDocsRefreshSeq] = useState(0);
   const [docTypeFilter, setDocTypeFilter] = useState<"" | BillingDocType>("");
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
@@ -88,6 +126,10 @@ export function BillingWorkspace({
   const [selectedDetail, setSelectedDetail] =
     useState<BillingDocumentDetailDto | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [activeQr, setActiveQr] = useState<InstallmentPromptPayQrDto | null>(
+    null
+  );
+  const [printing, setPrinting] = useState(false);
 
   const [editorSeed, setEditorSeed] = useState<DraftEditorSeed | null>(null);
   const [showIssueConfirm, setShowIssueConfirm] = useState(false);
@@ -103,7 +145,7 @@ export function BillingWorkspace({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const idemRef = useRef(createIdempotencyKeyManager());
 
-  // Purge all billing state & abort in-flight requests on workspace/role change
+  // Purge all sensitive billing state, QR, and previews immediately on workspace/role change
   const purgeAllState = useCallback(() => {
     abortRef.current?.abort();
     detailAbortRef.current?.abort();
@@ -113,6 +155,7 @@ export function BillingWorkspace({
     setDocuments([]);
     setSelectedDocId(null);
     setSelectedDetail(null);
+    setActiveQr(null);
     setEditorSeed(null);
     setShowIssueConfirm(false);
     setNotice(null);
@@ -162,74 +205,25 @@ export function BillingWorkspace({
     [handleAccessDenied, workspaceId]
   );
 
-  const loadDocuments = useCallback(
-    async (targetPage = page) => {
-      abortRef.current?.abort();
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
+  const docsRequestKey = `${workspaceId}|${docTypeFilter}|${statusFilter}|${search}|${page}|${docsRefreshSeq}`;
+  const docsLoading =
+    canAccess && !accessDenied && loadedDocsKey !== docsRequestKey;
 
-      setDocsLoading(true);
-      try {
-        const qs = new URLSearchParams();
-        if (docTypeFilter) qs.set("docType", docTypeFilter);
-        if (statusFilter) qs.set("status", statusFilter);
-        if (search.trim()) qs.set("q", search.trim());
-        qs.set("page", String(targetPage));
-        qs.set("limit", "25");
-
-        const res = await fetch(
-          `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/documents?${qs.toString()}`,
-          { credentials: "same-origin", signal: ctrl.signal }
-        );
-        const data = (await res.json().catch(() => null)) as {
-          ok?: boolean;
-          items?: BillingDocumentDto[];
-          page?: number;
-          totalPages?: number;
-          code?: string;
-          requestId?: string;
-        } | null;
-
-        if (!res.ok || !data?.items) {
-          if (res.status === 403) {
-            handleAccessDenied();
-            return;
-          }
-          const err = formatBillingApiError(res.status, data, messages);
-          setNotice({ kind: "error", text: err.text, requestId: err.requestId });
-          setDocuments([]);
-          return;
-        }
-
-        setDocuments(data.items);
-        setPage(data.page ?? 1);
-        setTotalPages(data.totalPages ?? 1);
-      } catch (e) {
-        if ((e as Error)?.name === "AbortError") return;
-        setNotice({ kind: "error", text: b.errorServiceUnavailable });
-      } finally {
-        setDocsLoading(false);
-      }
-    },
-    [
-      b.errorServiceUnavailable,
-      docTypeFilter,
-      handleAccessDenied,
-      messages,
-      page,
-      search,
-      statusFilter,
-      workspaceId,
-    ]
-  );
+  const loadDocuments = useCallback(async (targetPage?: number) => {
+    if (typeof targetPage === "number") {
+      setPage(targetPage);
+    }
+    setDocsRefreshSeq((s) => s + 1);
+  }, []);
 
   const loadDocumentDetail = useCallback(
-    async (docId: string) => {
+    async (docId: string): Promise<BillingDocumentDetailDto | null> => {
       detailAbortRef.current?.abort();
       const ctrl = new AbortController();
       detailAbortRef.current = ctrl;
 
       setSelectedDocId(docId);
+      setActiveQr(null);
       setDetailLoading(true);
       setNotice(null);
       try {
@@ -248,21 +242,24 @@ export function BillingWorkspace({
         if (!res.ok || !data?.document || !data.items || !data.installments) {
           if (res.status === 403) {
             handleAccessDenied();
-            return;
+            return null;
           }
           const err = formatBillingApiError(res.status, data, messages);
           setNotice({ kind: "error", text: err.text, requestId: err.requestId });
           setSelectedDetail(null);
-          return;
+          return null;
         }
-        setSelectedDetail({
+        const loaded: BillingDocumentDetailDto = {
           document: data.document,
           items: data.items,
           installments: data.installments,
-        });
+        };
+        setSelectedDetail(loaded);
+        return loaded;
       } catch (e) {
-        if ((e as Error)?.name === "AbortError") return;
+        if ((e as Error)?.name === "AbortError") return null;
         setNotice({ kind: "error", text: b.errorServiceUnavailable });
+        return null;
       } finally {
         setDetailLoading(false);
       }
@@ -271,23 +268,122 @@ export function BillingWorkspace({
   );
 
   useEffect(() => {
-    purgeAllState();
-    setAccessDenied(!canAccess);
     if (!canAccess) return;
     const ctrl = new AbortController();
-    void loadProfileAndClients(ctrl.signal);
+    const run = async () => {
+      try {
+        const [profRes, clientRes] = await Promise.all([
+          fetch(
+            `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/profile`,
+            { credentials: "same-origin", signal: ctrl.signal }
+          ),
+          fetch(
+            `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/clients?archived=active&limit=100`,
+            { credentials: "same-origin", signal: ctrl.signal }
+          ),
+        ]);
+        if (ctrl.signal.aborted) return;
+        if (profRes.status === 403 || clientRes.status === 403) {
+          handleAccessDenied();
+          return;
+        }
+        if (profRes.ok) {
+          const pData = (await profRes.json().catch(() => null)) as {
+            profile?: BillingProfileDto | null;
+          } | null;
+          setProfile(pData?.profile ?? null);
+        }
+        if (clientRes.ok) {
+          const cData = (await clientRes.json().catch(() => null)) as {
+            items?: BillingClientDto[];
+          } | null;
+          setClients(cData?.items ?? []);
+        }
+      } catch (e) {
+        if ((e as Error)?.name === "AbortError") return;
+      } finally {
+        if (!ctrl.signal.aborted) {
+          setProfileLoading(false);
+        }
+      }
+    };
+    void run();
     return () => {
       ctrl.abort();
-      purgeAllState();
+      abortRef.current?.abort();
+      detailAbortRef.current?.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId, role]);
+  }, [canAccess, handleAccessDenied, workspaceId]);
 
   useEffect(() => {
     if (!canAccess || accessDenied) return;
-    void loadDocuments(1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId, role, docTypeFilter, statusFilter, search]);
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
+    const run = async () => {
+      try {
+        const qs = new URLSearchParams();
+        if (docTypeFilter) qs.set("docType", docTypeFilter);
+        if (statusFilter) qs.set("status", statusFilter);
+        if (search.trim()) qs.set("q", search.trim());
+        qs.set("page", String(page));
+        qs.set("limit", "25");
+
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/documents?${qs.toString()}`,
+          { credentials: "same-origin", signal: ctrl.signal }
+        );
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          items?: BillingDocumentDto[];
+          page?: number;
+          totalPages?: number;
+          code?: string;
+          requestId?: string;
+        } | null;
+
+        if (ctrl.signal.aborted) return;
+        if (!res.ok || !data?.items) {
+          if (res.status === 403) {
+            handleAccessDenied();
+            return;
+          }
+          const err = formatBillingApiError(res.status, data, messages);
+          setNotice({ kind: "error", text: err.text, requestId: err.requestId });
+          setDocuments([]);
+          setLoadedDocsKey(docsRequestKey);
+          return;
+        }
+
+        setDocuments(data.items);
+        setTotalPages(data.totalPages ?? 1);
+        setLoadedDocsKey(docsRequestKey);
+      } catch (e) {
+        if ((e as Error)?.name === "AbortError") return;
+        setNotice({ kind: "error", text: b.errorServiceUnavailable });
+        setLoadedDocsKey(docsRequestKey);
+      }
+    };
+
+    void run();
+    return () => {
+      ctrl.abort();
+    };
+  }, [
+    accessDenied,
+    b.errorServiceUnavailable,
+    canAccess,
+    docTypeFilter,
+    docsRefreshSeq,
+    docsRequestKey,
+    handleAccessDenied,
+    messages,
+    page,
+    search,
+    statusFilter,
+    workspaceId,
+  ]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -460,6 +556,20 @@ export function BillingWorkspace({
     }
   };
 
+  // Reload latest document, await fonts & images, then invoke browser A4 print (never re-issues)
+  const handlePrintRequested = useCallback(async () => {
+    if (!selectedDocId || printing) return;
+    setPrinting(true);
+    try {
+      await loadDocumentDetail(selectedDocId);
+      await new Promise((r) => window.setTimeout(r, 80));
+      await waitForPrintSheetAssets();
+      window.print();
+    } finally {
+      setPrinting(false);
+    }
+  }, [loadDocumentDetail, printing, selectedDocId]);
+
   if (accessDenied || !canAccess) {
     return (
       <div data-v1-billing="true" className="p-4">
@@ -471,521 +581,450 @@ export function BillingWorkspace({
   }
 
   const activeDoc = selectedDetail?.document ?? null;
-  const hasPlannedInstallments =
-    selectedDetail?.installments.some(
-      (i) => i.status === "planned" && i.financeId === null
-    ) ?? false;
 
   return (
-    <section
-      data-v1-billing="true"
-      aria-label={b.subtabDocuments}
-    >
-      {/* Sub-tabs bar */}
-      <div className="bt-subtabs" data-print-hide="true">
-        <div
-          role="tablist"
-          aria-label={b.subtabDocuments}
-          className="bt-subtab-list"
-        >
-          {(
-            [
-              ["documents", b.subtabDocuments],
-              ["clients", b.subtabClients],
-              ["issuer", b.subtabIssuer],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              aria-selected={subTab === key}
-              data-v1-billing-subtab={key}
-              className="bt-subtab"
-              onClick={() => {
-                setSubTab(key);
-                setEditorSeed(null);
-              }}
-            >
-              {label}
-            </button>
-          ))}
+    <>
+      <section
+        data-v1-billing="true"
+        data-print-hide="true"
+        aria-label={b.subtabDocuments}
+      >
+        {/* Sub-tabs bar */}
+        <div className="bt-subtabs">
+          <div
+            role="tablist"
+            aria-label={b.subtabDocuments}
+            className="bt-subtab-list"
+          >
+            {(
+              [
+                ["documents", b.subtabDocuments],
+                ["clients", b.subtabClients],
+                ["issuer", b.subtabIssuer],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={subTab === key}
+                data-v1-billing-subtab={key}
+                className="bt-subtab"
+                onClick={() => {
+                  setSubTab(key);
+                  setEditorSeed(null);
+                  setActiveQr(null);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {subTab === "documents" && !editorSeed && (
+            <div className="flex flex-wrap gap-2 py-2">
+              <button
+                type="button"
+                data-v1-billing-new-qt="true"
+                className="bt-btn bt-btn-primary"
+                onClick={(e) => {
+                  returnFocusRef.current = e.currentTarget;
+                  setEditorSeed({ mode: "create", docType: "QT" });
+                  setActiveQr(null);
+                  setNotice(null);
+                }}
+              >
+                {b.newQuotation}
+              </button>
+              <button
+                type="button"
+                data-v1-billing-new-rc="true"
+                className="bt-btn"
+                onClick={(e) => {
+                  returnFocusRef.current = e.currentTarget;
+                  setEditorSeed({ mode: "create", docType: "RC" });
+                  setActiveQr(null);
+                  setNotice(null);
+                }}
+              >
+                {b.newReceipt}
+              </button>
+            </div>
+          )}
         </div>
 
-        {subTab === "documents" && !editorSeed && (
-          <div className="flex flex-wrap gap-2 py-2">
-            <button
-              type="button"
-              data-v1-billing-new-qt="true"
-              className="bt-btn bt-btn-primary"
-              onClick={(e) => {
-                returnFocusRef.current = e.currentTarget;
-                setEditorSeed({ mode: "create", docType: "QT" });
-                setNotice(null);
-              }}
-            >
-              {b.newQuotation}
-            </button>
-            <button
-              type="button"
-              data-v1-billing-new-rc="true"
-              className="bt-btn"
-              onClick={(e) => {
-                returnFocusRef.current = e.currentTarget;
-                setEditorSeed({ mode: "create", docType: "RC" });
-                setNotice(null);
-              }}
-            >
-              {b.newReceipt}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Sub-tab content */}
-      {subTab === "issuer" ? (
-        <IssuerProfilePanel
-          workspaceId={workspaceId}
-          canEdit={canEditProfile}
-          uploadsEnabled={uploadsEnabled}
-          locale={locale}
-          messages={messages}
-          profile={profile}
-          loading={profileLoading}
-          onProfileSaved={(saved) => setProfile(saved)}
-          onAccessDenied={handleAccessDenied}
-        />
-      ) : subTab === "clients" ? (
-        <ClientBookPanel
-          workspaceId={workspaceId}
-          messages={messages}
-          onClientsChanged={() => void loadProfileAndClients()}
-          onAccessDenied={handleAccessDenied}
-        />
-      ) : editorSeed ? (
-        <DraftDocumentEditor
-          workspaceId={workspaceId}
-          locale={locale}
-          messages={messages}
-          seed={editorSeed}
-          profile={profile}
-          clients={clients}
-          finances={finances}
-          onSaved={(savedDetail) => {
-            setEditorSeed(null);
-            setSelectedDocId(savedDetail.document.id);
-            setSelectedDetail(savedDetail);
-            void loadDocuments(1);
-          }}
-          onClose={() => {
-            setEditorSeed(null);
-            returnFocusRef.current?.focus();
-          }}
-          onAccessDenied={handleAccessDenied}
-        />
-      ) : (
-        <div
-          className={`bt-split ${selectedDocId ? "bt-split-has-detail" : ""}`}
-          data-print-hide="true"
-        >
-          {/* Left: Document filters & list */}
-          <div>
-            {!profile && !profileLoading && (
-              <div className="bt-notice bt-notice-warn flex flex-wrap items-center justify-between gap-2">
-                <span>{b.issuerEmptyNotice}</span>
-                {canEditProfile && (
-                  <button
-                    type="button"
-                    className="bt-btn"
-                    onClick={() => setSubTab("issuer")}
-                  >
-                    {b.subtabIssuer}
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="bt-rail flex flex-wrap items-center gap-2">
-              <input
-                type="search"
-                aria-label={b.searchDocsPlaceholder}
-                placeholder={b.searchDocsPlaceholder}
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setPage(1);
-                }}
-                className="bt-input min-w-0 flex-1 basis-48"
-              />
-              <select
-                aria-label={b.docTypeAll}
-                value={docTypeFilter}
-                onChange={(e) => {
-                  setDocTypeFilter(e.target.value as "" | BillingDocType);
-                  setPage(1);
-                }}
-                className="bt-select w-auto min-w-[130px]"
-              >
-                <option value="">{b.docTypeAll}</option>
-                <option value="QT">{b.docTypeQT}</option>
-                <option value="RC">{b.docTypeRC}</option>
-              </select>
-              <select
-                aria-label={b.colStatus}
-                value={statusFilter}
-                onChange={(e) => {
-                  setStatusFilter(e.target.value);
-                  setPage(1);
-                }}
-                className="bt-select w-auto min-w-[150px]"
-              >
-                <option value="">{b.statusAll}</option>
-                <option value="draft">{b.statusDraft}</option>
-                <option value="issued">{b.statusIssued}</option>
-                <option value="accepted">{b.statusAccepted}</option>
-                <option value="partially_paid">{b.statusPartiallyPaid}</option>
-                <option value="paid">{b.statusPaid}</option>
-                <option value="void">{b.statusVoid}</option>
-                <option value="expired">{b.statusExpired}</option>
-              </select>
-            </div>
-
-            {notice && !selectedDocId && (
-              <div
-                role={notice.kind === "error" ? "alert" : "status"}
-                className={`bt-notice ${
-                  notice.kind === "error"
-                    ? "bt-notice-error"
-                    : notice.kind === "ok"
-                      ? "bt-notice-ok"
-                      : ""
-                }`}
-              >
-                {notice.text}
-                {notice.requestId && (
-                  <span className="bt-mono ml-2">({notice.requestId})</span>
-                )}
-              </div>
-            )}
-
-            {docsLoading ? (
-              <div className="p-4 text-sm text-[var(--bt-muted)]">
-                {messages.app.loading}
-              </div>
-            ) : documents.length === 0 ? (
-              <div className="p-6 text-sm text-[var(--bt-muted)]">
-                <p>
-                  {search.trim() || docTypeFilter || statusFilter
-                    ? b.emptyDocsFiltered
-                    : b.emptyDocsTitle}
-                </p>
-                {(search.trim() || docTypeFilter || statusFilter) && (
-                  <button
-                    type="button"
-                    className="bt-btn mt-3"
-                    onClick={() => {
-                      setSearch("");
-                      setDocTypeFilter("");
-                      setStatusFilter("");
-                    }}
-                  >
-                    {messages.app.clearFilters}
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div>
-                {documents.map((doc) => {
-                  const selected = selectedDocId === doc.id;
-                  return (
-                    <button
-                      key={doc.id}
-                      type="button"
-                      data-selected={selected ? "true" : "false"}
-                      data-v1-billing-doc-row={doc.id}
-                      className="bt-row-btn"
-                      onClick={(e) => {
-                        returnFocusRef.current = e.currentTarget;
-                        void loadDocumentDetail(doc.id);
-                      }}
-                    >
-                      <div className="flex items-baseline justify-between gap-3">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <span className="bt-mono font-bold text-[var(--bt-ink)]">
-                            {doc.docNo ?? b.statusDraft}
-                          </span>
-                          <span className="text-[13px] font-semibold text-[var(--bt-muted)]">
-                            {doc.docType}
-                          </span>
-                          <span className={`bt-status bt-status-${doc.status}`}>
-                            <span
-                              className="bt-status-dot"
-                              aria-hidden="true"
-                            />
-                            {getDocumentStatusLabel(doc.status, messages)}
-                          </span>
-                        </div>
-                        <span className="bt-tabular shrink-0 text-[15px] font-bold text-[var(--bt-ink)]">
-                          {formatSatangBaht(doc.netPayableSatang, locale)}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[14px] text-[var(--bt-muted)]">
-                        <span className="bt-wrap">{doc.clientLegalName}</span>
-                        <span className="bt-tabular text-[13px]">
-                          {doc.issueDate}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {totalPages > 1 && (
-              <div className="bt-section-bar">
-                <span className="bt-tabular text-[13.5px] text-[var(--bt-muted)]">
-                  {messages.app.pageOf} {page} / {totalPages}
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    className="bt-btn"
-                    disabled={page <= 1}
-                    onClick={() => void loadDocuments(page - 1)}
-                  >
-                    {messages.app.prev}
-                  </button>
-                  <button
-                    type="button"
-                    className="bt-btn"
-                    disabled={page >= totalPages}
-                    onClick={() => void loadDocuments(page + 1)}
-                  >
-                    {messages.app.next}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Right: Detail pane (Commit 1: header, draft actions, issue, accept, receivables) */}
-          {selectedDocId && (
-            <div className="bt-detail-pane" data-v1-billing-detail="true">
-              {detailLoading || !selectedDetail || !activeDoc ? (
-                <div className="p-4 text-sm text-[var(--bt-muted)]">
-                  {messages.app.loading}
-                </div>
-              ) : (
-                <div className="divide-y divide-[var(--bt-rule)]">
-                  <div className="bt-section-bar">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="bt-mono text-[15px] font-bold">
-                          {activeDoc.docNo ?? b.statusDraft}
-                        </span>
-                        <span
-                          className={`bt-status bt-status-${activeDoc.status}`}
-                        >
-                          <span className="bt-status-dot" aria-hidden="true" />
-                          {getDocumentStatusLabel(activeDoc.status, messages)}
-                        </span>
-                      </div>
-                      <p className="bt-wrap text-[14px] text-[var(--bt-muted)]">
-                        {activeDoc.clientLegalName} · {activeDoc.issueDate}
-                      </p>
-                    </div>
+        {/* Sub-tab content */}
+        {subTab === "issuer" ? (
+          <IssuerProfilePanel
+            key={`${workspaceId}:${profile?.updatedAt ?? "none"}`}
+            workspaceId={workspaceId}
+            canEdit={canEditProfile}
+            uploadsEnabled={uploadsEnabled}
+            locale={locale}
+            messages={messages}
+            profile={profile}
+            loading={profileLoading}
+            onProfileSaved={(saved) => {
+              setProfile(saved);
+              setActiveQr(null);
+            }}
+            onAccessDenied={handleAccessDenied}
+          />
+        ) : subTab === "clients" ? (
+          <ClientBookPanel
+            key={workspaceId}
+            workspaceId={workspaceId}
+            messages={messages}
+            onClientsChanged={() => void loadProfileAndClients()}
+            onAccessDenied={handleAccessDenied}
+          />
+        ) : editorSeed ? (
+          <DraftDocumentEditor
+            workspaceId={workspaceId}
+            locale={locale}
+            messages={messages}
+            seed={editorSeed}
+            profile={profile}
+            clients={clients}
+            finances={finances}
+            onSaved={(savedDetail) => {
+              setEditorSeed(null);
+              setSelectedDocId(savedDetail.document.id);
+              setSelectedDetail(savedDetail);
+              setActiveQr(null);
+              void loadDocuments(1);
+            }}
+            onClose={() => {
+              setEditorSeed(null);
+              returnFocusRef.current?.focus();
+            }}
+            onAccessDenied={handleAccessDenied}
+          />
+        ) : (
+          <div
+            className={`bt-split ${selectedDocId ? "bt-split-has-detail" : ""}`}
+          >
+            {/* Left: Document filters & list */}
+            <div>
+              {!profile && !profileLoading && (
+                <div className="bt-notice bt-notice-warn flex flex-wrap items-center justify-between gap-2">
+                  <span>{b.issuerEmptyNotice}</span>
+                  {canEditProfile && (
                     <button
                       type="button"
                       className="bt-btn"
+                      onClick={() => setSubTab("issuer")}
+                    >
+                      {b.subtabIssuer}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="bt-rail flex flex-wrap items-center gap-2">
+                <input
+                  type="search"
+                  aria-label={b.searchDocsPlaceholder}
+                  placeholder={b.searchDocsPlaceholder}
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(1);
+                  }}
+                  className="bt-input min-w-0 flex-1 basis-48"
+                />
+                <select
+                  aria-label={b.docTypeAll}
+                  value={docTypeFilter}
+                  onChange={(e) => {
+                    setDocTypeFilter(e.target.value as "" | BillingDocType);
+                    setPage(1);
+                  }}
+                  className="bt-select w-auto min-w-[130px]"
+                >
+                  <option value="">{b.docTypeAll}</option>
+                  <option value="QT">{b.docTypeQT}</option>
+                  <option value="RC">{b.docTypeRC}</option>
+                </select>
+                <select
+                  aria-label={b.colStatus}
+                  value={statusFilter}
+                  onChange={(e) => {
+                    setStatusFilter(e.target.value);
+                    setPage(1);
+                  }}
+                  className="bt-select w-auto min-w-[150px]"
+                >
+                  <option value="">{b.statusAll}</option>
+                  <option value="draft">{b.statusDraft}</option>
+                  <option value="issued">{b.statusIssued}</option>
+                  <option value="accepted">{b.statusAccepted}</option>
+                  <option value="partially_paid">{b.statusPartiallyPaid}</option>
+                  <option value="paid">{b.statusPaid}</option>
+                  <option value="void">{b.statusVoid}</option>
+                  <option value="expired">{b.statusExpired}</option>
+                </select>
+              </div>
+
+              {notice && !selectedDocId && (
+                <div
+                  role={notice.kind === "error" ? "alert" : "status"}
+                  className={`bt-notice ${
+                    notice.kind === "error"
+                      ? "bt-notice-error"
+                      : notice.kind === "ok"
+                        ? "bt-notice-ok"
+                        : ""
+                  }`}
+                >
+                  {notice.text}
+                  {notice.requestId && (
+                    <span className="bt-mono ml-2">({notice.requestId})</span>
+                  )}
+                </div>
+              )}
+
+              {docsLoading ? (
+                <div className="p-4 text-sm text-[var(--bt-muted)]">
+                  {messages.app.loading}
+                </div>
+              ) : documents.length === 0 ? (
+                <div className="p-6 text-sm text-[var(--bt-muted)]">
+                  <p>
+                    {search.trim() || docTypeFilter || statusFilter
+                      ? b.emptyDocsFiltered
+                      : b.emptyDocsTitle}
+                  </p>
+                  {(search.trim() || docTypeFilter || statusFilter) && (
+                    <button
+                      type="button"
+                      className="bt-btn mt-3"
                       onClick={() => {
-                        setSelectedDocId(null);
-                        setSelectedDetail(null);
-                        returnFocusRef.current?.focus();
+                        setSearch("");
+                        setDocTypeFilter("");
+                        setStatusFilter("");
                       }}
                     >
-                      {messages.app.close}
+                      {messages.app.clearFilters}
                     </button>
-                  </div>
-
-                  {notice && (
-                    <div
-                      role={notice.kind === "error" ? "alert" : "status"}
-                      className={`bt-notice ${
-                        notice.kind === "error"
-                          ? "bt-notice-error"
-                          : notice.kind === "ok"
-                            ? "bt-notice-ok"
-                            : ""
-                      }`}
-                    >
-                      {notice.text}
-                      {notice.requestId && (
-                        <span className="bt-mono ml-2">({notice.requestId})</span>
-                      )}
-                    </div>
                   )}
+                </div>
+              ) : (
+                <div>
+                  {documents.map((doc) => {
+                    const selected = selectedDocId === doc.id;
+                    return (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        data-selected={selected ? "true" : "false"}
+                        data-v1-billing-doc-row={doc.id}
+                        className="bt-row-btn"
+                        onClick={(e) => {
+                          returnFocusRef.current = e.currentTarget;
+                          void loadDocumentDetail(doc.id);
+                        }}
+                      >
+                        <div className="flex items-baseline justify-between gap-3">
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span className="bt-mono font-bold text-[var(--bt-ink)]">
+                              {doc.docNo ?? b.statusDraft}
+                            </span>
+                            <span className="text-[13px] font-semibold text-[var(--bt-muted)]">
+                              {doc.docType}
+                            </span>
+                            <span className={`bt-status bt-status-${doc.status}`}>
+                              <span
+                                className="bt-status-dot"
+                                aria-hidden="true"
+                              />
+                              {getDocumentStatusLabel(doc.status, messages)}
+                            </span>
+                          </div>
+                          <span className="bt-tabular shrink-0 text-[15px] font-bold text-[var(--bt-ink)]">
+                            {formatSatangBaht(doc.netPayableSatang, locale)}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[14px] text-[var(--bt-muted)]">
+                          <span className="bt-wrap">{doc.clientLegalName}</span>
+                          <span className="bt-tabular text-[13px]">
+                            {doc.issueDate}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-                  {/* Primary workflow actions */}
-                  <div className="flex flex-wrap gap-2 p-4">
-                    {activeDoc.status === "draft" && (
-                      <>
-                        <button
-                          type="button"
-                          className="bt-btn"
-                          onClick={() =>
-                            setEditorSeed({
-                              mode: "edit",
-                              docType: activeDoc.docType,
-                              existing: selectedDetail,
-                            })
-                          }
-                        >
-                          {b.editDraftButton}
-                        </button>
-                        <button
-                          type="button"
-                          data-v1-billing-open-issue="true"
-                          className="bt-btn bt-btn-primary"
-                          onClick={() => setShowIssueConfirm(true)}
-                        >
-                          {b.issueButton}
-                        </button>
-                      </>
-                    )}
-
-                    {activeDoc.docType === "QT" &&
-                      activeDoc.status === "issued" && (
-                        <button
-                          type="button"
-                          data-v1-billing-accept="true"
-                          disabled={mutating}
-                          className="bt-btn bt-btn-primary"
-                          onClick={() => void handleAcceptQuotation()}
-                        >
-                          {b.acceptButton}
-                        </button>
-                      )}
-
-                    {activeDoc.docType === "QT" &&
-                      (activeDoc.status === "accepted" ||
-                        activeDoc.status === "partially_paid") &&
-                      hasPlannedInstallments && (
-                        <button
-                          type="button"
-                          data-v1-billing-create-receivables="true"
-                          disabled={mutating}
-                          className="bt-btn bt-btn-primary"
-                          onClick={() => void handleCreateReceivables()}
-                        >
-                          {b.createReceivablesButton}
-                        </button>
-                      )}
-                  </div>
-
-                  {/* Summary totals */}
-                  <div className="bt-rail space-y-1 text-[14px]">
-                    <div className="flex justify-between">
-                      <span className="text-[var(--bt-muted)]">
-                        {b.totalsTaxableBase}
-                      </span>
-                      <span className="bt-tabular">
-                        {formatSatangBaht(activeDoc.taxableBaseSatang, locale)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--bt-muted)]">
-                        {b.totalsVat}
-                      </span>
-                      <span className="bt-tabular">
-                        {formatSatangBaht(activeDoc.vatSatang, locale)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--bt-muted)]">
-                        {b.totalsWht}
-                      </span>
-                      <span className="bt-tabular">
-                        -{formatSatangBaht(activeDoc.whtSatang, locale)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between border-t border-[var(--bt-rule)] pt-1.5 text-[15px] font-bold">
-                      <span>{b.totalsNetPayable}</span>
-                      <span className="bt-tabular">
-                        {formatSatangBaht(activeDoc.netPayableSatang, locale)}
-                      </span>
-                    </div>
+              {totalPages > 1 && (
+                <div className="bt-section-bar">
+                  <span className="bt-tabular text-[13.5px] text-[var(--bt-muted)]">
+                    {messages.app.pageOf} {page} / {totalPages}
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      className="bt-btn"
+                      disabled={page <= 1}
+                      onClick={() => void loadDocuments(page - 1)}
+                    >
+                      {messages.app.prev}
+                    </button>
+                    <button
+                      type="button"
+                      className="bt-btn"
+                      disabled={page >= totalPages}
+                      onClick={() => void loadDocuments(page + 1)}
+                    >
+                      {messages.app.next}
+                    </button>
                   </div>
                 </div>
               )}
             </div>
-          )}
-        </div>
-      )}
 
-      {/* Issue confirmation dialog */}
-      {showIssueConfirm && activeDoc && (
-        <div
-          className="bt-dialog-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-label={b.issueDialogTitle}
-        >
-          <div className="bt-dialog space-y-3 p-4">
-            <h3 className="text-[16px] font-bold text-[var(--bt-ink)]">
-              {b.issueDialogTitle}
-            </h3>
-            <div className="bt-rail space-y-1 border border-[var(--bt-rule)] text-[14px]">
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--bt-muted)]">{b.clientLabel}</span>
-                <strong className="bt-wrap text-right">
-                  {activeDoc.clientLegalName}
-                </strong>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--bt-muted)]">
-                  {b.issueDateLabel}
-                </span>
-                <span className="bt-tabular">{activeDoc.issueDate}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span className="text-[var(--bt-muted)]">
-                  {b.totalsNetPayable}
-                </span>
-                <strong className="bt-tabular">
-                  {formatSatangBaht(activeDoc.netPayableSatang, locale)}
-                </strong>
-              </div>
-            </div>
-            <p className="text-[14px] leading-[1.5] text-[var(--bt-muted)]">
-              {b.issueImmutableWarning}
-            </p>
-            {activeDoc.docType === "RC" && (
-              <div className="bt-notice bt-notice-warn space-y-1 text-[13.5px]">
-                <p>{b.legalNoticeM86}</p>
-                <p>{b.legalNoticeM105}</p>
+            {/* Right: Full Lifecycle Detail Workbench */}
+            {selectedDocId && (
+              <div className="bt-detail-pane">
+                {detailLoading || !selectedDetail ? (
+                  <div className="p-4 text-sm text-[var(--bt-muted)]">
+                    {messages.app.loading}
+                  </div>
+                ) : (
+                  <DocumentDetailPanel
+                    key={`${workspaceId}:${selectedDetail.document.id}:${selectedDetail.document.version}`}
+                    workspaceId={workspaceId}
+                    locale={locale}
+                    messages={messages}
+                    uploadsEnabled={uploadsEnabled}
+                    detail={selectedDetail}
+                    profile={profile}
+                    stakeholders={stakeholders}
+                    mutating={mutating}
+                    notice={notice}
+                    activeQr={activeQr}
+                    onQrChange={setActiveQr}
+                    onDetailUpdated={(next) => {
+                      setSelectedDocId(next.document.id);
+                      setSelectedDetail(next);
+                      setActiveQr(null);
+                    }}
+                    onSelectDocument={(docId) => void loadDocumentDetail(docId)}
+                    onEditDraft={() =>
+                      setEditorSeed({
+                        mode: "edit",
+                        docType: selectedDetail.document.docType,
+                        existing: selectedDetail,
+                      })
+                    }
+                    onOpenIssueDialog={() => setShowIssueConfirm(true)}
+                    onAcceptQuotation={() => void handleAcceptQuotation()}
+                    onCreateReceivables={() => void handleCreateReceivables()}
+                    onReissueFromVoid={(voided) => {
+                      setActiveQr(null);
+                      setEditorSeed({
+                        mode: "create",
+                        docType: voided.document.docType,
+                        reissueFrom: voided,
+                      });
+                    }}
+                    onClose={() => {
+                      setSelectedDocId(null);
+                      setSelectedDetail(null);
+                      setActiveQr(null);
+                      returnFocusRef.current?.focus();
+                    }}
+                    onRefreshList={() => loadDocuments(page)}
+                    onRefreshFinances={onRefreshFinances}
+                    onAccessDenied={handleAccessDenied}
+                    onPrintRequested={handlePrintRequested}
+                    printing={printing}
+                    statusLabel={(s) => getDocumentStatusLabel(s, messages)}
+                  />
+                )}
               </div>
             )}
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                className="bt-btn"
-                onClick={() => setShowIssueConfirm(false)}
-              >
-                {messages.app.cancel}
-              </button>
-              <button
-                type="button"
-                data-v1-billing-confirm-issue="true"
-                disabled={mutating}
-                className="bt-btn bt-btn-primary"
-                onClick={() => void handleIssueDocument()}
-              >
-                {mutating ? messages.app.saving : b.confirmIssueButton}
-              </button>
+          </div>
+        )}
+
+        {/* Issue confirmation dialog */}
+        {showIssueConfirm && activeDoc && (
+          <div
+            className="bt-dialog-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={b.issueDialogTitle}
+          >
+            <div className="bt-dialog space-y-3 p-4">
+              <h3 className="text-[16px] font-bold text-[var(--bt-ink)]">
+                {b.issueDialogTitle}
+              </h3>
+              <div className="bt-rail space-y-1 border border-[var(--bt-rule)] text-[14px]">
+                <div className="flex justify-between gap-2">
+                  <span className="text-[var(--bt-muted)]">
+                    {b.clientLabel}
+                  </span>
+                  <strong className="bt-wrap text-right">
+                    {activeDoc.clientLegalName}
+                  </strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[var(--bt-muted)]">
+                    {b.issueDateLabel}
+                  </span>
+                  <span className="bt-tabular">{activeDoc.issueDate}</span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-[var(--bt-muted)]">
+                    {b.totalsNetPayable}
+                  </span>
+                  <strong className="bt-tabular">
+                    {formatSatangBaht(activeDoc.netPayableSatang, locale)}
+                  </strong>
+                </div>
+              </div>
+              <p className="text-[14px] leading-[1.5] text-[var(--bt-muted)]">
+                {b.issueImmutableWarning}
+              </p>
+              {activeDoc.docType === "RC" && (
+                <div className="bt-notice bt-notice-warn space-y-1 text-[13.5px]">
+                  <p>{b.legalNoticeM86}</p>
+                  <p>{b.legalNoticeM105}</p>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  className="bt-btn"
+                  onClick={() => setShowIssueConfirm(false)}
+                >
+                  {messages.app.cancel}
+                </button>
+                <button
+                  type="button"
+                  data-v1-billing-confirm-issue="true"
+                  disabled={mutating}
+                  className="bt-btn bt-btn-primary"
+                  onClick={() => void handleIssueDocument()}
+                >
+                  {mutating ? messages.app.saving : b.confirmIssueButton}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
-    </section>
+        )}
+      </section>
+
+      {/* Printable A4 Sheet rendered outside any hidden/clipped screen containers */}
+      <PrintSheet
+        workspaceId={workspaceId}
+        locale={locale}
+        messages={messages}
+        detail={selectedDetail}
+        profile={profile}
+        activeQr={activeQr}
+      />
+    </>
   );
 }
