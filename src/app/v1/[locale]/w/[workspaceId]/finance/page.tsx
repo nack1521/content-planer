@@ -53,8 +53,12 @@ function pickSearchParam(
 
 function parseFinanceSearchParams(sp: RawSearchParams) {
   const rawTab = pickSearchParam(sp, "tab")?.trim();
-  const tab: "bills" | "transactions" =
-    rawTab === "transactions" ? "transactions" : "bills";
+  const tab: "bills" | "transactions" | "documents" =
+    rawTab === "transactions"
+      ? "transactions"
+      : rawTab === "documents"
+        ? "documents"
+        : "bills";
 
   const rawView = pickSearchParam(sp, "view");
   const hasExplicitView = rawView === "table" || rawView === "card";

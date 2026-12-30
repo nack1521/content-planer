@@ -1,0 +1,567 @@
+/* gridQ Billing Phase 1B — V3 Tally Studio Flat Sheet (scoped under [data-v1-billing]) */
+/* Zero rounded card stacks, zero box-shadow, WCAG AA contrast in Light & Dark, $0 A4 Print CSS */
+
+[data-v1-billing] {
+  --bt-sheet: #ffffff;
+  --bt-rail: #f6f7f9;
+  --bt-row-hover: #f8f9fb;
+  --bt-ink: #101318;
+  --bt-muted: #4c5564;
+  --bt-rule: #e2e6ed;
+  --bt-rule-ctrl: #768091;
+  --bt-accent: #1746d4;
+  --bt-on-accent: #ffffff;
+  --bt-accent-soft: #eef3fe;
+  --bt-accent-soft-ink: #1746d4;
+  --bt-tally: #c21e18;
+  --bt-tally-soft: #fdf0ef;
+  --bt-tally-ink: #b01a14;
+  --bt-ok: #0e6b43;
+  --bt-ok-soft: #eaf7f0;
+  --bt-ok-soft-ink: #0e6b43;
+  --bt-warn: #9a4700;
+  --bt-warn-soft: #fff7eb;
+  --bt-font-sans: "Anuphan", "IBM Plex Sans Thai", "Noto Sans Thai", "Sarabun",
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  font-family: var(--bt-font-sans);
+  background: var(--bt-sheet);
+  color: var(--bt-ink);
+  border-top: 2px solid var(--bt-ink);
+  overflow-x: clip;
+}
+
+[data-v1-root][data-v1-theme="dark"] [data-v1-billing] {
+  --bt-sheet: #111318;
+  --bt-rail: #171a21;
+  --bt-row-hover: #151921;
+  --bt-ink: #f3f5f8;
+  --bt-muted: #9ca7b8;
+  --bt-rule: #262c36;
+  --bt-rule-ctrl: #6e788a;
+  --bt-accent: #74adff;
+  --bt-on-accent: #101318;
+  --bt-accent-soft: #16233b;
+  --bt-accent-soft-ink: #8abaff;
+  --bt-tally: #ff857a;
+  --bt-tally-soft: #2f1718;
+  --bt-tally-ink: #ff938a;
+  --bt-ok: #5ce0a0;
+  --bt-ok-soft: #12261e;
+  --bt-ok-soft-ink: #6ee7ad;
+  --bt-warn: #ffb74d;
+  --bt-warn-soft: #2a1f10;
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-v1-root][data-v1-theme="system"] [data-v1-billing] {
+    --bt-sheet: #111318;
+    --bt-rail: #171a21;
+    --bt-row-hover: #151921;
+    --bt-ink: #f3f5f8;
+    --bt-muted: #9ca7b8;
+    --bt-rule: #262c36;
+    --bt-rule-ctrl: #6e788a;
+    --bt-accent: #74adff;
+    --bt-on-accent: #101318;
+    --bt-accent-soft: #16233b;
+    --bt-accent-soft-ink: #8abaff;
+    --bt-tally: #ff857a;
+    --bt-tally-soft: #2f1718;
+    --bt-tally-ink: #ff938a;
+    --bt-ok: #5ce0a0;
+    --bt-ok-soft: #12261e;
+    --bt-ok-soft-ink: #6ee7ad;
+    --bt-warn: #ffb74d;
+    --bt-warn-soft: #2a1f10;
+  }
+}
+
+[data-v1-billing] button,
+[data-v1-billing] select,
+[data-v1-billing] a[href],
+[data-v1-billing] input[type="checkbox"],
+[data-v1-billing] label[for] {
+  cursor: pointer;
+}
+
+[data-v1-billing] button:disabled,
+[data-v1-billing] input:disabled,
+[data-v1-billing] select:disabled,
+[data-v1-billing] textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+[data-v1-billing] :is(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid var(--bt-accent);
+  outline-offset: -2px;
+}
+
+[data-v1-billing] .bt-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+[data-v1-billing] .bt-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-v1-billing] .bt-wrap {
+  overflow-wrap: anywhere;
+}
+
+/* Sub-navigation underline tabs */
+[data-v1-billing] .bt-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  border-bottom: 1px solid var(--bt-rule);
+  background: var(--bt-sheet);
+  padding: 0 4px;
+}
+
+[data-v1-billing] .bt-subtab-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+[data-v1-billing] .bt-subtab {
+  min-height: 46px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--bt-muted);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: color 130ms ease, border-color 130ms ease, background-color 130ms ease;
+}
+
+[data-v1-billing] .bt-subtab:hover {
+  color: var(--bt-ink);
+  background: var(--bt-row-hover);
+}
+
+[data-v1-billing] .bt-subtab[aria-selected="true"] {
+  color: var(--bt-ink);
+  border-bottom-color: var(--bt-accent);
+}
+
+/* Controls & buttons */
+[data-v1-billing] .bt-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 14px;
+  border-radius: 4px;
+  border: 1px solid var(--bt-rule-ctrl);
+  background: var(--bt-sheet);
+  color: var(--bt-ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-decoration: none;
+  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+}
+
+[data-v1-billing] .bt-btn:hover:not(:disabled) {
+  background: var(--bt-row-hover);
+}
+
+[data-v1-billing] .bt-btn-primary {
+  background: var(--bt-accent);
+  border-color: var(--bt-accent);
+  color: var(--bt-on-accent);
+}
+
+[data-v1-billing] .bt-btn-primary:hover:not(:disabled) {
+  opacity: 0.92;
+  background: var(--bt-accent);
+}
+
+[data-v1-billing] .bt-btn-danger {
+  background: var(--bt-tally-soft);
+  border-color: var(--bt-tally);
+  color: var(--bt-tally-ink);
+}
+
+[data-v1-billing] .bt-btn-danger:hover:not(:disabled) {
+  background: var(--bt-tally-soft);
+  border-color: var(--bt-tally-ink);
+}
+
+[data-v1-billing] .bt-btn-ok {
+  background: var(--bt-ok-soft);
+  border-color: var(--bt-ok);
+  color: var(--bt-ok-soft-ink);
+}
+
+[data-v1-billing] .bt-input,
+[data-v1-billing] .bt-select,
+[data-v1-billing] .bt-textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--bt-rule-ctrl);
+  background: var(--bt-sheet);
+  color: var(--bt-ink);
+  font-family: var(--bt-font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  transition: border-color 130ms ease, background-color 130ms ease;
+}
+
+[data-v1-billing] .bt-textarea {
+  min-height: 84px;
+  resize: vertical;
+}
+
+[data-v1-billing] .bt-label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--bt-muted);
+  line-height: 1.4;
+}
+
+/* Rail toolbar & flat strips */
+[data-v1-billing] .bt-rail {
+  background: var(--bt-rail);
+  border-bottom: 1px solid var(--bt-rule);
+  padding: 12px 14px;
+}
+
+[data-v1-billing] .bt-section-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--bt-rule);
+  background: var(--bt-sheet);
+}
+
+[data-v1-billing] .bt-notice {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--bt-rule);
+  border-left: 3px solid var(--bt-accent);
+  background: var(--bt-accent-soft);
+  color: var(--bt-accent-soft-ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+[data-v1-billing] .bt-notice-error {
+  border-left-color: var(--bt-tally);
+  background: var(--bt-tally-soft);
+  color: var(--bt-tally-ink);
+}
+
+[data-v1-billing] .bt-notice-ok {
+  border-left-color: var(--bt-ok);
+  background: var(--bt-ok-soft);
+  color: var(--bt-ok-soft-ink);
+}
+
+[data-v1-billing] .bt-notice-warn {
+  border-left-color: var(--bt-warn);
+  background: var(--bt-warn-soft);
+  color: var(--bt-warn);
+}
+
+/* Split workbench layout: flat table/list + right detail pane on desktop */
+[data-v1-billing] .bt-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 1024px) {
+  [data-v1-billing] .bt-split-has-detail {
+    grid-template-columns: minmax(0, 1.05fr) minmax(380px, 0.95fr);
+    align-items: start;
+  }
+
+  [data-v1-billing] .bt-split-has-detail .bt-detail-pane {
+    border-left: 1px solid var(--bt-rule);
+    min-height: 520px;
+  }
+}
+
+/* Flat table & rows */
+[data-v1-billing] .bt-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+[data-v1-billing] .bt-table th {
+  text-align: left;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--bt-muted);
+  background: var(--bt-rail);
+  border-bottom: 1px solid var(--bt-rule);
+}
+
+[data-v1-billing] .bt-table td {
+  padding: 12px;
+  border-bottom: 1px solid var(--bt-rule);
+  vertical-align: top;
+}
+
+[data-v1-billing] .bt-row-btn {
+  width: 100%;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid var(--bt-rule);
+  border-left: 3px solid transparent;
+  background: var(--bt-sheet);
+  color: var(--bt-ink);
+  padding: 12px 14px;
+  display: block;
+  transition: background-color 130ms ease, border-color 130ms ease;
+}
+
+[data-v1-billing] .bt-row-btn:hover {
+  background: var(--bt-row-hover);
+}
+
+[data-v1-billing] .bt-row-btn[data-selected="true"] {
+  background: var(--bt-accent-soft);
+  border-left-color: var(--bt-accent);
+}
+
+/* Status text markers (color paired with text, no capsule pills) */
+[data-v1-billing] .bt-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+[data-v1-billing] .bt-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+[data-v1-billing] .bt-status-draft {
+  color: var(--bt-muted);
+}
+
+[data-v1-billing] .bt-status-issued,
+[data-v1-billing] .bt-status-accepted,
+[data-v1-billing] .bt-status-receivable_created {
+  color: var(--bt-accent);
+}
+
+[data-v1-billing] .bt-status-partially_paid,
+[data-v1-billing] .bt-status-pending {
+  color: var(--bt-warn);
+}
+
+[data-v1-billing] .bt-status-paid,
+[data-v1-billing] .bt-status-received {
+  color: var(--bt-ok);
+}
+
+[data-v1-billing] .bt-status-void,
+[data-v1-billing] .bt-status-expired {
+  color: var(--bt-tally);
+}
+
+[data-v1-billing] .bt-stamp-ok {
+  display: inline-block;
+  padding: 2px 8px;
+  border: 1.5px solid var(--bt-ok);
+  border-radius: 3px;
+  color: var(--bt-ok-soft-ink);
+  background: var(--bt-ok-soft);
+  font-size: 12.5px;
+  font-weight: 700;
+  transform: rotate(-2.5deg);
+}
+
+/* Modal confirmation overlay (flat bordered sheet, no shadow) */
+[data-v1-billing] .bt-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(16, 19, 24, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+[data-v1-billing] .bt-dialog {
+  width: 100%;
+  max-width: 560px;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--bt-sheet);
+  color: var(--bt-ink);
+  border: 1px solid var(--bt-rule-ctrl);
+  border-top: 3px solid var(--bt-ink);
+  border-radius: 4px;
+}
+
+/* Mobile responsiveness (360px baseline) */
+@media (max-width: 560px) {
+  [data-v1-billing] {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+
+  [data-v1-billing] .bt-rail,
+  [data-v1-billing] .bt-section-bar {
+    padding-inline: 12px;
+  }
+
+  [data-v1-billing] .bt-sticky-actions {
+    position: sticky;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    z-index: 20;
+    background: var(--bt-sheet);
+    border-top: 1px solid var(--bt-rule);
+    padding: 10px 12px;
+  }
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  [data-v1-billing] *,
+  [data-v1-billing] *::before,
+  [data-v1-billing] *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* =========================================================================
+   A4 Print Sheet ($0 HTML/CSS Print Standard per DESIGN.md §6 & SPEC §7.1)
+   Pure #FFFFFF paper and #111111 ink in BOTH Light and Dark themes.
+   ========================================================================= */
+
+.bt-print-sheet-screen-hidden {
+  display: none;
+}
+
+.bt-print-sheet {
+  background: #ffffff;
+  color: #111111;
+  font-family: "Anuphan", "IBM Plex Sans Thai", "Noto Sans Thai", "Sarabun",
+    system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 13.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.bt-print-sheet table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.bt-print-sheet thead {
+  display: table-header-group;
+}
+
+.bt-print-sheet th,
+.bt-print-sheet td {
+  border-bottom: 1px solid #d4d8df;
+  padding: 7px 8px;
+  vertical-align: top;
+}
+
+.bt-print-sheet th {
+  border-top: 1.5px solid #111111;
+  border-bottom: 1.5px solid #111111;
+  background: #f6f7f9;
+  font-weight: 700;
+  text-align: left;
+  font-size: 12.5px;
+}
+
+.bt-print-sheet .bt-print-money {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.bt-print-sheet .bt-print-avoid-break {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.bt-print-sheet .bt-print-void-banner {
+  border: 2px solid #b01a14;
+  color: #b01a14;
+  padding: 6px 12px;
+  font-size: 15px;
+  font-weight: 700;
+  text-align: center;
+  margin-bottom: 12px;
+}
+
+@page {
+  size: A4;
+  margin: 12mm;
+}
+
+@media print {
+  html,
+  body,
+  [data-v1-root] {
+    background: #ffffff !important;
+    color: #111111 !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+
+  nav,
+  aside,
+  header,
+  [data-v1-mobile-nav],
+  [data-v1-sidebar],
+  [data-print-hide="true"] {
+    display: none !important;
+  }
+
+  .bt-print-sheet-screen-hidden {
+    display: block !important;
+  }
+
+  .bt-print-sheet {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: 0 !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+}

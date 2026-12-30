@@ -2,6 +2,7 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { BillingWorkspace } from "@/components/v1/billing/BillingWorkspace";
 import { TransactionsLedgerPanel } from "@/components/v1/finance/TransactionsLedgerPanel";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
@@ -56,7 +57,7 @@ interface FinanceWorkspaceClientProps {
   initialSummary: WorkspaceFinanceSummaryDto;
   initialQuota: { usedBytes: number; limitBytes: number };
   contentOptions: Array<{ id: string; code: string; title: string }>;
-  initialTab: "bills" | "transactions";
+  initialTab: "bills" | "transactions" | "documents";
   initialStakeholders: StakeholderDto[];
   initialTransactionsData: TransactionListResult;
   initialFilters: FinanceInitialFilters;
@@ -133,13 +134,15 @@ export function FinanceWorkspaceClient({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { locale, messages, workspace, flags } = useV1Shell();
+  const { locale, messages, workspace, role, flags } = useV1Shell();
+  const canSeeDocuments =
+    role === "owner" || role === "manager" || role === "secretary";
 
   const uploadsEnabled = flags.uploads !== false;
 
-  const [activeTab, setActiveTab] = useState<"bills" | "transactions">(
-    initialTab
-  );
+  const [activeTab, setActiveTab] = useState<
+    "bills" | "transactions" | "documents"
+  >(initialTab === "documents" && !canSeeDocuments ? "bills" : initialTab);
   const [stakeholders, setStakeholders] =
     useState<StakeholderDto[]>(initialStakeholders);
   const handleStakeholderCreated = useCallback((created: StakeholderDto) => {
@@ -327,12 +330,16 @@ export function FinanceWorkspaceClient({
       targetPage?: number;
       detailKey?: string | null;
       viewOverride?: FinanceViewMode;
-      tabOverride?: "bills" | "transactions";
+      tabOverride?: "bills" | "transactions" | "documents";
     }) => {
       const next = new URLSearchParams();
       const targetTab = overrides?.tabOverride ?? activeTab;
       if (targetTab === "transactions") {
         next.set("tab", "transactions");
+        return `${pathname}?${next.toString()}`;
+      }
+      if (targetTab === "documents") {
+        next.set("tab", "documents");
         return `${pathname}?${next.toString()}`;
       }
       const targetPage = overrides?.targetPage ?? page;
@@ -376,7 +383,9 @@ export function FinanceWorkspaceClient({
     ]
   );
 
-  const handleTabChange = (nextTab: "bills" | "transactions") => {
+  const handleTabChange = (
+    nextTab: "bills" | "transactions" | "documents"
+  ) => {
     setActiveTab(nextTab);
     router.replace(buildFinanceUrl({ tabOverride: nextTab }), {
       scroll: false,
@@ -1268,7 +1277,10 @@ export function FinanceWorkspaceClient({
       data-v1-view={viewMode}
     >
       {/* Header row */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div
+        className="flex flex-wrap items-center justify-between gap-3"
+        data-print-hide="true"
+      >
         <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
           <h1 className="text-2xl leading-8 font-semibold tracking-tight text-[var(--v1-text)]">
             {messages.finance.title}
@@ -1292,13 +1304,17 @@ export function FinanceWorkspaceClient({
         )}
       </div>
 
-      {/* Finance tabs: Bills & Receipts vs Transactions & Payers */}
+      {/* Finance tabs: Bills & Receipts, Transactions & Payers, Documents */}
       <div
         role="tablist"
         aria-label={messages.finance.title}
+        data-print-hide="true"
         className="flex flex-wrap gap-1 border-b border-[var(--v1-border)] pb-2"
       >
-        {(["bills", "transactions"] as const).map((tab) => {
+        {(canSeeDocuments
+          ? (["bills", "transactions", "documents"] as const)
+          : (["bills", "transactions"] as const)
+        ).map((tab) => {
           const selected = activeTab === tab;
           return (
             <button
@@ -1316,13 +1332,21 @@ export function FinanceWorkspaceClient({
             >
               {tab === "bills"
                 ? messages.finance.tabBills
-                : messages.finance.tabTransactions}
+                : tab === "transactions"
+                  ? messages.finance.tabTransactions
+                  : messages.finance.tabDocuments}
             </button>
           );
         })}
       </div>
 
-      {activeTab === "transactions" ? (
+      {activeTab === "documents" && canSeeDocuments ? (
+        <BillingWorkspace
+          finances={items}
+          stakeholders={stakeholders}
+          onRefreshFinances={() => fetchFinances({ silent: true })}
+        />
+      ) : activeTab === "transactions" ? (
         <TransactionsLedgerPanel
           initialData={initialTransactionsData}
           stakeholders={stakeholders}
