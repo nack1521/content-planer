@@ -4935,7 +4935,62 @@ export async function matchScopedInstallmentPayment(
       }
       linkedFinanceId = existingReceipt.finance_id;
     }
+
+    const parentFin = await db
+      .prepare(
+        `SELECT id
+         FROM finances
+         WHERE workspace_id = ? AND id = ? AND archived_at IS NULL
+         LIMIT 1`
+      )
+      .bind(scope.workspaceId, linkedFinanceId)
+      .first<{ id: string }>();
+    if (!parentFin) {
+      throw new DalError(404, "NOT_FOUND", scope.requestId);
+    }
+
+    const existingActiveRc = await db
+      .prepare(
+        `SELECT id
+         FROM billing_documents
+         WHERE workspace_id = ?
+           AND doc_type = 'RC'
+           AND finance_id = ?
+           AND status = 'issued'
+         LIMIT 1`
+      )
+      .bind(scope.workspaceId, linkedFinanceId)
+      .first<{ id: string }>();
+    if (existingActiveRc) {
+      throw new DalError(
+        409,
+        "CONFLICT",
+        scope.requestId,
+        "Finance receivable already has an active issued receipt (RC)"
+      );
+    }
   } else if (installment.financeId !== null) {
+    const existingActiveRc = await db
+      .prepare(
+        `SELECT id
+         FROM billing_documents
+         WHERE workspace_id = ?
+           AND doc_type = 'RC'
+           AND finance_id = ?
+           AND status = 'issued'
+         LIMIT 1`
+      )
+      .bind(scope.workspaceId, installment.financeId)
+      .first<{ id: string }>();
+    if (existingActiveRc) {
+      throw new DalError(
+        409,
+        "CONFLICT",
+        scope.requestId,
+        "Finance receivable already has an active issued receipt (RC)"
+      );
+    }
+
     // Defense-in-depth (T-043): prevent duplicate receipt / double income when unlinked non-void receipt already exists
     const unlinkedRow = await db
       .prepare(
@@ -5303,9 +5358,16 @@ export async function matchScopedInstallmentPayment(
     financeReceiptId !== null
       ? `
            AND EXISTS (
+             SELECT 1 FROM finances f
+             WHERE f.workspace_id = billing_installments.workspace_id
+               AND f.id = ?
+               AND f.archived_at IS NULL
+           )
+           AND EXISTS (
              SELECT 1 FROM finance_receipts fr
              WHERE fr.workspace_id = billing_installments.workspace_id
                AND fr.id = ?
+               AND fr.finance_id = ?
                AND fr.voided_at IS NULL
                AND fr.amount_satang = ?
                AND (
@@ -5323,8 +5385,24 @@ export async function matchScopedInstallmentPayment(
       : "";
   const existingReceiptAtomicGuardBindings =
     financeReceiptId !== null
-      ? [financeReceiptId, actualReceivedSatang, financeReceiptId]
+      ? [
+          linkedFinanceId,
+          financeReceiptId,
+          linkedFinanceId,
+          actualReceivedSatang,
+          financeReceiptId,
+        ]
       : [];
+
+  const activeRcAtomicGuardSql = `
+           AND NOT EXISTS (
+             SELECT 1 FROM billing_documents existing_rc
+             WHERE existing_rc.workspace_id = billing_installments.workspace_id
+               AND existing_rc.doc_type = 'RC'
+               AND existing_rc.finance_id = ?
+               AND existing_rc.status = 'issued'
+           )`;
+  const activeRcAtomicGuardBindings = [linkedFinanceId];
 
   const financeConcurrencyGuardSql =
     installment.financeId === null
@@ -5367,7 +5445,7 @@ export async function matchScopedInstallmentPayment(
            AND status IN ('planned', 'receivable_created')
            AND version = ?
            AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
-           AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}${financeConcurrencyGuardSql}${existingReceiptAtomicGuardSql}`
+           AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}${financeConcurrencyGuardSql}${existingReceiptAtomicGuardSql}${activeRcAtomicGuardSql}`
       )
       .bind(
         linkedFinanceId,
@@ -5384,7 +5462,8 @@ export async function matchScopedInstallmentPayment(
         scope.workspaceId,
         scope.userId,
         ...financeConcurrencyGuardBindings,
-        ...existingReceiptAtomicGuardBindings
+        ...existingReceiptAtomicGuardBindings,
+        ...activeRcAtomicGuardBindings
       ),
     buildBatchGuardStatement(db, {
       workspaceId: scope.workspaceId,
@@ -5655,6 +5734,45 @@ export async function issueScopedReceiptForInstallment(
     );
   }
 
+  const activeFinanceRow = await db
+    .prepare(
+      `SELECT id
+       FROM finances
+       WHERE workspace_id = ? AND id = ? AND archived_at IS NULL
+       LIMIT 1`
+    )
+    .bind(scope.workspaceId, installment.financeId)
+    .first<{ id: string }>();
+  if (!activeFinanceRow) {
+    throw new DalError(
+      409,
+      "CONFLICT",
+      scope.requestId,
+      "Linked Finance receivable is missing or archived"
+    );
+  }
+
+  const existingActiveRcForFinance = await db
+    .prepare(
+      `SELECT id
+       FROM billing_documents
+       WHERE workspace_id = ?
+         AND doc_type = 'RC'
+         AND finance_id = ?
+         AND status = 'issued'
+       LIMIT 1`
+    )
+    .bind(scope.workspaceId, installment.financeId)
+    .first<{ id: string }>();
+  if (existingActiveRcForFinance) {
+    throw new DalError(
+      409,
+      "CONFLICT",
+      scope.requestId,
+      "An active receipt (RC) already exists for this finance record"
+    );
+  }
+
   const linkedReceiptRow = await db
     .prepare(
       `SELECT id, amount_satang, voided_at
@@ -5700,6 +5818,19 @@ export async function issueScopedReceiptForInstallment(
   const prevRcBindings = voidOfId !== null ? [voidOfId] : [];
   const financeReceiptsCoverageGuardSql = `
            AND EXISTS (
+             SELECT 1 FROM finances f
+             WHERE f.workspace_id = ?
+               AND f.id = ?
+               AND f.archived_at IS NULL
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM billing_documents existing_rc
+             WHERE existing_rc.workspace_id = ?
+               AND existing_rc.doc_type = 'RC'
+               AND existing_rc.finance_id = ?
+               AND existing_rc.status = 'issued'
+           )
+           AND EXISTS (
              SELECT 1 FROM finance_receipts fr
              WHERE fr.workspace_id = ?
                AND fr.id = ?
@@ -5714,6 +5845,10 @@ export async function issueScopedReceiptForInstallment(
                AND fr.voided_at IS NULL
            ), 0) >= ?`;
   const financeReceiptsCoverageGuardBindings = [
+    scope.workspaceId,
+    installment.financeId,
+    scope.workspaceId,
+    installment.financeId,
     scope.workspaceId,
     installment.financeReceiptId,
     installment.financeId,

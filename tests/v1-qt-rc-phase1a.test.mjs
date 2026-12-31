@@ -2432,5 +2432,358 @@ describe("QT/RC Phase 1A: Scoped DAL, RBAC, Lifecycle & Accounting Rules", () =>
       { params: Promise.resolve({ workspaceId: ws, installmentId: orphanInstId }) }
     );
     assert.equal(orphanRcRes.status, 409);
+
+    // -------------------------------------------------------------------------
+    // Regression 9 (T-042): Cross-path duplicate RC prevention in both orderings,
+    // DB partial unique index, counter non-advance, and void-then-issue recovery
+    // -------------------------------------------------------------------------
+    const dupContentRes = await contentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/content`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { title: "งานทดสอบกันออก RC ซ้ำข้ามเส้นทาง" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(dupContentRes.status, 201);
+    const dupContentId = (await dupContentRes.json()).item.id;
+
+    const dupFinRes = await financesRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/finances`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          contentId: dupContentId,
+          feeSatang: 520_000,
+          withholdingBps: 0,
+          withholdingBase: "fee",
+          dueDate: "2026-12-31",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(dupFinRes.status, 201);
+    const dupFinanceId = (await dupFinRes.json()).finance.id;
+
+    const dupReceiptRes = await financeReceiptsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/finances/${dupFinanceId}/receipts`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { amountSatang: 520_000, receivedDate: "2026-12-31" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, financeId: dupFinanceId }) }
+    );
+    assert.equal(dupReceiptRes.status, 201);
+    const dupReceiptId = (await dupReceiptRes.json()).receipt.id;
+
+    const standaloneDupDraftRes = await billingDocsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          docType: "RC",
+          clientId: client.id,
+          financeId: dupFinanceId,
+          issueDate: "2026-12-31",
+          vatMode: "none",
+          whtBps: 0,
+          items: [
+            {
+              description: "RC อิสระจากเงินรับ 5,200",
+              qtyX1000: 1000,
+              unitLabel: "งาน",
+              unitPriceSatang: 520_000,
+              whtApplicable: false,
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(standaloneDupDraftRes.status, 201);
+    const standaloneDupDraft = await standaloneDupDraftRes.json();
+
+    const standaloneDupIssueRes = await billingDocIssueRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${standaloneDupDraft.document.id}/issue`,
+        { method: "POST", cookie: owner.cookie, json: {} }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: standaloneDupDraft.document.id }) }
+    );
+    assert.equal(standaloneDupIssueRes.status, 200);
+    const standaloneDupIssued = await standaloneDupIssueRes.json();
+    assert.equal(standaloneDupIssued.document.status, "issued");
+
+    // Order 1: Standalone RC already issued -> matching planned QT installment to R_dup MUST return 409
+    const qtCrossRes = await billingDocsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          docType: "QT",
+          clientId: client.id,
+          issueDate: "2026-12-30",
+          validUntilDate: "2027-02-28",
+          vatMode: "exclusive",
+          vatBps: 700,
+          pricingMode: "gross",
+          whtBps: 300,
+          items: [
+            {
+              description: "ทดสอบผูกใบรับเงินที่มี RC อิสระแล้ว",
+              qtyX1000: 1000,
+              unitLabel: "งาน",
+              unitPriceSatang: 500_000,
+              whtApplicable: true,
+            },
+          ],
+          installments: [
+            { label: "งวดเดียว", dueDate: "2027-01-31", shareBps: 10000 },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(qtCrossRes.status, 201);
+    const qtCross = await qtCrossRes.json();
+    await billingDocIssueRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents/${qtCross.document.id}/issue`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {},
+      }),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtCross.document.id }) }
+    );
+    await billingDocAcceptRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents/${qtCross.document.id}/accept`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {},
+      }),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtCross.document.id }) }
+    );
+    const crossInstId = qtCross.installments[0].id;
+
+    const matchBlockedByStandaloneRc = await billingInstMatchPaymentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${crossInstId}/match-payment`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          actualReceivedSatang: 520_000,
+          actualWhtSatang: 15_000,
+          receivedDate: "2026-12-31",
+          financeReceiptId: dupReceiptId,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: crossInstId }) }
+    );
+    assert.equal(matchBlockedByStandaloneRc.status, 409);
+
+    const crossInstAfterBlock = await db
+      .prepare(
+        "SELECT status, finance_id, finance_receipt_id FROM billing_installments WHERE workspace_id = ? AND id = ?"
+      )
+      .bind(ws, crossInstId)
+      .first();
+    assert.equal(crossInstAfterBlock.status, "planned");
+    assert.equal(crossInstAfterBlock.finance_id, null);
+    assert.equal(crossInstAfterBlock.finance_receipt_id, null);
+
+    // Defense-in-depth: directly link paid installment to F_dup + R_dup while standalone RC is issued
+    await db
+      .prepare(
+        "UPDATE billing_installments SET status = 'paid', finance_id = ?, finance_receipt_id = ?, actual_received_satang = 520000, actual_wht_satang = 15000, received_date = '2026-12-31' WHERE workspace_id = ? AND id = ?"
+      )
+      .bind(dupFinanceId, dupReceiptId, ws, crossInstId)
+      .run();
+
+    const counterBeforeBlockedRc = await db
+      .prepare(
+        "SELECT next_value FROM document_number_counters WHERE workspace_id = ? AND issuer_key = 'DEFAULT' AND doc_type = 'RC' AND fiscal_year = 2026 AND series_code = 'MAIN'"
+      )
+      .bind(ws)
+      .first();
+
+    const issueRcBlockedByStandalone = await billingInstIssueRcRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${crossInstId}/issue-rc`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { issueDate: "2026-12-31" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: crossInstId }) }
+    );
+    assert.equal(issueRcBlockedByStandalone.status, 409);
+
+    const issuedRcSummaryDup = await db
+      .prepare(
+        "SELECT COUNT(*) AS cnt, COALESCE(SUM(net_payable_satang), 0) AS total FROM billing_documents WHERE workspace_id = ? AND doc_type = 'RC' AND finance_id = ? AND status = 'issued'"
+      )
+      .bind(ws, dupFinanceId)
+      .first();
+    assert.equal(Number(issuedRcSummaryDup.cnt), 1);
+    assert.equal(Number(issuedRcSummaryDup.total), 520_000);
+
+    const counterAfterBlockedRc = await db
+      .prepare(
+        "SELECT next_value FROM document_number_counters WHERE workspace_id = ? AND issuer_key = 'DEFAULT' AND doc_type = 'RC' AND fiscal_year = 2026 AND series_code = 'MAIN'"
+      )
+      .bind(ws)
+      .first();
+    assert.equal(Number(counterAfterBlockedRc.next_value), Number(counterBeforeBlockedRc.next_value));
+
+    // Verify DB partial unique index uq_billing_documents_ws_active_rc_finance blocks direct duplicate insert
+    const directInsertNow = Date.now();
+    await assert.rejects(
+      () =>
+        db
+          .prepare(
+            `INSERT INTO billing_documents (
+               id, workspace_id, doc_type, issuer_key, series_code, fiscal_year,
+               doc_no, status, client_id, finance_id, issue_date, currency,
+               vat_mode, vat_bps, pricing_mode, wht_bps,
+               subtotal_satang, discount_satang, taxable_base_satang,
+               vat_satang, gross_total_satang, wht_satang, net_payable_satang,
+               issuer_snapshot_json, client_snapshot_json, payment_snapshot_json,
+               template_version, archive_render_state,
+               created_by, created_at, updated_at, version
+             ) VALUES (
+               ?, ?, 'RC', 'DEFAULT', 'MAIN', 2026,
+               'RC-MAIN-2026-9999', 'issued', ?, ?, '2026-12-31', 'THB',
+               'none', 0, 'gross', 0,
+               520000, 0, 520000,
+               0, 520000, 0, 520000,
+               '{}', '{}', '{}',
+               'v1', 'none',
+               ?, ?, ?, 1
+             )`
+          )
+          .bind(
+            randomUUID(),
+            ws,
+            client.id,
+            dupFinanceId,
+            owner.userId,
+            directInsertNow,
+            directInsertNow
+          )
+          .run(),
+      /UNIQUE constraint failed/i
+    );
+
+    // Recovery: void standalone RC -> installment issue-rc succeeds (201) -> standalone reissue blocked (409)
+    const voidStandaloneDupRes = await billingDocVoidRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${standaloneDupIssued.document.id}/void`,
+        {
+          method: "POST",
+          cookie: owner.cookie,
+          json: { voidReason: "ยกเลิก RC อิสระเพื่อออกผ่านงวด QT" },
+        }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: standaloneDupIssued.document.id }) }
+    );
+    assert.equal(voidStandaloneDupRes.status, 200);
+
+    const issueRcAfterVoidRes = await billingInstIssueRcRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${crossInstId}/issue-rc`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { issueDate: "2026-12-31" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: crossInstId }) }
+    );
+    assert.equal(issueRcAfterVoidRes.status, 201);
+
+    const countsAfterRecovery = await db
+      .prepare(
+        "SELECT SUM(CASE WHEN status = 'issued' THEN 1 ELSE 0 END) AS issued_cnt, SUM(CASE WHEN status = 'void' THEN 1 ELSE 0 END) AS void_cnt FROM billing_documents WHERE workspace_id = ? AND doc_type = 'RC' AND finance_id = ?"
+      )
+      .bind(ws, dupFinanceId)
+      .first();
+    assert.equal(Number(countsAfterRecovery.issued_cnt), 1);
+    assert.equal(Number(countsAfterRecovery.void_cnt), 1);
+
+    const reissueStandaloneDraftRes = await billingDocsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          docType: "RC",
+          clientId: client.id,
+          financeId: dupFinanceId,
+          voidOfId: standaloneDupIssued.document.id,
+          issueDate: "2026-12-31",
+          vatMode: "none",
+          whtBps: 0,
+          items: [
+            {
+              description: "พยายามออกแทน RC อิสระหลังงวด QT ออกแล้ว",
+              qtyX1000: 1000,
+              unitLabel: "งาน",
+              unitPriceSatang: 520_000,
+              whtApplicable: false,
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(reissueStandaloneDraftRes.status, 201);
+    const reissueStandaloneDraft = await reissueStandaloneDraftRes.json();
+
+    const reissueStandaloneIssueRes = await billingDocIssueRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${reissueStandaloneDraft.document.id}/issue`,
+        { method: "POST", cookie: owner.cookie, json: {} }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: reissueStandaloneDraft.document.id }) }
+    );
+    assert.equal(reissueStandaloneIssueRes.status, 409);
+
+    // Order 2: Installment match-payment + issue-rc first -> standalone RC on same finance_id returns 409
+    const order2FinanceId = plannedMatched.installment.financeId;
+    const standaloneOrder2DraftRes = await billingDocsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          docType: "RC",
+          clientId: client.id,
+          financeId: order2FinanceId,
+          issueDate: "2026-12-31",
+          vatMode: "none",
+          whtBps: 0,
+          items: [
+            {
+              description: "พยายามออก RC อิสระซ้ำกับ RC ของงวด QT",
+              qtyX1000: 1000,
+              unitLabel: "งาน",
+              unitPriceSatang: 520_000,
+              whtApplicable: false,
+            },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(standaloneOrder2DraftRes.status, 201);
+    const standaloneOrder2Draft = await standaloneOrder2DraftRes.json();
+
+    const standaloneOrder2IssueRes = await billingDocIssueRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${standaloneOrder2Draft.document.id}/issue`,
+        { method: "POST", cookie: owner.cookie, json: {} }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: standaloneOrder2Draft.document.id }) }
+    );
+    assert.equal(standaloneOrder2IssueRes.status, 409);
+
+    const order2IssuedCnt = await db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM billing_documents WHERE workspace_id = ? AND doc_type = 'RC' AND finance_id = ? AND status = 'issued'"
+      )
+      .bind(ws, order2FinanceId)
+      .first();
+    assert.equal(Number(order2IssuedCnt.cnt), 1);
   });
 });
