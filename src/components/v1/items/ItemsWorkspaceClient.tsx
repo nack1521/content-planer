@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import { ITEM_STATUSES, type ItemStatus } from "@/lib/v1/dal/constants";
 import type { ScopedItemDto } from "@/lib/v1/dal/items";
 import type { WorkspaceMemberItemDto } from "@/lib/v1/dal/workspace-settings";
@@ -86,7 +87,16 @@ export function ItemsWorkspaceClient({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { messages, workspace, role, flags } = useV1Shell();
+  const {
+    messages,
+    workspace,
+    role,
+    flags,
+    readWorkspaceCache,
+    writeWorkspaceCache,
+    invalidateWorkspaceCache,
+    clearWorkspaceClientState,
+  } = useV1Shell();
 
   const canWrite =
     role === "owner" || role === "manager" || role === "secretary";
@@ -207,7 +217,25 @@ export function ItemsWorkspaceClient({
       qs.set("page", String(targetPage));
       qs.set("limit", "25");
 
-      if (!opts?.silent) setLoading(true);
+      const cacheKey = `items:${qs.toString()}`;
+      if (opts?.silent) {
+        invalidateWorkspaceCache("items:");
+      } else {
+        const cached = readWorkspaceCache<{
+          items?: ScopedItemDto[];
+          totalCount?: number;
+          page?: number;
+          totalPages?: number;
+        }>(cacheKey);
+        if (cached?.items) {
+          setItems(cached.items);
+          setTotalCount(cached.totalCount ?? cached.items.length);
+          setPage(cached.page ?? targetPage);
+          setTotalPages(cached.totalPages ?? 1);
+        } else {
+          setLoading(true);
+        }
+      }
       setFetchError(null);
       try {
         const res = await fetch(
@@ -219,6 +247,9 @@ export function ItemsWorkspaceClient({
             signal: controller.signal,
           }
         );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: ScopedItemDto[];
@@ -236,6 +267,7 @@ export function ItemsWorkspaceClient({
           });
           return;
         }
+        writeWorkspaceCache(cacheKey, data);
         setItems(data.items ?? []);
         setTotalCount(data.totalCount ?? 0);
         setPage(data.page ?? 1);
@@ -249,7 +281,18 @@ export function ItemsWorkspaceClient({
         setLoading(false);
       }
     },
-    [workspace.id, page, sortKey, search, statusFilter, archivedFilter]
+    [
+      workspace.id,
+      page,
+      sortKey,
+      search,
+      statusFilter,
+      archivedFilter,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      invalidateWorkspaceCache,
+      clearWorkspaceClientState,
+    ]
   );
 
   const loadSignedImageUrl = useCallback(
@@ -907,12 +950,9 @@ export function ItemsWorkspaceClient({
       )}
 
       {loading && (
-        <p
-          role="status"
-          className="rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-4 py-3 text-sm text-[var(--v1-text-muted)]"
-        >
-          {messages.app.loading}
-        </p>
+        <div className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)]">
+          <V1InlineTableSkeleton label={messages.app.loading} rows={5} />
+        </div>
       )}
 
       {/* Empty state */}

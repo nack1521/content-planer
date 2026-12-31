@@ -302,14 +302,15 @@ test("wrangler.jsonc configures gridQ worker names, custom domains under costudi
   );
 });
 
-test("v1 proxy bypass isolates /v1, /api/v1, and /api/auth from v0 Supabase proxy", () => {
+test("v0 Supabase proxy is strictly scoped to /old, isolating /, /v1, /api/v1, and /api/auth", () => {
   const proxySource = readFileSync(
     resolve(process.cwd(), "src/proxy.ts"),
     "utf8"
   );
-  assert.match(proxySource, /['"]\/v1['"]/);
-  assert.match(proxySource, /['"]\/api\/v1['"]/);
-  assert.match(proxySource, /['"]\/api\/auth['"]/);
+  assert.match(proxySource, /['"]\/old['"]/);
+  assert.match(proxySource, /['"]\/old\/:path\*['"]/);
+  assert.match(proxySource, /if\s*\(\s*!isOldRoute/);
+  assert.match(proxySource, /return NextResponse\.next\(\)/);
 });
 
 test("D1 bootstrap migration defines required Better Auth and v1 users tables", () => {

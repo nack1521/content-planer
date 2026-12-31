@@ -1,4 +1,7 @@
-import { resolveVerifiedIdentity } from "@/lib/v1/auth/identity-adapter";
+import {
+  resolveVerifiedIdentity,
+  type StrictVerifiedIdentity,
+} from "@/lib/v1/auth/identity-adapter";
 import { DalError } from "@/lib/v1/dal/errors";
 import type { V1RuntimeBindings } from "@/lib/v1/runtime/cloudflare";
 
@@ -46,6 +49,14 @@ export interface ResolveScopeOptions {
   allowedRoles?: readonly WorkspaceRole[];
   requestId?: string;
   bindings?: V1RuntimeBindings;
+  /**
+   * Optional per-request pre-verified identity (from React `cache()` within a
+   * single SSR HTTP request). Never cached across requests.
+   */
+  preVerified?: {
+    identity: StrictVerifiedIdentity;
+    bindings: V1RuntimeBindings;
+  };
 }
 
 interface WorkspaceMembershipRow {
@@ -91,10 +102,16 @@ export async function resolveScope(
 ): Promise<Scope> {
   const requestId = options?.requestId?.trim() || crypto.randomUUID();
 
-  const identityResult = await resolveVerifiedIdentity(requestHeaders, {
-    mode: "strict",
-    bindings: options?.bindings,
-  });
+  const identityResult = options?.preVerified
+    ? ({
+        ok: true as const,
+        identity: options.preVerified.identity,
+        bindings: options.preVerified.bindings,
+      })
+    : await resolveVerifiedIdentity(requestHeaders, {
+        mode: "strict",
+        bindings: options?.bindings,
+      });
 
   if (!identityResult.ok) {
     throw new DalError(identityResult.status, identityResult.code, requestId);

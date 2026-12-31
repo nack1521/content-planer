@@ -33,6 +33,14 @@ import {
   readUserWorkspaceDrafts,
   writeUserWorkspaceDrafts,
 } from "@/lib/v1/shell/draft-storage";
+import {
+  buildPreloadPlan,
+  clearAll as clearAllWorkspaceCache,
+  clearWorkspace as clearWorkspaceMemoryCache,
+  invalidatePrefix as invalidateWorkspaceCachePrefix,
+  readCache as readWorkspaceMemoryCache,
+  writeCache as writeWorkspaceMemoryCache,
+} from "@/lib/v1/shell/workspace-cache";
 
 export interface V1ContentDraft {
   title: string;
@@ -125,6 +133,9 @@ interface V1ShellContextValue {
   clearAllClientSessionState: () => void;
   readSearchCache: (query: string) => ScopedSearchResultDto[] | null;
   writeSearchCache: (query: string, items: ScopedSearchResultDto[]) => void;
+  readWorkspaceCache: <T>(resourceKey: string) => T | null;
+  writeWorkspaceCache: <T>(resourceKey: string, value: T, ttlMs?: number) => void;
+  invalidateWorkspaceCache: (resourceKeyPrefix: string) => void;
   getDraft: (draftKey: string) => V1ContentDraft | null;
   setDraft: (draftKey: string, draft: V1ContentDraft) => void;
   clearDraft: (draftKey: string) => void;
@@ -205,7 +216,16 @@ export function V1ShellProvider({
   const commandPaletteTriggerRef = useRef<HTMLElement | null>(null);
   const searchCacheRef = useRef<SearchCacheEntry | null>(null);
 
-  // Purge drafts belonging to any other user (and legacy unscoped keys) and reset in-memory search cache on mount or user change.
+  const cacheScope = useMemo(
+    () => ({
+      userId: initial.userId,
+      workspaceId: initial.workspace.id,
+      role: initial.role,
+    }),
+    [initial.userId, initial.workspace.id, initial.role]
+  );
+
+  // Purge drafts belonging to any other user (and legacy unscoped keys) and reset in-memory caches on mount or user change.
   useEffect(() => {
     searchCacheRef.current = null;
     try {
@@ -213,6 +233,9 @@ export function V1ShellProvider({
     } catch {
       // Ignore storage errors.
     }
+    return () => {
+      clearAllWorkspaceCache();
+    };
   }, [initial.userId]);
 
   // Sync <html lang> and [data-v1-root][data-v1-theme] cleanly, restoring on unmount.
@@ -246,6 +269,7 @@ export function V1ShellProvider({
     (targetWorkspaceId?: string) => {
       const wsId = targetWorkspaceId ?? initial.workspace.id;
       searchCacheRef.current = null;
+      clearWorkspaceMemoryCache(initial.userId, wsId);
       if (typeof window !== "undefined") {
         try {
           window.sessionStorage.removeItem(
@@ -264,6 +288,7 @@ export function V1ShellProvider({
 
   const clearAllClientSessionState = useCallback(() => {
     searchCacheRef.current = null;
+    clearAllWorkspaceCache();
     if (typeof window !== "undefined") {
       try {
         purgeAllDraftKeys(window.sessionStorage);
@@ -417,6 +442,151 @@ export function V1ShellProvider({
     [initial.userId, initial.workspace.id]
   );
 
+  const readWorkspaceCache = useCallback(
+    <T,>(resourceKey: string): T | null =>
+      readWorkspaceMemoryCache<T>(cacheScope, resourceKey),
+    [cacheScope]
+  );
+
+  const writeWorkspaceCache = useCallback(
+    <T,>(resourceKey: string, value: T, ttlMs?: number): void => {
+      writeWorkspaceMemoryCache(cacheScope, resourceKey, value, ttlMs);
+    },
+    [cacheScope]
+  );
+
+  const invalidateWorkspaceCache = useCallback(
+    (resourceKeyPrefix: string): void => {
+      invalidateWorkspaceCachePrefix(cacheScope, resourceKeyPrefix);
+    },
+    [cacheScope]
+  );
+
+  // Sequential idle background preloader (concurrency = 1, 250ms pacing, fail-closed on 401/403/404)
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const seg = pathname.split("/").filter(Boolean).pop();
+    const activeSection: V1WorkspaceSection =
+      seg === "summary" ||
+      seg === "planner" ||
+      seg === "tasks" ||
+      seg === "calendar" ||
+      seg === "ideas" ||
+      seg === "jobs" ||
+      seg === "items" ||
+      seg === "expenses" ||
+      seg === "finance" ||
+      seg === "playground" ||
+      seg === "settings"
+        ? seg
+        : "planner";
+
+    const plan = buildPreloadPlan({
+      workspaceId: initial.workspace.id,
+      role: initial.role,
+      modules: initial.modules,
+      flags: initial.flags,
+      activeSection,
+    });
+    if (plan.length === 0) {
+      return;
+    }
+
+    const controller = new AbortController();
+    let cancelled = false;
+    let idleHandle: number | null = null;
+    let timeoutHandle: number | null = null;
+
+    const runQueue = async () => {
+      for (const target of plan) {
+        if (cancelled || controller.signal.aborted) {
+          return;
+        }
+        if (readWorkspaceMemoryCache(cacheScope, target.resourceKey) !== null) {
+          continue;
+        }
+        try {
+          const res = await fetch(target.url, {
+            credentials: "same-origin",
+            signal: controller.signal,
+          });
+          if (cancelled || controller.signal.aborted) {
+            return;
+          }
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
+            controller.abort();
+            clearWorkspaceClientState(initial.workspace.id);
+            return;
+          }
+          if (res.ok) {
+            const data = (await res.json().catch(() => null)) as unknown;
+            if (data !== null && !cancelled && !controller.signal.aborted) {
+              writeWorkspaceMemoryCache(cacheScope, target.resourceKey, data);
+            }
+          }
+        } catch {
+          if (cancelled || controller.signal.aborted) {
+            return;
+          }
+        }
+        // Space sequential preload requests by 250ms to stay well inside Workers CPU limits
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 250);
+          controller.signal.addEventListener(
+            "abort",
+            () => {
+              window.clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+        });
+      }
+    };
+
+    const winWithIdle = window as Window & {
+      requestIdleCallback?: (
+        cb: () => void,
+        opts?: { timeout?: number }
+      ) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+
+    if (typeof winWithIdle.requestIdleCallback === "function") {
+      idleHandle = winWithIdle.requestIdleCallback(
+        () => {
+          void runQueue();
+        },
+        { timeout: 1500 }
+      );
+    } else {
+      timeoutHandle = window.setTimeout(() => {
+        void runQueue();
+      }, 800);
+    }
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (idleHandle !== null && typeof winWithIdle.cancelIdleCallback === "function") {
+        winWithIdle.cancelIdleCallback(idleHandle);
+      }
+      if (timeoutHandle !== null) {
+        window.clearTimeout(timeoutHandle);
+      }
+    };
+  }, [
+    cacheScope,
+    clearWorkspaceClientState,
+    initial.flags,
+    initial.modules,
+    initial.role,
+    initial.workspace.id,
+    pathname,
+  ]);
+
   const getDraft = useCallback(
     (draftKey: string): V1ContentDraft | null => drafts[draftKey] ?? null,
     [drafts]
@@ -479,6 +649,9 @@ export function V1ShellProvider({
       clearAllClientSessionState,
       readSearchCache,
       writeSearchCache,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      invalidateWorkspaceCache,
       getDraft,
       setDraft,
       clearDraft,
@@ -508,6 +681,9 @@ export function V1ShellProvider({
       clearAllClientSessionState,
       readSearchCache,
       writeSearchCache,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      invalidateWorkspaceCache,
       getDraft,
       setDraft,
       clearDraft,

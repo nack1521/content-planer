@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import type {
   ScopedTaskDto,
   TaskContentOptionDto,
@@ -57,7 +58,15 @@ export function TasksWorkspaceClient({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { messages, workspace, role } = useV1Shell();
+  const {
+    messages,
+    workspace,
+    role,
+    readWorkspaceCache,
+    writeWorkspaceCache,
+    invalidateWorkspaceCache,
+    clearWorkspaceClientState,
+  } = useV1Shell();
   const isReadOnly = role === "viewer";
   const isKol = role === "kol";
   const canCreate = role === "owner" || role === "manager" || role === "secretary";
@@ -132,9 +141,6 @@ export function TasksWorkspaceClient({
 
       const targetPage = opts?.targetPage ?? page;
       const [sortField, sortDirection] = sortKey.split(":");
-      if (!opts?.silent) {
-        setLoading(true);
-      }
       setErrorBanner(null);
       const qs = new URLSearchParams();
       if (search.trim()) qs.set("q", search.trim());
@@ -144,6 +150,23 @@ export function TasksWorkspaceClient({
       if (sortDirection) qs.set("sortDirection", sortDirection);
       qs.set("page", String(targetPage));
       qs.set("limit", "25");
+
+      const cacheKey = `tasks:${qs.toString()}`;
+      const cached = !opts?.silent
+        ? readWorkspaceCache<{
+            items?: ScopedTaskDto[];
+            totalCount?: number;
+            page?: number;
+            totalPages?: number;
+          }>(cacheKey)
+        : null;
+      if (cached?.items) {
+        setTasks(cached.items);
+        setTotalCount(cached.totalCount ?? cached.items.length);
+        setTotalPages(cached.totalPages ?? 1);
+      } else if (!opts?.silent) {
+        setLoading(true);
+      }
 
       try {
         const res = await fetch(
@@ -155,6 +178,9 @@ export function TasksWorkspaceClient({
             signal: controller.signal,
           }
         );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: ScopedTaskDto[];
@@ -163,6 +189,7 @@ export function TasksWorkspaceClient({
           totalPages?: number;
         } | null;
         if (res.ok && data?.ok) {
+          writeWorkspaceCache(cacheKey, data);
           const resolvedPage = data.page ?? 1;
           setTasks(data.items ?? []);
           setTotalCount(data.totalCount ?? 0);
@@ -193,6 +220,9 @@ export function TasksWorkspaceClient({
       buildTasksUrl,
       router,
       messages.app.genericError,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      clearWorkspaceClientState,
     ]
   );
 
@@ -341,6 +371,8 @@ export function TasksWorkspaceClient({
       setTasks((prev) =>
         prev.map((t) => (t.id === task.id ? data.task! : t))
       );
+      invalidateWorkspaceCache("tasks:");
+      invalidateWorkspaceCache("summary:");
     } catch {
       setTasks(snapshot);
       void fetchTasks();
@@ -391,7 +423,9 @@ export function TasksWorkspaceClient({
         return;
       }
       setDrawerOpen(false);
-      await fetchTasks();
+      invalidateWorkspaceCache("tasks:");
+      invalidateWorkspaceCache("summary:");
+      await fetchTasks({ silent: true });
     } catch {
       setErrorBanner(messages.app.genericError);
     } finally {
@@ -416,7 +450,9 @@ export function TasksWorkspaceClient({
       );
       if (res.ok) {
         setDrawerOpen(false);
-        await fetchTasks();
+        invalidateWorkspaceCache("tasks:");
+        invalidateWorkspaceCache("summary:");
+        await fetchTasks({ silent: true });
       } else {
         setErrorBanner(messages.app.genericError);
       }
@@ -575,9 +611,9 @@ export function TasksWorkspaceClient({
       )}
 
       {loading && (
-        <p className="text-sm text-[var(--v1-text-muted)]">
-          {messages.app.loading}
-        </p>
+        <div className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)]">
+          <V1InlineTableSkeleton label={messages.app.loading} rows={5} />
+        </div>
       )}
 
       {!loading && tasks.length === 0 ? (

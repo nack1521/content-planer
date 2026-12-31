@@ -16,6 +16,7 @@ import {
   svgToSafeDataUri,
   uploadBillingFileFlow,
 } from "@/components/v1/billing/billing-helpers";
+import { V1DrawerSkeleton } from "@/components/v1/ui/V1Skeleton";
 import { computeDocumentTotals } from "@/lib/v1/billing/money-tax";
 import type {
   BillingDocumentDetailDto,
@@ -1514,9 +1515,7 @@ export function DocumentDetailPanel({
               {b.qrSnapshotMismatch}
             </div>
           ) : qrLoading ? (
-            <p className="text-[14px] text-[var(--bt-muted)]">
-              {messages.app.loading}
-            </p>
+            <V1DrawerSkeleton label={messages.app.loading} />
           ) : qrError ? (
             <div className="bt-notice bt-notice-error" role="alert">
               {qrError}

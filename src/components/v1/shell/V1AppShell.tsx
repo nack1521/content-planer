@@ -130,6 +130,12 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
   const [tabletOverlayOpen, setTabletOverlayOpen] = useState(false);
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [resizing, setResizing] = useState(false);
+  const [pendingNav, setPendingNav] = useState<{
+    fromPath: string;
+    section: V1WorkspaceSection;
+  } | null>(null);
+  const pendingSection =
+    pendingNav && pendingNav.fromPath === pathname ? pendingNav.section : null;
 
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const mobileMoreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -316,17 +322,24 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
           {navItems.map((item) => {
             const href = buildWorkspacePath(locale, workspace.id, item.section);
             const active = activeSection === item.section;
+            const isPendingItem = pendingSection === item.section;
             return (
               <li key={item.section} className="group relative">
                 <Link
                   href={href}
                   aria-current={active ? "page" : undefined}
                   aria-label={isRail ? item.label : undefined}
-                  onClick={closeAfterNav}
+                  data-v1-nav-pending={isPendingItem ? "true" : undefined}
+                  onClick={() => {
+                    if (item.section !== activeSection) {
+                      setPendingNav({ fromPath: pathname, section: item.section });
+                    }
+                    closeAfterNav?.();
+                  }}
                   className={`flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border text-sm transition-colors ${
                     isRail ? "justify-center px-0" : "gap-3 px-3"
                   } ${
-                    active
+                    active || isPendingItem
                       ? "border-[var(--v1-border)] bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                       : "border-transparent text-[var(--v1-text-muted)] hover:bg-[var(--v1-hover-surface)] hover:text-[var(--v1-text)]"
                   }`}
@@ -537,6 +550,14 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
       data-v1-workspace-id={workspace.id}
       data-v1-sidebar-collapsed={sidebarCollapsed ? "true" : "false"}
     >
+      {pendingSection !== null && (
+        <div
+          role="progressbar"
+          aria-label={messages.app.loading}
+          data-v1-nav-progress="true"
+          className="pointer-events-none fixed top-0 right-0 left-0 z-50 h-[2px] animate-pulse bg-[var(--v1-accent)] motion-reduce:animate-none"
+        />
+      )}
       <a
         href="#v1-main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-[var(--v1-radius-control)] focus:bg-[var(--v1-accent)] focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-[var(--v1-on-accent)]"
@@ -780,13 +801,19 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
         {mobileNavDestinations.map((item) => {
           const href = buildWorkspacePath(locale, workspace.id, item.section);
           const active = activeSection === item.section;
+          const isPendingItem = pendingSection === item.section;
           return (
             <Link
               key={item.key}
               href={href}
               aria-current={active ? "page" : undefined}
+              onClick={() => {
+                if (item.section !== activeSection) {
+                  setPendingNav({ fromPath: pathname, section: item.section });
+                }
+              }}
               className={`flex min-h-[56px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 text-xs transition-colors ${
-                active
+                active || isPendingItem
                   ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                   : "text-[var(--v1-text-muted)] hover:bg-[var(--v1-hover-surface)]"
               }`}

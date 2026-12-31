@@ -6,6 +6,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import {
+  V1DrawerSkeleton,
+  V1InlineTableSkeleton,
+} from "@/components/v1/ui/V1Skeleton";
 import type {
   ContentItemDto,
   JobKolDto,
@@ -198,7 +202,16 @@ export function JobsWorkspaceClient({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { locale, messages, workspace, role } = useV1Shell();
+  const {
+    locale,
+    messages,
+    workspace,
+    role,
+    readWorkspaceCache,
+    writeWorkspaceCache,
+    invalidateWorkspaceCache,
+    clearWorkspaceClientState,
+  } = useV1Shell();
 
   const isOwnerOrManager = role === "owner" || role === "manager";
   const isSecretary = role === "secretary";
@@ -379,8 +392,24 @@ export function JobsWorkspaceClient({
       qs.set("page", String(targetPage));
       qs.set("limit", "25");
 
-      if (!opts?.silent) {
-        setLoading(true);
+      const cacheKey = `jobs:${qs.toString()}`;
+      if (opts?.silent) {
+        invalidateWorkspaceCache("jobs:");
+      } else {
+        const cached = readWorkspaceCache<{
+          items?: RoleScopedJobDto[];
+          totalCount?: number;
+          page?: number;
+          totalPages?: number;
+        }>(cacheKey);
+        if (cached?.items) {
+          setItems(cached.items);
+          setTotalCount(cached.totalCount ?? cached.items.length);
+          setPage(cached.page ?? targetPage);
+          setTotalPages(cached.totalPages ?? 1);
+        } else {
+          setLoading(true);
+        }
       }
       setFetchError(null);
       try {
@@ -393,6 +422,9 @@ export function JobsWorkspaceClient({
             signal: controller.signal,
           }
         );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: RoleScopedJobDto[];
@@ -410,6 +442,7 @@ export function JobsWorkspaceClient({
           });
           return;
         }
+        writeWorkspaceCache(cacheKey, data);
         setItems(data.items ?? []);
         setTotalCount(data.totalCount ?? 0);
         setPage(data.page ?? 1);
@@ -431,6 +464,10 @@ export function JobsWorkspaceClient({
       statusFilter,
       modeFilter,
       archivedFilter,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      invalidateWorkspaceCache,
+      clearWorkspaceClientState,
     ]
   );
 
@@ -1228,12 +1265,9 @@ export function JobsWorkspaceClient({
       )}
 
       {loading && (
-        <p
-          role="status"
-          className="rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-4 py-3 text-sm text-[var(--v1-text-muted)]"
-        >
-          {messages.app.loading}
-        </p>
+        <div className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)]">
+          <V1InlineTableSkeleton label={messages.app.loading} rows={5} />
+        </div>
       )}
 
       {/* Empty state */}
@@ -1604,9 +1638,7 @@ export function JobsWorkspaceClient({
           )}
 
           {loadingDetail && (
-            <p className="text-sm text-[var(--v1-text-muted)]">
-              {messages.app.loading}
-            </p>
+            <V1DrawerSkeleton label={messages.app.loading} />
           )}
 
           {!isCreateMode && activeJob && (

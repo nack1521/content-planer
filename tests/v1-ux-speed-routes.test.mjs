@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  DEFAULT_V1_LOGIN_NEXT,
+  sanitizeV1LoginNext,
+} from "../src/lib/v1/auth/login-page.ts";
+import {
+  buildWorkspacePath,
+  replaceLocaleInV1Path,
+} from "../src/lib/v1/i18n.ts";
+import {
+  buildPreloadPlan,
+  buildWorkspaceCacheKey,
+  createWorkspaceMemoryCache,
+  DEFAULT_CACHE_TTL_MS,
+  MAX_WORKSPACE_CACHE_ENTRIES,
+} from "../src/lib/v1/shell/workspace-cache.ts";
+
+test("buildWorkspacePath produces root-promoted /{locale}/w/{workspaceId}/{section} URLs", () => {
+  assert.equal(buildWorkspacePath("th", "ws_123"), "/th/w/ws_123/planner");
+  assert.equal(
+    buildWorkspacePath("en", "ws_123", "finance"),
+    "/en/w/ws_123/finance"
+  );
+  assert.equal(
+    buildWorkspacePath("th", "ws/special id", "settings"),
+    "/th/w/ws%2Fspecial%20id/settings"
+  );
+});
+
+test("replaceLocaleInV1Path swaps locale on primary and legacy /v1 paths while preserving query", () => {
+  assert.equal(
+    replaceLocaleInV1Path("/th/w/ws_1/planner", "en", "?view=kanban&page=2"),
+    "/en/w/ws_1/planner?view=kanban&page=2"
+  );
+  assert.equal(
+    replaceLocaleInV1Path("/en/w/ws_1/finance", "th", "tab=documents"),
+    "/th/w/ws_1/finance?tab=documents"
+  );
+  assert.equal(
+    replaceLocaleInV1Path("/v1/th/w/ws_1/tasks", "en"),
+    "/en/w/ws_1/tasks"
+  );
+  assert.equal(replaceLocaleInV1Path("/", "en"), "/en");
+});
+
+test("sanitizeV1LoginNext allows root v1 routes and rejects /old, /login, and external redirects", () => {
+  assert.equal(DEFAULT_V1_LOGIN_NEXT, "/");
+  assert.equal(sanitizeV1LoginNext(undefined), "/");
+  assert.equal(sanitizeV1LoginNext("/"), "/");
+  assert.equal(
+    sanitizeV1LoginNext("/th/w/ws_1/planner?view=card"),
+    "/th/w/ws_1/planner?view=card"
+  );
+  assert.equal(
+    sanitizeV1LoginNext("/invites/accept?token=abc"),
+    "/invites/accept?token=abc"
+  );
+  assert.equal(
+    sanitizeV1LoginNext("/v1/en/w/ws_1/summary"),
+    "/v1/en/w/ws_1/summary"
+  );
+
+  // Blocked paths and open-redirect attempts
+  assert.equal(sanitizeV1LoginNext("/old"), "/");
+  assert.equal(sanitizeV1LoginNext("/old/th/dashboard"), "/");
+  assert.equal(sanitizeV1LoginNext("/login"), "/");
+  assert.equal(sanitizeV1LoginNext("/v1/login"), "/");
+  assert.equal(sanitizeV1LoginNext("https://evil.example/phish"), "/");
+  assert.equal(sanitizeV1LoginNext("//evil.example/phish"), "/");
+  assert.equal(sanitizeV1LoginNext("/\\evil.example"), "/");
+  assert.equal(sanitizeV1LoginNext("/unknown-route"), "/");
+});
+
+test("workspace memory cache enforces composite key isolation across userId, workspaceId, and role", () => {
+  const cache = createWorkspaceMemoryCache();
+  const ownerWs1 = { userId: "u1", workspaceId: "ws1", role: "owner" };
+  const viewerWs1 = { userId: "u1", workspaceId: "ws1", role: "viewer" };
+  const ownerWs2 = { userId: "u1", workspaceId: "ws2", role: "owner" };
+  const otherUserWs1 = { userId: "u2", workspaceId: "ws1", role: "owner" };
+
+  assert.equal(
+    buildWorkspaceCacheKey(ownerWs1, "finance:default"),
+    "u1:ws1:owner:finance:default"
+  );
+
+  cache.writeCache(ownerWs1, "finance:default", { secret: 100 }, 60_000, 1000);
+
+  assert.deepEqual(
+    cache.readCache(ownerWs1, "finance:default", 1500),
+    { secret: 100 }
+  );
+  assert.equal(cache.readCache(viewerWs1, "finance:default", 1500), null);
+  assert.equal(cache.readCache(ownerWs2, "finance:default", 1500), null);
+  assert.equal(cache.readCache(otherUserWs1, "finance:default", 1500), null);
+});
+
+test("workspace memory cache expires entries at TTL boundary and enforces LRU max 40 cap", () => {
+  assert.equal(DEFAULT_CACHE_TTL_MS, 60_000);
+  assert.equal(MAX_WORKSPACE_CACHE_ENTRIES, 40);
+
+  const cache = createWorkspaceMemoryCache();
+  const scope = { userId: "u1", workspaceId: "ws1", role: "owner" };
+
+  cache.writeCache(scope, "item:ttl", { ok: true }, 60_000, 10_000);
+  assert.deepEqual(cache.readCache(scope, "item:ttl", 69_999), { ok: true });
+  assert.equal(cache.readCache(scope, "item:ttl", 70_000), null);
+
+  // Fill to max 40 entries (keys k:0 .. k:39)
+  for (let i = 0; i < MAX_WORKSPACE_CACHE_ENTRIES; i += 1) {
+    cache.writeCache(scope, `k:${i}`, i, 60_000, 100_000 + i);
+  }
+  assert.equal(cache.size(), 40);
+
+  // Touch k:0 so it becomes most recently used, making k:1 the oldest
+  assert.equal(cache.readCache(scope, "k:0", 100_100), 0);
+
+  // Insert 41st entry; k:1 must be evicted while k:0 remains
+  cache.writeCache(scope, "k:40", 40, 60_000, 100_200);
+  assert.equal(cache.size(), 40);
+  assert.equal(cache.readCache(scope, "k:1", 100_250), null);
+  assert.equal(cache.readCache(scope, "k:0", 100_250), 0);
+  assert.equal(cache.readCache(scope, "k:40", 100_250), 40);
+});
+
+test("workspace memory cache invalidatePrefix, clearWorkspace, and clearAll scope accurately", () => {
+  const cache = createWorkspaceMemoryCache();
+  const ws1Owner = { userId: "u1", workspaceId: "ws1", role: "owner" };
+  const ws1Manager = { userId: "u1", workspaceId: "ws1", role: "manager" };
+  const ws2Owner = { userId: "u1", workspaceId: "ws2", role: "owner" };
+
+  cache.writeCache(ws1Owner, "planner:p1", [1], 60_000, 1000);
+  cache.writeCache(ws1Owner, "planner:p2", [2], 60_000, 1000);
+  cache.writeCache(ws1Owner, "tasks:p1", [3], 60_000, 1000);
+  cache.writeCache(ws1Manager, "planner:p1", [4], 60_000, 1000);
+  cache.writeCache(ws2Owner, "planner:p1", [5], 60_000, 1000);
+
+  cache.invalidatePrefix(ws1Owner, "planner:");
+  assert.equal(cache.readCache(ws1Owner, "planner:p1", 1500), null);
+  assert.equal(cache.readCache(ws1Owner, "planner:p2", 1500), null);
+  assert.deepEqual(cache.readCache(ws1Owner, "tasks:p1", 1500), [3]);
+  assert.deepEqual(cache.readCache(ws1Manager, "planner:p1", 1500), [4]);
+  assert.deepEqual(cache.readCache(ws2Owner, "planner:p1", 1500), [5]);
+
+  cache.clearWorkspace("u1", "ws1");
+  assert.equal(cache.readCache(ws1Owner, "tasks:p1", 1500), null);
+  assert.equal(cache.readCache(ws1Manager, "planner:p1", 1500), null);
+  assert.deepEqual(cache.readCache(ws2Owner, "planner:p1", 1500), [5]);
+
+  cache.clearAll();
+  assert.equal(cache.size(), 0);
+});
+
+test("buildPreloadPlan enforces role, module, flag gating and skips activeSection", () => {
+  const allModulesOn = {
+    planner: true,
+    summary: true,
+    tasks: true,
+    calendar: true,
+    ideas: true,
+    jobs: true,
+    items: true,
+    expenses: true,
+    finance: true,
+  };
+  const allFlagsOn = {
+    jobs: true,
+    items: true,
+    expenses: true,
+    finance: true,
+    kanban: true,
+    uploads: true,
+  };
+
+  // Owner on planner gets all other sections including financial ones, never planner itself
+  const ownerPlan = buildPreloadPlan({
+    workspaceId: "ws_1",
+    role: "owner",
+    modules: allModulesOn,
+    flags: allFlagsOn,
+    activeSection: "planner",
+  });
+  const ownerSections = ownerPlan.map((p) => p.section);
+  assert.ok(!ownerSections.includes("planner"));
+  assert.ok(ownerSections.includes("tasks"));
+  assert.ok(ownerSections.includes("summary"));
+  assert.ok(ownerSections.includes("ideas"));
+  assert.ok(ownerSections.includes("jobs"));
+  assert.ok(ownerSections.includes("items"));
+  assert.ok(ownerSections.includes("expenses"));
+  assert.ok(ownerSections.includes("finance"));
+
+  // KOL never preloads ideas, expenses, or finance
+  const kolPlan = buildPreloadPlan({
+    workspaceId: "ws_1",
+    role: "kol",
+    modules: allModulesOn,
+    flags: allFlagsOn,
+    activeSection: "planner",
+  });
+  const kolSections = kolPlan.map((p) => p.section);
+  assert.ok(!kolSections.includes("ideas"));
+  assert.ok(!kolSections.includes("expenses"));
+  assert.ok(!kolSections.includes("finance"));
+  assert.ok(kolSections.includes("tasks"));
+  assert.ok(kolSections.includes("jobs"));
+
+  // Viewer never preloads expenses or finance
+  const viewerPlan = buildPreloadPlan({
+    workspaceId: "ws_1",
+    role: "viewer",
+    modules: allModulesOn,
+    flags: allFlagsOn,
+    activeSection: "summary",
+  });
+  const viewerSections = viewerPlan.map((p) => p.section);
+  assert.ok(!viewerSections.includes("summary"));
+  assert.ok(!viewerSections.includes("expenses"));
+  assert.ok(!viewerSections.includes("finance"));
+
+  // Disabled modules and disabled flags are excluded even for owner
+  const gatedPlan = buildPreloadPlan({
+    workspaceId: "ws_1",
+    role: "owner",
+    modules: { ...allModulesOn, tasks: false, finance: false },
+    flags: { ...allFlagsOn, jobs: false, expenses: false },
+    activeSection: "planner",
+  });
+  const gatedSections = gatedPlan.map((p) => p.section);
+  assert.ok(!gatedSections.includes("tasks"));
+  assert.ok(!gatedSections.includes("finance"));
+  assert.ok(!gatedSections.includes("jobs"));
+  assert.ok(!gatedSections.includes("expenses"));
+  assert.ok(gatedSections.includes("items"));
+});

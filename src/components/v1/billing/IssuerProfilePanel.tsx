@@ -11,6 +11,7 @@ import {
   uploadBillingFileFlow,
   type ApiErrorInfo,
 } from "@/components/v1/billing/billing-helpers";
+import { V1DrawerSkeleton } from "@/components/v1/ui/V1Skeleton";
 import type {
   BillingEntityType,
   BillingProfileDto,
@@ -272,11 +273,7 @@ export function IssuerProfilePanel({
   };
 
   if (loading) {
-    return (
-      <div className="p-4 text-sm text-[var(--bt-muted)]">
-        {messages.app.loading}
-      </div>
-    );
+    return <V1DrawerSkeleton label={messages.app.loading} />;
   }
 
   return (

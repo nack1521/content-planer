@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import type { ScopedDashboardDto } from "@/lib/v1/dal/dashboard";
 import { buildWorkspacePath } from "@/lib/v1/i18n";
@@ -72,7 +72,14 @@ export function SummaryDashboardClient({
 }: SummaryDashboardClientProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const { locale, messages, workspace } = useV1Shell();
+  const {
+    locale,
+    messages,
+    workspace,
+    readWorkspaceCache,
+    writeWorkspaceCache,
+    clearWorkspaceClientState,
+  } = useV1Shell();
 
   const [dashboard, setDashboard] =
     useState<ScopedDashboardDto>(initialDashboard);
@@ -110,7 +117,17 @@ export function SummaryDashboardClient({
       const controller = new AbortController();
       abortRef.current = controller;
 
-      setLoading(true);
+      const cacheKey = `summary:${nextFrom}:${nextTo}`;
+      const cached = readWorkspaceCache<{ dashboard?: ScopedDashboardDto }>(
+        cacheKey
+      );
+      if (cached?.dashboard) {
+        setDashboard(cached.dashboard);
+        setFromDate(cached.dashboard.period.from);
+        setToDate(cached.dashboard.period.to);
+      } else {
+        setLoading(true);
+      }
       setErrorState(null);
       try {
         const qs = new URLSearchParams({ from: nextFrom, to: nextTo });
@@ -123,6 +140,9 @@ export function SummaryDashboardClient({
             signal: controller.signal,
           }
         );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           dashboard?: ScopedDashboardDto;
@@ -137,6 +157,7 @@ export function SummaryDashboardClient({
           });
           return;
         }
+        writeWorkspaceCache(cacheKey, data);
         setDashboard(data.dashboard);
         setFromDate(data.dashboard.period.from);
         setToDate(data.dashboard.period.to);
@@ -163,8 +184,23 @@ export function SummaryDashboardClient({
         setLoading(false);
       }
     },
-    [workspace.id, messages.summary.loadError, pathname, router]
+    [
+      workspace.id,
+      messages.summary.loadError,
+      pathname,
+      router,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      clearWorkspaceClientState,
+    ]
   );
+
+  useEffect(() => {
+    const cacheKey = `summary:${initialDashboard.period.from}:${initialDashboard.period.to}`;
+    writeWorkspaceCache(cacheKey, { ok: true, dashboard: initialDashboard });
+    writeWorkspaceCache("summary:default", { ok: true, dashboard: initialDashboard });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace.id]);
 
   const handlePreset = (kind: "thisMonth" | "lastMonth") => {
     const [todayY, todayM] = dashboard.period.today.split("-").map(Number);

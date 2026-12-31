@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import {
   CALENDAR_DATE_KINDS,
   type CalendarDateKind,
@@ -73,7 +74,16 @@ export function CalendarWorkspaceClient({
   initialItems,
   pillars,
 }: CalendarWorkspaceClientProps) {
-  const { locale, messages, workspace, role } = useV1Shell();
+  const {
+    locale,
+    messages,
+    workspace,
+    role,
+    readWorkspaceCache,
+    writeWorkspaceCache,
+    invalidateWorkspaceCache,
+    clearWorkspaceClientState,
+  } = useV1Shell();
   const canCreate =
     role === "owner" || role === "manager" || role === "secretary";
 
@@ -113,24 +123,41 @@ export function CalendarWorkspaceClient({
   );
 
   const fetchRange = useCallback(
-    async (y: number, m: number, kinds: readonly CalendarDateKind[]) => {
+    async (
+      y: number,
+      m: number,
+      kinds: readonly CalendarDateKind[],
+      opts?: { silent?: boolean }
+    ) => {
       const b = getBangkokMonthBounds(y, m);
       if (kinds.length === 0) {
         setItems([]);
         return;
       }
-      setLoading(true);
+      const cacheKey = `calendar:${b.startDate}:${b.endDate}:${kinds.join(",")}`;
+      const cached = !opts?.silent
+        ? readWorkspaceCache<{ items?: ContentItemDto[] }>(cacheKey)
+        : null;
+      if (cached?.items) {
+        setItems(cached.items);
+      } else if (!opts?.silent) {
+        setLoading(true);
+      }
       setErrorBanner(null);
       try {
         const res = await fetch(
           `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/calendar?startDate=${b.startDate}&endDate=${b.endDate}&dateKinds=${encodeURIComponent(kinds.join(","))}`,
           { method: "GET", cache: "no-store", credentials: "same-origin" }
         );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: ContentItemDto[];
         } | null;
         if (res.ok && data?.ok) {
+          writeWorkspaceCache(cacheKey, data);
           setItems(data.items ?? []);
         } else {
           setErrorBanner(messages.app.genericError);
@@ -141,7 +168,13 @@ export function CalendarWorkspaceClient({
         setLoading(false);
       }
     },
-    [workspace.id, messages.app.genericError]
+    [
+      workspace.id,
+      messages.app.genericError,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      clearWorkspaceClientState,
+    ]
   );
 
   useEffect(() => {
@@ -328,9 +361,9 @@ export function CalendarWorkspaceClient({
       )}
 
       {loading && (
-        <p className="text-sm text-[var(--v1-text-muted)]">
-          {messages.app.loading}
-        </p>
+        <div className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)]">
+          <V1InlineTableSkeleton label={messages.app.loading} rows={4} />
+        </div>
       )}
 
       {/* Desktop Bangkok month grid */}
@@ -496,7 +529,10 @@ export function CalendarWorkspaceClient({
         onClose={() => setDrawerKey(null)}
         onSaved={() => {
           setDrawerKey(null);
-          void fetchRange(year, month, activeKinds);
+          invalidateWorkspaceCache("calendar:");
+          invalidateWorkspaceCache("planner:");
+          invalidateWorkspaceCache("summary:");
+          void fetchRange(year, month, activeKinds, { silent: true });
         }}
         returnFocusToRef={returnFocusRef}
       />

@@ -1,10 +1,7 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 import { SettingsClient } from "@/components/v1/settings/SettingsClient";
 import { V1PageErrorCard } from "@/components/v1/ui/ModuleStateCard";
-import { resolveVerifiedIdentity } from "@/lib/v1/auth/identity-adapter";
 import {
-  getUserPreferences,
   listScopedPillars,
   listScopedStakeholders,
   listScopedTemplates,
@@ -12,7 +9,10 @@ import {
   type StakeholderDto,
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
-import { getWorkspaceContext } from "@/lib/v1/services/tenancy";
+import {
+  getRequestUserPreferences,
+  getRequestWorkspaceContext,
+} from "@/lib/v1/shell/request-context";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
 
 export const dynamic = "force-dynamic";
@@ -51,12 +51,6 @@ export default async function V1SettingsPage({
     );
   }
 
-  const requestHeaders = await headers();
-  const identityRes = await resolveVerifiedIdentity(requestHeaders, {
-    mode: "strict",
-    bindings: guard.scope.bindings,
-  });
-
   const canReadStakeholders =
     guard.scope.role === "owner" ||
     guard.scope.role === "manager" ||
@@ -64,19 +58,8 @@ export default async function V1SettingsPage({
 
   const [wsContext, userPrefs, pillars, templates, membership, stakeholders] =
     await Promise.all([
-      getWorkspaceContext(guard.scope),
-      identityRes.ok
-        ? getUserPreferences(
-            identityRes.identity,
-            guard.scope.bindings,
-            guard.scope.requestId
-          )
-        : Promise.resolve({
-            locale: guard.locale,
-            theme: "light" as const,
-            defaultPlatforms: [],
-            version: 1,
-          }),
+      getRequestWorkspaceContext(workspaceId),
+      getRequestUserPreferences(workspaceId),
       listScopedPillars(guard.scope),
       listScopedTemplates(guard.scope),
       listWorkspaceMembersAndInvites(guard.scope),
@@ -87,8 +70,8 @@ export default async function V1SettingsPage({
 
   return (
     <SettingsClient
-      initialDefaultPlatforms={userPrefs.defaultPlatforms}
-      initialWorkspaceVersion={wsContext.workspace.version}
+      initialDefaultPlatforms={userPrefs?.defaultPlatforms ?? []}
+      initialWorkspaceVersion={wsContext?.workspace.version ?? 1}
       initialPillars={pillars}
       initialTemplates={templates}
       initialMembers={membership.members}

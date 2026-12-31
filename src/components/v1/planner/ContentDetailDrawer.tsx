@@ -7,6 +7,7 @@ import {
 } from "@/components/v1/shell/V1ShellContext";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1DrawerSkeleton } from "@/components/v1/ui/V1Skeleton";
 import type { ContentDetailDto, ContentLinkDto } from "@/lib/v1/dal/content";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
 import type { ContentLinkedItemDto, ScopedItemDto } from "@/lib/v1/dal/items";
@@ -1787,9 +1788,7 @@ export function ContentDetailDrawer({
                     {messages.drawer.reviewHistoryTitle}
                   </h3>
                   {loadingReviews && (
-                    <p className="text-sm text-[var(--v1-text-muted)]">
-                      {messages.app.loading}
-                    </p>
+                    <V1DrawerSkeleton label={messages.app.loading} />
                   )}
                   {!loadingReviews &&
                     (!effectiveReviewState ||
@@ -2090,9 +2089,7 @@ export function ContentDetailDrawer({
         {tab === "activity" && (
           <div className="space-y-4">
             {loadingDetail && (
-              <p className="text-sm text-[var(--v1-text-muted)]">
-                {messages.app.loading}
-              </p>
+              <V1DrawerSkeleton label={messages.app.loading} />
             )}
             {detailData && detailData.tasks.length > 0 && (
               <div className="space-y-2">

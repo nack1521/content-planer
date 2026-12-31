@@ -7,6 +7,7 @@ import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import {
   EXPENSE_CATEGORIES,
   EXPENSE_STATUSES,
@@ -154,7 +155,17 @@ export function ExpensesWorkspaceClient({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { locale, messages, workspace, role, flags } = useV1Shell();
+  const {
+    locale,
+    messages,
+    workspace,
+    role,
+    flags,
+    readWorkspaceCache,
+    writeWorkspaceCache,
+    invalidateWorkspaceCache,
+    clearWorkspaceClientState,
+  } = useV1Shell();
 
   const isTeam = workspace.kind === "team";
   const isOwner = role === "owner";
@@ -364,7 +375,28 @@ export function ExpensesWorkspaceClient({
       qs.set("page", String(targetPage));
       qs.set("limit", "25");
 
-      if (!opts?.silent) setLoading(true);
+      const cacheKey = `expenses:${qs.toString()}`;
+      if (opts?.silent) {
+        invalidateWorkspaceCache("expenses:");
+        invalidateWorkspaceCache("summary:");
+      } else {
+        const cached = readWorkspaceCache<{
+          items?: ExpenseDto[];
+          total?: number;
+          page?: number;
+          limit?: number;
+        }>(cacheKey);
+        if (cached?.items) {
+          const total = cached.total ?? cached.items.length;
+          const limit = cached.limit ?? 25;
+          setItems(cached.items);
+          setTotalCount(total);
+          setPage(cached.page ?? targetPage);
+          setTotalPages(Math.max(1, Math.ceil(total / limit)));
+        } else {
+          setLoading(true);
+        }
+      }
       setFetchError(null);
       try {
         const res = await fetch(
@@ -376,6 +408,9 @@ export function ExpensesWorkspaceClient({
             signal: controller.signal,
           }
         );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: ExpenseDto[];
@@ -393,6 +428,7 @@ export function ExpensesWorkspaceClient({
           });
           return;
         }
+        writeWorkspaceCache(cacheKey, data);
         const total = data.total ?? 0;
         const limit = data.limit ?? 25;
         setItems(data.items ?? []);
@@ -418,6 +454,10 @@ export function ExpensesWorkspaceClient({
       payerFilter,
       pendingMineOnly,
       archivedFilter,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      invalidateWorkspaceCache,
+      clearWorkspaceClientState,
     ]
   );
 
@@ -1529,13 +1569,8 @@ export function ExpensesWorkspaceClient({
 
       {/* Loading skeleton */}
       {loading && (
-        <div className="space-y-2" aria-busy="true" aria-label={messages.app.loading}>
-          {[0, 1, 2].map((idx) => (
-            <div
-              key={idx}
-              className="h-14 animate-pulse rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)]"
-            />
-          ))}
+        <div className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)]">
+          <V1InlineTableSkeleton label={messages.app.loading} rows={5} />
         </div>
       )}
 

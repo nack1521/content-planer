@@ -6,6 +6,7 @@ import {
   formatBillingApiError,
   parsePercentToBps,
 } from "@/components/v1/billing/billing-helpers";
+import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import type { BillingClientDto, BillingEntityType } from "@/lib/v1/dal/billing";
 import type { V1Messages } from "@/lib/v1/i18n";
 import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
@@ -545,9 +546,7 @@ export function ClientBookPanel({
 
       {/* Client list */}
       {loading ? (
-        <div className="p-4 text-sm text-[var(--bt-muted)]">
-          {messages.app.loading}
-        </div>
+        <V1InlineTableSkeleton label={messages.app.loading} rows={4} />
       ) : clients.length === 0 ? (
         <div className="p-6 text-sm text-[var(--bt-muted)]">
           <p>{search.trim() ? b.emptyClientsFiltered : b.emptyClientsTitle}</p>

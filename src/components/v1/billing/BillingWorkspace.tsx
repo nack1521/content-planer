@@ -17,6 +17,10 @@ import {
 import { IssuerProfilePanel } from "@/components/v1/billing/IssuerProfilePanel";
 import { PrintSheet } from "@/components/v1/billing/PrintSheet";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import {
+  V1DrawerSkeleton,
+  V1InlineTableSkeleton,
+} from "@/components/v1/ui/V1Skeleton";
 import type {
   BillingClientDto,
   BillingDocType,
@@ -933,9 +937,7 @@ function BillingWorkspaceInner({
               )}
 
               {docsLoading ? (
-                <div className="p-4 text-sm text-[var(--bt-muted)]">
-                  {messages.app.loading}
-                </div>
+                <V1InlineTableSkeleton label={messages.app.loading} rows={5} />
               ) : documents.length === 0 ? (
                 <div className="p-6 text-sm text-[var(--bt-muted)]">
                   <p>
@@ -1036,9 +1038,7 @@ function BillingWorkspaceInner({
             {selectedDocId && (
               <div className="bt-detail-pane">
                 {detailLoading || !selectedDetail ? (
-                  <div className="p-4 text-sm text-[var(--bt-muted)]">
-                    {messages.app.loading}
-                  </div>
+                  <V1DrawerSkeleton label={messages.app.loading} />
                 ) : (
                   <DocumentDetailPanel
                     key={`${workspaceId}:${selectedDetail.document.id}:${selectedDetail.document.version}`}

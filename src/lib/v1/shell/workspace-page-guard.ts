@@ -1,10 +1,8 @@
-import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
-import { resolveVerifiedIdentity } from "@/lib/v1/auth/identity-adapter";
 import { DalError } from "@/lib/v1/dal/errors";
-import { assertKvFlagEnabled, type KvFlagKey } from "@/lib/v1/dal/flags";
+import type { KvFlagKey } from "@/lib/v1/dal/flags";
 import { getUserPreferences } from "@/lib/v1/dal/preferences";
-import { resolveScope, type ModuleKey, type Scope } from "@/lib/v1/dal/scope";
+import type { ModuleKey, Scope } from "@/lib/v1/dal/scope";
 import {
   buildWorkspacePath,
   isV1Locale,
@@ -12,15 +10,18 @@ import {
   type V1WorkspaceSection,
 } from "@/lib/v1/i18n";
 import { listUserWorkspaces } from "@/lib/v1/services/tenancy";
+import {
+  getRequestEffectiveKvFlags,
+  getRequestStrictIdentity,
+  getRequestWorkspaceAuth,
+  getRequestWorkspaceContext,
+} from "@/lib/v1/shell/request-context";
 
 export async function redirectToDefaultWorkspace(
   preferredLocale?: V1Locale
 ): Promise<never> {
-  const requestHeaders = await headers();
   const nextTarget = preferredLocale ? `/${preferredLocale}` : "/";
-  const identityResult = await resolveVerifiedIdentity(requestHeaders, {
-    mode: "strict",
-  });
+  const identityResult = await getRequestStrictIdentity();
 
   if (!identityResult.ok) {
     const errorParam =
@@ -84,35 +85,89 @@ export async function guardWorkspacePage(params: {
     notFound();
   }
   const locale = params.rawLocale;
-  const requestHeaders = await headers();
   const currentPath = buildWorkspacePath(
     locale,
     params.workspaceId,
     params.section
   );
 
+  const auth = await getRequestWorkspaceAuth(params.workspaceId);
+  if (auth.kind === "unauthenticated") {
+    if (auth.status === 401) {
+      redirect(`/login?next=${encodeURIComponent(currentPath)}`);
+    }
+    if (auth.code === "USER_SUSPENDED" || auth.code === "EMAIL_UNVERIFIED") {
+      redirect(
+        `/login?next=${encodeURIComponent(currentPath)}&error=${encodeURIComponent(auth.code)}`
+      );
+    }
+    return {
+      kind: "error",
+      locale,
+      workspaceId: params.workspaceId,
+      code: auth.code,
+      requestId: crypto.randomUUID(),
+    };
+  }
+
+  if (auth.kind === "dal-error") {
+    if (auth.status === 401) {
+      redirect(`/login?next=${encodeURIComponent(currentPath)}`);
+    }
+    if (auth.code === "USER_SUSPENDED" || auth.code === "EMAIL_UNVERIFIED") {
+      redirect(
+        `/login?next=${encodeURIComponent(currentPath)}&error=${encodeURIComponent(auth.code)}`
+      );
+    }
+    if (auth.code === "MODULE_DISABLED") {
+      return {
+        kind: "module-disabled",
+        locale,
+        workspaceId: params.workspaceId,
+      };
+    }
+    if (auth.status === 404) {
+      notFound();
+    }
+    return {
+      kind: "error",
+      locale,
+      workspaceId: params.workspaceId,
+      code: auth.code,
+      requestId: auth.requestId,
+    };
+  }
+
   try {
-    const scope = await resolveScope(requestHeaders, params.workspaceId, {
-      moduleKey: params.moduleKey,
-    });
+    if (params.moduleKey) {
+      const wsContext = await getRequestWorkspaceContext(params.workspaceId);
+      if (!wsContext || wsContext.modules[params.moduleKey] === false) {
+        return {
+          kind: "module-disabled",
+          locale,
+          workspaceId: params.workspaceId,
+        };
+      }
+    }
     if (params.kvFlagKey) {
-      await assertKvFlagEnabled(scope, params.kvFlagKey);
+      const effectiveFlags = await getRequestEffectiveKvFlags(
+        params.workspaceId
+      );
+      if (!effectiveFlags || effectiveFlags.flags[params.kvFlagKey] === false) {
+        return {
+          kind: "module-disabled",
+          locale,
+          workspaceId: params.workspaceId,
+        };
+      }
     }
     return {
       kind: "ok",
       locale,
-      scope,
+      scope: auth.scope,
     };
   } catch (error) {
     if (error instanceof DalError) {
-      if (error.status === 401) {
-        redirect(`/login?next=${encodeURIComponent(currentPath)}`);
-      }
-      if (error.code === "USER_SUSPENDED" || error.code === "EMAIL_UNVERIFIED") {
-        redirect(
-          `/login?next=${encodeURIComponent(currentPath)}&error=${encodeURIComponent(error.code)}`
-        );
-      }
       if (error.code === "MODULE_DISABLED") {
         return {
           kind: "module-disabled",

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
 import { V1_PLATFORMS } from "@/lib/v1/dal/constants";
 import {
@@ -67,7 +68,17 @@ export function PlannerShellClient({
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const { locale, messages, workspace, role, favourites } = useV1Shell();
+  const {
+    locale,
+    messages,
+    workspace,
+    role,
+    favourites,
+    readWorkspaceCache,
+    writeWorkspaceCache,
+    invalidateWorkspaceCache,
+    clearWorkspaceClientState,
+  } = useV1Shell();
 
   const isReadOnly = role === "viewer";
   const isKol = role === "kol";
@@ -181,7 +192,21 @@ export function PlannerShellClient({
       qs.set("page", String(targetPage));
       qs.set("limit", "25");
 
-      if (!opts?.silent) {
+      const cacheKey = `planner:${qs.toString()}`;
+      const cached = !opts?.silent
+        ? readWorkspaceCache<{
+            items?: ContentItemDto[];
+            totalCount?: number;
+            page?: number;
+            totalPages?: number;
+          }>(cacheKey)
+        : null;
+      if (cached?.items) {
+        setItems(cached.items);
+        setTotalCount(cached.totalCount ?? cached.items.length);
+        setPage(cached.page ?? targetPage);
+        setTotalPages(cached.totalPages ?? 1);
+      } else if (!opts?.silent) {
         setLoading(true);
       }
       setFetchError(null);
@@ -195,6 +220,9 @@ export function PlannerShellClient({
             signal: controller.signal,
           }
         );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: ContentItemDto[];
@@ -213,6 +241,7 @@ export function PlannerShellClient({
           return;
         }
 
+        writeWorkspaceCache(cacheKey, data);
         setItems(data.items ?? []);
         setTotalCount(data.totalCount ?? 0);
         setPage(data.page ?? 1);
@@ -237,6 +266,9 @@ export function PlannerShellClient({
       formatFilter,
       goalFilter,
       archivedFilter,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      clearWorkspaceClientState,
     ]
   );
 
@@ -463,6 +495,9 @@ export function PlannerShellClient({
       setItems((curr) =>
         curr.map((it) => (it.id === item.id ? data.item! : it))
       );
+      invalidateWorkspaceCache("planner:");
+      invalidateWorkspaceCache("calendar:");
+      invalidateWorkspaceCache("summary:");
     } catch {
       setItems(prevItems);
       void fetchItems({ silent: true });
@@ -948,9 +983,9 @@ export function PlannerShellClient({
       )}
 
       {loading && (
-        <p className="text-sm text-[var(--v1-text-muted)]">
-          {messages.app.loading}
-        </p>
+        <div className="rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)]">
+          <V1InlineTableSkeleton label={messages.app.loading} rows={5} />
+        </div>
       )}
 
       {!loading && items.length === 0 ? (
@@ -1196,18 +1231,22 @@ export function PlannerShellClient({
         onToggleFavourite={handleToggleFavourite}
         onClose={closeDrawer}
         onSaved={(saved, mode) => {
+          invalidateWorkspaceCache("planner:");
+          invalidateWorkspaceCache("calendar:");
+          invalidateWorkspaceCache("ideas:");
+          invalidateWorkspaceCache("summary:");
           if (mode === "archived") {
             setDeepLinkItem(null);
             setActiveDetailKey(null);
-            void fetchItems();
+            void fetchItems({ silent: true });
           } else if (mode === "duplicated" || mode === "created") {
             setDeepLinkItem(saved);
             setActiveDetailKey(saved.id);
-            void fetchItems({ targetPage: 1 });
+            void fetchItems({ targetPage: 1, silent: true });
           } else {
             setDeepLinkItem(null);
             setActiveDetailKey(null);
-            void fetchItems();
+            void fetchItems({ silent: true });
           }
         }}
         returnFocusToRef={returnFocusElRef}

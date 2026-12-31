@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
@@ -21,7 +21,14 @@ export function IdeasWorkspaceClient({
   initialReferences,
   pillars,
 }: IdeasWorkspaceClientProps) {
-  const { messages, workspace, role } = useV1Shell();
+  const {
+    messages,
+    workspace,
+    role,
+    writeWorkspaceCache,
+    invalidateWorkspaceCache,
+    clearWorkspaceClientState,
+  } = useV1Shell();
   const isReadOnly = role === "viewer";
   const canWrite =
     role === "owner" || role === "manager" || role === "secretary";
@@ -57,9 +64,19 @@ export function IdeasWorkspaceClient({
       ok?: boolean;
       items?: ContentItemDto[];
     } | null;
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      clearWorkspaceClientState();
+      return;
+    }
     if (res.ok && data?.ok) {
+      writeWorkspaceCache("ideas:default", data);
       setIdeas(data.items ?? []);
     }
+  }, [workspace.id, clearWorkspaceClientState, writeWorkspaceCache]);
+
+  useEffect(() => {
+    writeWorkspaceCache("ideas:default", { ok: true, items: initialIdeas });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace.id]);
 
   const reloadReferences = useCallback(async () => {
@@ -67,6 +84,10 @@ export function IdeasWorkspaceClient({
       `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/references?limit=50`,
       { method: "GET", cache: "no-store", credentials: "same-origin" }
     );
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      clearWorkspaceClientState();
+      return;
+    }
     const data = (await res.json().catch(() => null)) as {
       ok?: boolean;
       items?: ReferenceAccountDto[];
@@ -74,7 +95,7 @@ export function IdeasWorkspaceClient({
     if (res.ok && data?.ok) {
       setReferences(data.items ?? []);
     }
-  }, [workspace.id]);
+  }, [workspace.id, clearWorkspaceClientState]);
 
   const handleQuickCapture = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,6 +120,8 @@ export function IdeasWorkspaceClient({
       );
       if (res.ok) {
         setQuickTitle("");
+        invalidateWorkspaceCache("ideas:");
+        invalidateWorkspaceCache("planner:");
         await reloadIdeas();
       } else {
         setErrorBanner(messages.app.genericError);
