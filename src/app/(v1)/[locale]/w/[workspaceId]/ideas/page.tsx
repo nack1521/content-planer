@@ -26,15 +26,21 @@ export async function generateMetadata({
 
 export default async function V1IdeasPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ locale: string; workspaceId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { locale, workspaceId } = await params;
+  const [{ locale, workspaceId }, resolvedSearchParams] = await Promise.all([
+    params,
+    searchParams,
+  ]);
   const guard = await guardWorkspacePage({
     rawLocale: locale,
     workspaceId,
     section: "ideas",
     moduleKey: "ideas",
+    searchParams: resolvedSearchParams,
   });
 
   if (guard.kind === "module-disabled") {

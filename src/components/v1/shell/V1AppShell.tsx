@@ -2,13 +2,19 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { CommandPalette } from "@/components/v1/shell/CommandPalette";
 import {
   useV1Shell,
   V1ShellProvider,
   type V1ShellInitialData,
 } from "@/components/v1/shell/V1ShellContext";
+import {
+  V1CalendarSkeleton,
+  V1DashboardSkeleton,
+  V1SettingsSkeleton,
+  V1TablePageSkeleton,
+} from "@/components/v1/ui/V1Skeleton";
 import { buildWorkspacePath, type V1WorkspaceSection } from "@/lib/v1/i18n";
 
 const MIN_SIDEBAR_WIDTH = 216;
@@ -134,8 +140,31 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
     fromPath: string;
     section: V1WorkspaceSection;
   } | null>(null);
+  const [prevPathname, setPrevPathname] = useState(pathname);
+  if (pathname !== prevPathname) {
+    setPrevPathname(pathname);
+    if (pendingNav !== null) {
+      setPendingNav(null);
+    }
+  }
   const pendingSection =
     pendingNav && pendingNav.fromPath === pathname ? pendingNav.section : null;
+
+  useEffect(() => {
+    const clearOnPopState = () => setPendingNav(null);
+    window.addEventListener("popstate", clearOnPopState);
+    return () => window.removeEventListener("popstate", clearOnPopState);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingNav) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPendingNav(null);
+    }, 12_000);
+    return () => window.clearTimeout(timer);
+  }, [pendingNav]);
 
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const mobileMoreTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -161,6 +190,26 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
     }
     return "planner";
   }, [pathname]);
+
+  const startPendingNav = useCallback(
+    (
+      e: React.MouseEvent<HTMLAnchorElement>,
+      targetSection: V1WorkspaceSection
+    ) => {
+      if (
+        targetSection === activeSection ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.shiftKey ||
+        e.altKey ||
+        e.button !== 0
+      ) {
+        return;
+      }
+      setPendingNav({ fromPath: pathname, section: targetSection });
+    },
+    [activeSection, pathname]
+  );
 
   const isFinancialStaff =
     role === "owner" || role === "manager" || role === "secretary";
@@ -330,10 +379,8 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
                   aria-current={active ? "page" : undefined}
                   aria-label={isRail ? item.label : undefined}
                   data-v1-nav-pending={isPendingItem ? "true" : undefined}
-                  onClick={() => {
-                    if (item.section !== activeSection) {
-                      setPendingNav({ fromPath: pathname, section: item.section });
-                    }
+                  onClick={(e) => {
+                    startPendingNav(e, item.section);
                     closeAfterNav?.();
                   }}
                   className={`flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border text-sm transition-colors ${
@@ -788,7 +835,19 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
           id="v1-main-content"
           className="min-w-0 flex-1 px-4 pt-4 pb-24 md:p-6"
         >
-          {children}
+          {pendingSection ? (
+            pendingSection === "summary" ? (
+              <V1DashboardSkeleton label={messages.app.loading} />
+            ) : pendingSection === "calendar" ? (
+              <V1CalendarSkeleton label={messages.app.loading} />
+            ) : pendingSection === "settings" ? (
+              <V1SettingsSkeleton label={messages.app.loading} />
+            ) : (
+              <V1TablePageSkeleton label={messages.app.loading} />
+            )
+          ) : (
+            children
+          )}
         </main>
       </div>
 
@@ -807,10 +866,8 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
               key={item.key}
               href={href}
               aria-current={active ? "page" : undefined}
-              onClick={() => {
-                if (item.section !== activeSection) {
-                  setPendingNav({ fromPath: pathname, section: item.section });
-                }
+              onClick={(e) => {
+                startPendingNav(e, item.section);
               }}
               className={`flex min-h-[56px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 text-xs transition-colors ${
                 active || isPendingItem

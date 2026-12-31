@@ -445,7 +445,7 @@ export function DraftDocumentEditor({
         | null;
 
       if (!res.ok || !data?.document || !data.items || !data.installments) {
-        if (res.status === 403) onAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setErrorBanner({ text: err.text, requestId: err.requestId });
         return;

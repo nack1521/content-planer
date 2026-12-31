@@ -145,6 +145,7 @@ export function FinanceWorkspaceClient({
     writeWorkspaceCache,
     invalidateWorkspaceCache,
     clearWorkspaceClientState,
+    workspaceClearedEpoch,
   } = useV1Shell();
   const canSeeDocuments =
     role === "owner" || role === "manager" || role === "secretary";
@@ -166,8 +167,9 @@ export function FinanceWorkspaceClient({
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [page, setPage] = useState(initialPage);
   const [totalPages, setTotalPages] = useState(initialTotalPages);
-  const [summary, setSummary] =
-    useState<WorkspaceFinanceSummaryDto>(initialSummary);
+  const [summary, setSummary] = useState<WorkspaceFinanceSummaryDto | null>(
+    initialSummary
+  );
   const [quota, setQuota] = useState(initialQuota);
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState<{
@@ -244,8 +246,24 @@ export function FinanceWorkspaceClient({
   const receiptSlipInputRef = useRef<HTMLInputElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    abortRef.current?.abort();
+    setItems([]);
+    setTotalCount(0);
+    setPage(1);
+    setTotalPages(1);
+    setSummary(null);
+    setActiveDetailKey(null);
+    setActiveDetail(null);
+  }, [workspaceClearedEpoch]);
   const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
   // T-034: monotonic session token + active finance id ref prevent cross-record upload/finalize races.
   const drawerSessionTokenRef = useRef(0);
@@ -463,6 +481,13 @@ export function FinanceWorkspaceClient({
         );
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           clearWorkspaceClientState();
+          setItems([]);
+          setTotalCount(0);
+          setPage(1);
+          setTotalPages(1);
+          setSummary(null);
+          setActiveDetailKey(null);
+          setActiveDetail(null);
         }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
@@ -1271,48 +1296,50 @@ export function FinanceWorkspaceClient({
     receivedToFilter.length > 0 ||
     archivedFilter !== "active";
 
-  const summaryMetrics = [
-    {
-      key: "gross",
-      label: messages.finance.summaryGross,
-      value: summary.totalGrossSatang,
-    },
-    {
-      key: "withholding",
-      label: messages.finance.summaryWithholding,
-      value: summary.totalWithholdingSatang,
-    },
-    {
-      key: "expectedNet",
-      label: messages.finance.summaryExpectedNet,
-      value: summary.totalExpectedNetSatang,
-    },
-    {
-      key: "received",
-      label: messages.finance.summaryReceived,
-      value: summary.totalReceivedSatang,
-    },
-    {
-      key: "outstanding",
-      label: messages.finance.summaryOutstanding,
-      value: summary.totalOutstandingSatang,
-    },
-    {
-      key: "contentExpenses",
-      label: messages.finance.summaryContentExpenses,
-      value: summary.contentLinkedApprovedExpensesSatang,
-    },
-    {
-      key: "unlinkedOverhead",
-      label: messages.finance.summaryUnlinkedOverhead,
-      value: summary.unlinkedApprovedExpensesSatang,
-    },
-    {
-      key: "netAfterExpenses",
-      label: messages.finance.summaryNetAfterExpenses,
-      value: summary.workspaceNetAfterApprovedExpensesSatang,
-    },
-  ];
+  const summaryMetrics = summary
+    ? [
+        {
+          key: "gross",
+          label: messages.finance.summaryGross,
+          value: summary.totalGrossSatang,
+        },
+        {
+          key: "withholding",
+          label: messages.finance.summaryWithholding,
+          value: summary.totalWithholdingSatang,
+        },
+        {
+          key: "expectedNet",
+          label: messages.finance.summaryExpectedNet,
+          value: summary.totalExpectedNetSatang,
+        },
+        {
+          key: "received",
+          label: messages.finance.summaryReceived,
+          value: summary.totalReceivedSatang,
+        },
+        {
+          key: "outstanding",
+          label: messages.finance.summaryOutstanding,
+          value: summary.totalOutstandingSatang,
+        },
+        {
+          key: "contentExpenses",
+          label: messages.finance.summaryContentExpenses,
+          value: summary.contentLinkedApprovedExpensesSatang,
+        },
+        {
+          key: "unlinkedOverhead",
+          label: messages.finance.summaryUnlinkedOverhead,
+          value: summary.unlinkedApprovedExpensesSatang,
+        },
+        {
+          key: "netAfterExpenses",
+          label: messages.finance.summaryNetAfterExpenses,
+          value: summary.workspaceNetAfterApprovedExpensesSatang,
+        },
+      ]
+    : [];
 
   return (
     <div

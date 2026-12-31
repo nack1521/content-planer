@@ -1,5 +1,9 @@
 import { notFound, redirect } from "next/navigation";
-import { isV1Locale, type V1WorkspaceSection } from "@/lib/v1/i18n";
+import {
+  buildRedirectQuerySuffix,
+  isV1Locale,
+  type V1WorkspaceSection,
+} from "@/lib/v1/i18n";
 
 export const dynamic = "force-dynamic";
 
@@ -16,23 +20,6 @@ const ALLOWED_SECTIONS = new Set<V1WorkspaceSection>([
   "playground",
   "settings",
 ]);
-
-function buildQuerySuffix(
-  raw: Record<string, string | string[] | undefined>
-): string {
-  const qs = new URLSearchParams();
-  for (const [key, val] of Object.entries(raw)) {
-    if (Array.isArray(val)) {
-      for (const item of val) {
-        qs.append(key, item);
-      }
-    } else if (typeof val === "string") {
-      qs.append(key, val);
-    }
-  }
-  const str = qs.toString();
-  return str ? `?${str}` : "";
-}
 
 export default async function LegacyV1WorkspaceSectionRedirect({
   params,
@@ -51,7 +38,7 @@ export default async function LegacyV1WorkspaceSectionRedirect({
   ) {
     notFound();
   }
-  const suffix = buildQuerySuffix(sp);
+  const suffix = buildRedirectQuerySuffix(sp);
   redirect(
     `/${locale}/w/${encodeURIComponent(workspaceId)}/${section}${suffix}`
   );

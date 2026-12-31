@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   useV1Shell,
   type V1ContentDraft,
@@ -152,6 +152,8 @@ export function ContentDetailDrawer({
     getDraft,
     setDraft,
     clearDraft,
+    clearWorkspaceClientState,
+    workspaceClearedEpoch,
   } = useV1Shell();
 
   const titleId = useId();
@@ -233,6 +235,24 @@ export function ContentDetailDrawer({
   const [attachQuantity, setAttachQuantity] = useState("1");
   const [itemsBusy, setItemsBusy] = useState(false);
   const [itemsError, setItemsError] = useState<string | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    setDetailData(null);
+    setReviewState(null);
+    setItemCandidates([]);
+    if (open) {
+      onCloseRef.current();
+    }
+  }, [workspaceClearedEpoch, open]);
 
   useEffect(() => {
     if (!open || !item) {
@@ -252,6 +272,16 @@ export function ContentDetailDrawer({
             signal: controller.signal,
           }
         );
+        if (
+          !cancelled &&
+          (res.status === 401 || res.status === 403 || res.status === 404)
+        ) {
+          clearWorkspaceClientState();
+          setDetailData(null);
+          setReviewState(null);
+          onCloseRef.current();
+          return;
+        }
         if (!cancelled && res.ok) {
           const data = (await res.json()) as {
             item: ContentItemDto;
@@ -279,7 +309,7 @@ export function ContentDetailDrawer({
       cancelled = true;
       controller.abort();
     };
-  }, [open, item, workspace.id]);
+  }, [open, item, workspace.id, clearWorkspaceClientState]);
 
   const loadReviews = useCallback(
     async (contentId: string) => {
@@ -293,6 +323,13 @@ export function ContentDetailDrawer({
             credentials: "same-origin",
           }
         );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+          setDetailData(null);
+          setReviewState(null);
+          onCloseRef.current();
+          return;
+        }
         if (res.ok) {
           const data = (await res.json()) as ContentReviewStateDto & {
             ok?: boolean;
@@ -314,7 +351,7 @@ export function ContentDetailDrawer({
         setLoadingReviews(false);
       }
     },
-    [workspace.id]
+    [workspace.id, clearWorkspaceClientState]
   );
 
   useEffect(() => {
@@ -1141,7 +1178,7 @@ export function ContentDetailDrawer({
                       disabled={isReadOnly || isKol}
                       aria-pressed={checked}
                       onClick={() => togglePlatform(pl)}
-                      className={`inline-flex min-h-[44px] cursor-pointer items-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium transition-colors ${
+                      className={`inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium transition-colors ${
                         checked
                           ? "border-[var(--v1-accent)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
                           : "border-[var(--v1-border-control)] bg-[var(--v1-surface)] text-[var(--v1-text-muted)]"

@@ -1,7 +1,13 @@
 import { redirect } from "next/navigation";
+import { buildRedirectQuerySuffix } from "@/lib/v1/i18n";
 
 export const dynamic = "force-dynamic";
 
-export default function LegacyV1RootRedirect() {
-  redirect("/");
+export default async function LegacyV1RootRedirect({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  const sp = await searchParams;
+  redirect(`/${buildRedirectQuerySuffix(sp)}`);
 }

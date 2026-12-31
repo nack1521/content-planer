@@ -97,13 +97,19 @@ export function TransactionsLedgerPanel({
   contentOptions,
   onStakeholderCreated,
 }: TransactionsLedgerPanelProps) {
-  const { locale, messages, workspace } = useV1Shell();
+  const {
+    locale,
+    messages,
+    workspace,
+    clearWorkspaceClientState,
+    workspaceClearedEpoch,
+  } = useV1Shell();
 
   const [items, setItems] = useState<TransactionDto[]>(initialData.items);
   const [total, setTotal] = useState(initialData.total);
   const [page, setPage] = useState(initialData.page);
   const [totalPages, setTotalPages] = useState(initialData.totalPages);
-  const [summary, setSummary] = useState<TransactionSummaryDto>(
+  const [summary, setSummary] = useState<TransactionSummaryDto | null>(
     initialData.summary
   );
   const [loading, setLoading] = useState(false);
@@ -147,7 +153,23 @@ export function TransactionsLedgerPanel({
 
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountRef = useRef(false);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    abortRef.current?.abort();
+    setItems([]);
+    setTotal(0);
+    setPage(1);
+    setTotalPages(1);
+    setSummary(null);
+    setDrawerOpen(false);
+    setActiveTx(null);
+  }, [workspaceClearedEpoch]);
   const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
 
   const getIdempotencyManager = useCallback((): IdempotencyKeyManager => {
@@ -230,6 +252,16 @@ export function TransactionsLedgerPanel({
             signal: controller.signal,
           }
         );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+          setItems([]);
+          setTotal(0);
+          setPage(1);
+          setTotalPages(1);
+          setSummary(null);
+          setDrawerOpen(false);
+          setActiveTx(null);
+        }
         const data = (await res.json().catch(() => null)) as
           | ({ ok: true } & TransactionListResult)
           | { ok?: false; code?: string; requestId?: string }
@@ -256,7 +288,7 @@ export function TransactionsLedgerPanel({
         setLoading(false);
       }
     },
-    [workspace.id, page, buildQueryParams]
+    [workspace.id, page, buildQueryParams, clearWorkspaceClientState]
   );
 
   useEffect(() => {
@@ -728,6 +760,8 @@ export function TransactionsLedgerPanel({
       )}
 
       {/* 3 Cashflow Summary Cards */}
+      {summary && (
+      <>
       <section
         aria-label={messages.finance.tabTransactions}
         className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
@@ -889,6 +923,8 @@ export function TransactionsLedgerPanel({
           </div>
         )}
       </section>
+      </>
+      )}
 
       {/* Filter Bar */}
       <div className="space-y-2.5 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3">

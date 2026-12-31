@@ -293,7 +293,7 @@ export function DocumentDetailPanel({
         } | null;
 
         if (!res.ok || !data?.qr) {
-          if (res.status === 403) onAccessDenied();
+          if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
           onQrChange(null);
           if (res.status === 409) {
             setQrError(b.qrUnavailableConflict);
@@ -417,7 +417,7 @@ export function DocumentDetailPanel({
           { credentials: "same-origin", signal: ctrl.signal }
         );
         if (ctrl.signal.aborted) return;
-        if (res.status === 403) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
           onAccessDenied();
           return;
         }
@@ -527,7 +527,7 @@ export function DocumentDetailPanel({
         | null;
 
       if (!res.ok || !data?.document || !data.items || !data.installments) {
-        if (res.status === 403) onAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setLocalNotice({ kind: "error", text: err.text, requestId: err.requestId });
         return;
@@ -564,7 +564,7 @@ export function DocumentDetailPanel({
         file,
       });
       if (!res.ok) {
-        if (res.status === 403) onAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
         const err = formatBillingApiError(
           res.status,
           { code: res.code, requestId: res.requestId ?? undefined },
@@ -619,7 +619,7 @@ export function DocumentDetailPanel({
         | null;
 
       if (!res.ok || !data?.document || !data.items || !data.installments) {
-        if (res.status === 403) onAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setLocalNotice({ kind: "error", text: err.text, requestId: err.requestId });
         return;
@@ -655,7 +655,7 @@ export function DocumentDetailPanel({
           const data = (await res.json().catch(() => null)) as
             | ({ ok?: boolean; code?: string; requestId?: string } & Partial<BillingDocumentDetailDto>)
             | null;
-          if (res.status === 403) {
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
             onAccessDenied();
             return;
           }
@@ -726,7 +726,7 @@ export function DocumentDetailPanel({
       } | null;
 
       if (!res.ok || !data?.receiptDocument) {
-        if (res.status === 403) onAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setLocalNotice({ kind: "error", text: err.text, requestId: err.requestId });
         return;
@@ -780,7 +780,7 @@ export function DocumentDetailPanel({
         | null;
 
       if (!res.ok || !data?.document || !data.items || !data.installments) {
-        if (res.status === 403) onAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setLocalNotice({ kind: "error", text: err.text, requestId: err.requestId });
         return;

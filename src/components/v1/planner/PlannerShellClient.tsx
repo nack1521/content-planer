@@ -78,6 +78,7 @@ export function PlannerShellClient({
     writeWorkspaceCache,
     invalidateWorkspaceCache,
     clearWorkspaceClientState,
+    workspaceClearedEpoch,
   } = useV1Shell();
 
   const isReadOnly = role === "viewer";
@@ -160,8 +161,23 @@ export function PlannerShellClient({
   const lastSyncedUrlDetailRef = useRef<string | null>(urlDetailParam);
   const returnFocusElRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const didMountUrlOnlyRef = useRef(false);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    abortRef.current?.abort();
+    setItems([]);
+    setTotalCount(0);
+    setPage(1);
+    setTotalPages(1);
+    setActiveDetailKey(null);
+    setDeepLinkItem(null);
+  }, [workspaceClearedEpoch]);
 
   const pillarNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -222,6 +238,12 @@ export function PlannerShellClient({
         );
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           clearWorkspaceClientState();
+          setItems([]);
+          setTotalCount(0);
+          setPage(1);
+          setTotalPages(1);
+          setActiveDetailKey(null);
+          setDeepLinkItem(null);
         }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;

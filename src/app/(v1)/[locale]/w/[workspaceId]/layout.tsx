@@ -28,23 +28,20 @@ export default async function V1WorkspaceLayout({
   const nextPath = buildWorkspacePath(locale, workspaceId, "planner");
   const auth = await getRequestWorkspaceAuth(workspaceId);
 
+  // Pass unauthenticated / 401 / suspended / unverified requests through without
+  // rendering V1AppShell so the target section page.tsx invokes guardWorkspacePage
+  // with the exact section + searchParams and issues a real HTTP 307 redirect.
   if (auth.kind === "unauthenticated") {
-    if (auth.code === "USER_SUSPENDED" || auth.code === "EMAIL_UNVERIFIED") {
-      redirect(
-        `/login?next=${encodeURIComponent(nextPath)}&error=${encodeURIComponent(auth.code)}`
-      );
-    }
-    redirect(`/login?next=${encodeURIComponent(nextPath)}`);
+    return <>{children}</>;
   }
 
   if (auth.kind === "dal-error") {
-    if (auth.status === 401) {
-      redirect(`/login?next=${encodeURIComponent(nextPath)}`);
-    }
-    if (auth.code === "USER_SUSPENDED" || auth.code === "EMAIL_UNVERIFIED") {
-      redirect(
-        `/login?next=${encodeURIComponent(nextPath)}&error=${encodeURIComponent(auth.code)}`
-      );
+    if (
+      auth.status === 401 ||
+      auth.code === "USER_SUSPENDED" ||
+      auth.code === "EMAIL_UNVERIFIED"
+    ) {
+      return <>{children}</>;
     }
     if (auth.status === 404) {
       notFound();

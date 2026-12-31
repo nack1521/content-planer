@@ -28,6 +28,7 @@ export function IdeasWorkspaceClient({
     writeWorkspaceCache,
     invalidateWorkspaceCache,
     clearWorkspaceClientState,
+    workspaceClearedEpoch,
   } = useV1Shell();
   const isReadOnly = role === "viewer";
   const canWrite =
@@ -54,6 +55,19 @@ export function IdeasWorkspaceClient({
   const refPlatformId = useId();
   const refNotesId = useId();
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    setIdeas([]);
+    setReferences([]);
+    setActiveIdeaId(null);
+    setRefDrawerOpen(false);
+    setEditingRef(null);
+  }, [workspaceClearedEpoch]);
 
   const reloadIdeas = useCallback(async () => {
     const res = await fetch(
@@ -66,6 +80,11 @@ export function IdeasWorkspaceClient({
     } | null;
     if (res.status === 401 || res.status === 403 || res.status === 404) {
       clearWorkspaceClientState();
+      setIdeas([]);
+      setReferences([]);
+      setActiveIdeaId(null);
+      setRefDrawerOpen(false);
+      setEditingRef(null);
       return;
     }
     if (res.ok && data?.ok) {
@@ -86,6 +105,11 @@ export function IdeasWorkspaceClient({
     );
     if (res.status === 401 || res.status === 403 || res.status === 404) {
       clearWorkspaceClientState();
+      setIdeas([]);
+      setReferences([]);
+      setActiveIdeaId(null);
+      setRefDrawerOpen(false);
+      setEditingRef(null);
       return;
     }
     const data = (await res.json().catch(() => null)) as {

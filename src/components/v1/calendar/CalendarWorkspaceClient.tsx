@@ -83,6 +83,7 @@ export function CalendarWorkspaceClient({
     writeWorkspaceCache,
     invalidateWorkspaceCache,
     clearWorkspaceClientState,
+    workspaceClearedEpoch,
   } = useV1Shell();
   const canCreate =
     role === "owner" || role === "manager" || role === "secretary";
@@ -105,7 +106,17 @@ export function CalendarWorkspaceClient({
   );
 
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountRef = useRef(false);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    setItems([]);
+    setDrawerKey(null);
+  }, [workspaceClearedEpoch]);
 
   const bounds = useMemo(
     () => getBangkokMonthBounds(year, month),
@@ -151,6 +162,8 @@ export function CalendarWorkspaceClient({
         );
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           clearWorkspaceClientState();
+          setItems([]);
+          setDrawerKey(null);
         }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;

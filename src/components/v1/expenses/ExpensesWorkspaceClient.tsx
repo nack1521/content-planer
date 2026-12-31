@@ -165,6 +165,7 @@ export function ExpensesWorkspaceClient({
     writeWorkspaceCache,
     invalidateWorkspaceCache,
     clearWorkspaceClientState,
+    workspaceClearedEpoch,
   } = useV1Shell();
 
   const isTeam = workspace.kind === "team";
@@ -264,8 +265,24 @@ export function ExpensesWorkspaceClient({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const slotsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    abortRef.current?.abort();
+    setItems([]);
+    setTotalCount(0);
+    setPage(1);
+    setTotalPages(1);
+    setActiveDetailKey(null);
+    setActiveDetail(null);
+    setSignedSlipUrl(null);
+  }, [workspaceClearedEpoch]);
   const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
 
   const getIdempotencyManager = useCallback((): IdempotencyKeyManager => {
@@ -410,6 +427,13 @@ export function ExpensesWorkspaceClient({
         );
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           clearWorkspaceClientState();
+          setItems([]);
+          setTotalCount(0);
+          setPage(1);
+          setTotalPages(1);
+          setActiveDetailKey(null);
+          setActiveDetail(null);
+          setSignedSlipUrl(null);
         }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
@@ -1413,21 +1437,21 @@ export function ExpensesWorkspaceClient({
       </div>
 
       {/* Filter toolbar */}
-      <div className="flex flex-wrap items-center gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3">
+      <div className="grid grid-cols-1 gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
         <input
           type="search"
           aria-label={messages.app.search}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder={messages.expenses.searchPlaceholder}
-          className="v1-input min-w-0 flex-1 basis-52"
+          className="v1-input w-full min-w-0 sm:col-span-2 lg:flex-1 lg:basis-[220px]"
         />
 
         <select
           aria-label={messages.expenses.filterStatus}
           value={statusFilter}
           onChange={(event) => setStatusFilter(event.target.value)}
-          className="v1-select"
+          className="v1-select w-full min-w-0 lg:w-auto"
         >
           <option value="">
             {messages.expenses.filterStatus}: {messages.app.all}
@@ -1443,7 +1467,7 @@ export function ExpensesWorkspaceClient({
           aria-label={messages.expenses.filterCategory}
           value={categoryFilter}
           onChange={(event) => setCategoryFilter(event.target.value)}
-          className="v1-select"
+          className="v1-select w-full min-w-0 lg:w-auto"
         >
           <option value="">
             {messages.expenses.filterCategory}: {messages.app.all}
@@ -1459,7 +1483,7 @@ export function ExpensesWorkspaceClient({
           aria-label={messages.expenses.filterPayer}
           value={payerFilter}
           onChange={(event) => setPayerFilter(event.target.value)}
-          className="v1-select"
+          className="v1-select w-full min-w-0 lg:w-auto"
         >
           <option value="">
             {messages.expenses.filterPayer}: {messages.app.all}
@@ -1472,14 +1496,14 @@ export function ExpensesWorkspaceClient({
         </select>
 
         {isTeam && (
-          <label className="inline-flex min-h-[44px] cursor-pointer items-center gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]">
+          <label className="inline-flex min-h-[44px] w-full min-w-0 cursor-pointer items-center gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)] lg:w-auto">
             <input
               type="checkbox"
               checked={pendingMineOnly}
               onChange={(event) => setPendingMineOnly(event.target.checked)}
-              className="h-4 w-4 accent-[var(--v1-accent)]"
+              className="h-4 w-4 shrink-0 accent-[var(--v1-accent)]"
             />
-            <span>{messages.expenses.filterPendingMine}</span>
+            <span className="truncate">{messages.expenses.filterPendingMine}</span>
           </label>
         )}
 
@@ -1489,7 +1513,7 @@ export function ExpensesWorkspaceClient({
           onChange={(event) =>
             setArchivedFilter(event.target.value as "active" | "archived" | "all")
           }
-          className="v1-select"
+          className="v1-select w-full min-w-0 lg:w-auto"
         >
           <option value="active">{messages.planner.archivedActive}</option>
           <option value="archived">{messages.planner.archivedOnly}</option>
@@ -1500,7 +1524,7 @@ export function ExpensesWorkspaceClient({
           aria-label={messages.expenses.sortBy}
           value={sortKey}
           onChange={(event) => setSortKey(event.target.value)}
-          className="v1-select"
+          className="v1-select w-full min-w-0 lg:w-auto"
         >
           <option value="created_at:desc">{messages.expenses.sortCreatedDesc}</option>
           <option value="amount_satang:desc">{messages.expenses.sortAmountDesc}</option>

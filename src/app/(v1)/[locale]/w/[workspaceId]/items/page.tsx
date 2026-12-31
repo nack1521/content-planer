@@ -133,6 +133,7 @@ export default async function V1ItemsPage({
     section: "items",
     moduleKey: "items",
     kvFlagKey: "items",
+    searchParams: resolvedSearchParams,
   });
 
   if (guard.kind === "module-disabled") {

@@ -5,9 +5,11 @@ import {
   sanitizeV1LoginNext,
 } from "../src/lib/v1/auth/login-page.ts";
 import {
+  buildRedirectQuerySuffix,
   buildWorkspacePath,
   replaceLocaleInV1Path,
 } from "../src/lib/v1/i18n.ts";
+import { buildSafeWorkspaceNextPath } from "../src/lib/v1/shell/workspace-page-guard.ts";
 import {
   buildPreloadPlan,
   buildWorkspaceCacheKey,
@@ -70,6 +72,42 @@ test("sanitizeV1LoginNext allows root v1 routes and rejects /old, /login, and ex
   assert.equal(sanitizeV1LoginNext("//evil.example/phish"), "/");
   assert.equal(sanitizeV1LoginNext("/\\evil.example"), "/");
   assert.equal(sanitizeV1LoginNext("/unknown-route"), "/");
+});
+
+test("buildRedirectQuerySuffix preserves extra parameters and multi-value keys", () => {
+  assert.equal(buildRedirectQuerySuffix(undefined), "");
+  assert.equal(buildRedirectQuerySuffix({}), "");
+  assert.equal(buildRedirectQuerySuffix({ mode: "dark" }), "?mode=dark");
+  assert.equal(
+    buildRedirectQuerySuffix({ q: ["alpha", "beta"], tab: "documents" }),
+    "?q=alpha&q=beta&tab=documents"
+  );
+  assert.equal(
+    buildRedirectQuerySuffix({ token: "tok123", src: "email", empty: undefined }),
+    "?token=tok123&src=email"
+  );
+});
+
+test("buildSafeWorkspaceNextPath preserves deep-link section and query and clamps oversized queries", () => {
+  assert.equal(
+    buildSafeWorkspaceNextPath("th", "ws_123", "finance", {
+      tab: "documents",
+      page: "2",
+    }),
+    "/th/w/ws_123/finance?tab=documents&page=2"
+  );
+  assert.equal(
+    buildSafeWorkspaceNextPath("en", "ws_123", "planner", {
+      q: ["alpha", "beta"],
+    }),
+    "/en/w/ws_123/planner?q=alpha&q=beta"
+  );
+  // Query exceeding 512-char sanitizer limit safely falls back to the base workspace section path
+  const huge = "x".repeat(600);
+  assert.equal(
+    buildSafeWorkspaceNextPath("th", "ws_123", "finance", { tab: huge }),
+    "/th/w/ws_123/finance"
+  );
 });
 
 test("workspace memory cache enforces composite key isolation across userId, workspaceId, and role", () => {

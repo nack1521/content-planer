@@ -66,6 +66,7 @@ export function TasksWorkspaceClient({
     writeWorkspaceCache,
     invalidateWorkspaceCache,
     clearWorkspaceClientState,
+    workspaceClearedEpoch,
   } = useV1Shell();
   const isReadOnly = role === "viewer";
   const isKol = role === "kol";
@@ -115,8 +116,23 @@ export function TasksWorkspaceClient({
   const descriptionId = useId();
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const didMountViewRef = useRef(false);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    abortRef.current?.abort();
+    setTasks([]);
+    setTotalCount(0);
+    setPage(1);
+    setTotalPages(1);
+    setDrawerOpen(false);
+    setEditingTask(null);
+  }, [workspaceClearedEpoch]);
 
   const buildTasksUrl = useCallback(
     (targetPage: number) => {
@@ -180,6 +196,12 @@ export function TasksWorkspaceClient({
         );
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           clearWorkspaceClientState();
+          setTasks([]);
+          setTotalCount(0);
+          setPage(1);
+          setTotalPages(1);
+          setDrawerOpen(false);
+          setEditingTask(null);
         }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
@@ -729,17 +751,17 @@ export function TasksWorkspaceClient({
                 >
                   {task.status === "done" ? "✓" : "○"}
                 </button>
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={(e) => openEditDrawer(task, e.currentTarget)}
-                    className={`block truncate text-left text-sm font-medium ${
+                    className={`inline-flex min-h-[44px] w-full items-center text-left text-sm font-medium ${
                       task.status === "done"
                         ? "text-[var(--v1-text-muted)] line-through"
                         : "text-[var(--v1-text)]"
                     }`}
                   >
-                    {task.title}
+                    <span className="truncate">{task.title}</span>
                   </button>
                   <p className="v1-tabular text-xs text-[var(--v1-text-muted)]">
                     {[

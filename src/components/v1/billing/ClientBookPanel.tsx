@@ -132,7 +132,7 @@ export function ClientBookPanel({
 
         if (ctrl.signal.aborted) return;
         if (!res.ok || !data?.items) {
-          if (res.status === 403) onAccessDenied();
+          if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
           const err = formatBillingApiError(res.status, data, messages);
           setErrorBanner({ text: err.text, requestId: err.requestId });
           setClients([]);
@@ -257,7 +257,7 @@ export function ClientBookPanel({
       } | null;
 
       if (!res.ok || !data?.client) {
-        if (res.status === 403) onAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setErrorBanner({ text: err.text, requestId: err.requestId });
         return;
@@ -295,7 +295,7 @@ export function ClientBookPanel({
         requestId?: string;
       } | null;
       if (!res.ok) {
-        if (res.status === 403) onAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) onAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setErrorBanner({ text: err.text, requestId: err.requestId });
         return;

@@ -120,7 +120,15 @@ function BillingWorkspaceInner({
   stakeholders,
   onRefreshFinances,
 }: BillingWorkspaceProps) {
-  const { locale, messages, workspace, role, flags } = useV1Shell();
+  const {
+    locale,
+    messages,
+    workspace,
+    role,
+    flags,
+    clearWorkspaceClientState,
+    workspaceClearedEpoch,
+  } = useV1Shell();
   const b = messages.billing;
   const workspaceId = workspace.id;
   const canAccess =
@@ -168,6 +176,7 @@ function BillingWorkspaceInner({
   const printQrAbortRef = useRef<AbortController | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const idemRef = useRef(createIdempotencyKeyManager());
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
 
   // Purge all sensitive billing state, QR, and previews immediately on workspace/role change
   const purgeAllState = useCallback(() => {
@@ -190,7 +199,17 @@ function BillingWorkspaceInner({
   const handleAccessDenied = useCallback(() => {
     purgeAllState();
     setAccessDenied(true);
-  }, [purgeAllState]);
+    clearWorkspaceClientState();
+  }, [clearWorkspaceClientState, purgeAllState]);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    purgeAllState();
+    setAccessDenied(true);
+  }, [purgeAllState, workspaceClearedEpoch]);
 
   const loadProfileAndClients = useCallback(
     async (signal?: AbortSignal) => {
@@ -206,7 +225,14 @@ function BillingWorkspaceInner({
             { credentials: "same-origin", signal }
           ),
         ]);
-        if (profRes.status === 403 || clientRes.status === 403) {
+        if (
+          profRes.status === 401 ||
+          profRes.status === 403 ||
+          profRes.status === 404 ||
+          clientRes.status === 401 ||
+          clientRes.status === 403 ||
+          clientRes.status === 404
+        ) {
           handleAccessDenied();
           return;
         }
@@ -248,7 +274,7 @@ function BillingWorkspaceInner({
         `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/profile`,
         { credentials: "same-origin" }
       );
-      if (res.status === 403) {
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
         handleAccessDenied();
         return null;
       }
@@ -298,7 +324,7 @@ function BillingWorkspaceInner({
           | null;
 
         if (!res.ok || !data?.document || !data.items || !data.installments) {
-          if (res.status === 403) {
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
             handleAccessDenied();
             return null;
           }
@@ -357,7 +383,14 @@ function BillingWorkspaceInner({
           ),
         ]);
         if (ctrl.signal.aborted) return;
-        if (profRes.status === 403 || clientRes.status === 403) {
+        if (
+          profRes.status === 401 ||
+          profRes.status === 403 ||
+          profRes.status === 404 ||
+          clientRes.status === 401 ||
+          clientRes.status === 403 ||
+          clientRes.status === 404
+        ) {
           handleAccessDenied();
           return;
         }
@@ -420,7 +453,7 @@ function BillingWorkspaceInner({
 
         if (ctrl.signal.aborted) return;
         if (!res.ok || !data?.items) {
-          if (res.status === 403) {
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
             handleAccessDenied();
             return;
           }
@@ -502,7 +535,7 @@ function BillingWorkspaceInner({
         | null;
 
       if (!res.ok || !data?.document || !data.items || !data.installments) {
-        if (res.status === 403) handleAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) handleAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setNotice({ kind: "error", text: err.text, requestId: err.requestId });
         return;
@@ -554,7 +587,7 @@ function BillingWorkspaceInner({
         | null;
 
       if (!res.ok || !data?.document || !data.items || !data.installments) {
-        if (res.status === 403) handleAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) handleAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setNotice({ kind: "error", text: err.text, requestId: err.requestId });
         return;
@@ -606,7 +639,7 @@ function BillingWorkspaceInner({
         | null;
 
       if (!res.ok || !data?.document || !data.items || !data.installments) {
-        if (res.status === 403) handleAccessDenied();
+        if (res.status === 401 || res.status === 403 || res.status === 404) handleAccessDenied();
         const err = formatBillingApiError(res.status, data, messages);
         setNotice({ kind: "error", text: err.text, requestId: err.requestId });
         return;
@@ -676,7 +709,7 @@ function BillingWorkspaceInner({
             { credentials: "same-origin", signal: ctrl.signal }
           );
           if (ctrl.signal.aborted) return;
-          if (res.status === 403) {
+          if (res.status === 401 || res.status === 403 || res.status === 404) {
             handleAccessDenied();
             return;
           }

@@ -145,6 +145,7 @@ export default async function V1JobsPage({
     section: "jobs",
     moduleKey: "jobs",
     kvFlagKey: "jobs",
+    searchParams: resolvedSearchParams,
   });
 
   if (guard.kind === "module-disabled") {

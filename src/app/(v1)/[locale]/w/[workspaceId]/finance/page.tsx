@@ -197,6 +197,7 @@ export default async function V1FinancePage({
     section: "finance",
     moduleKey: "finance",
     kvFlagKey: "finance",
+    searchParams: resolvedSearchParams,
   });
 
   if (guard.kind === "module-disabled") {

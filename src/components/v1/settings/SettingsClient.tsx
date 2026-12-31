@@ -768,7 +768,7 @@ export function SettingsClient({
                   type="button"
                   aria-pressed={active}
                   onClick={() => toggleDefaultPlatform(pl)}
-                  className={`inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium ${
+                  className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium ${
                     active
                       ? "border-[var(--v1-accent)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
                       : "border-[var(--v1-border-control)] text-[var(--v1-text-muted)]"
@@ -1138,7 +1138,7 @@ export function SettingsClient({
                     type="button"
                     aria-pressed={stkRoleLabel === preset}
                     onClick={() => setStkRoleLabel(preset)}
-                    className={`inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium ${
+                    className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium ${
                       stkRoleLabel === preset
                         ? "border-[var(--v1-accent)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
                         : "border-[var(--v1-border-control)] bg-[var(--v1-surface)] text-[var(--v1-text-muted)]"

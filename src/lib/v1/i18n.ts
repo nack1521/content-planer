@@ -62,3 +62,30 @@ export function replaceLocaleInV1Path(
   }
   return search.startsWith("?") ? `${nextPath}${search}` : `${nextPath}?${search}`;
 }
+
+/**
+ * Serializes Next.js `searchParams` into a query suffix (`?a=1&b=2` or `""`),
+ * preserving all extra keys and multi-value parameters on legacy redirects and
+ * deep-link auth handoffs.
+ */
+export function buildRedirectQuerySuffix(
+  raw?: Record<string, string | string[] | undefined>
+): string {
+  if (!raw) {
+    return "";
+  }
+  const qs = new URLSearchParams();
+  for (const [key, val] of Object.entries(raw)) {
+    if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === "string") {
+          qs.append(key, item);
+        }
+      }
+    } else if (typeof val === "string") {
+      qs.append(key, val);
+    }
+  }
+  const str = qs.toString();
+  return str ? `?${str}` : "";
+}

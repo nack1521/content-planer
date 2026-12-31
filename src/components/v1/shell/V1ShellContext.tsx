@@ -131,6 +131,7 @@ interface V1ShellContextValue {
   ) => void;
   clearWorkspaceClientState: (targetWorkspaceId?: string) => void;
   clearAllClientSessionState: () => void;
+  workspaceClearedEpoch: number;
   readSearchCache: (query: string) => ScopedSearchResultDto[] | null;
   writeSearchCache: (query: string, items: ScopedSearchResultDto[]) => void;
   readWorkspaceCache: <T>(resourceKey: string) => T | null;
@@ -199,6 +200,7 @@ export function V1ShellProvider({
   const [sidebarCollapsed, setSidebarCollapsedState] = useState<boolean>(
     initial.sidebarCollapsed
   );
+  const [workspaceClearedEpoch, setWorkspaceClearedEpoch] = useState(0);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, V1ContentDraft>>(() => {
     if (typeof window !== "undefined") {
@@ -281,6 +283,7 @@ export function V1ShellProvider({
       }
       if (wsId === initial.workspace.id) {
         setDrafts({});
+        setWorkspaceClearedEpoch((prev) => prev + 1);
       }
     },
     [initial.userId, initial.workspace.id]
@@ -297,6 +300,7 @@ export function V1ShellProvider({
       }
     }
     setDrafts({});
+    setWorkspaceClearedEpoch((prev) => prev + 1);
   }, []);
 
   const setTheme = useCallback(
@@ -647,6 +651,7 @@ export function V1ShellProvider({
       switchWorkspace,
       clearWorkspaceClientState,
       clearAllClientSessionState,
+      workspaceClearedEpoch,
       readSearchCache,
       writeSearchCache,
       readWorkspaceCache,
@@ -679,6 +684,7 @@ export function V1ShellProvider({
       switchWorkspace,
       clearWorkspaceClientState,
       clearAllClientSessionState,
+      workspaceClearedEpoch,
       readSearchCache,
       writeSearchCache,
       readWorkspaceCache,

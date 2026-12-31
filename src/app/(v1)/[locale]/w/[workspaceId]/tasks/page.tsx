@@ -152,6 +152,7 @@ export default async function V1TasksPage({
     workspaceId,
     section: "tasks",
     moduleKey: "tasks",
+    searchParams: resolvedSearchParams,
   });
 
   if (guard.kind === "module-disabled") {

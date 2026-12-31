@@ -165,6 +165,7 @@ export default async function V1PlannerPage({
     workspaceId,
     section: "planner",
     moduleKey: "planner",
+    searchParams: resolvedSearchParams,
   });
 
   if (guard.kind === "module-disabled") {

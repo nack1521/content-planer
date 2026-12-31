@@ -156,6 +156,7 @@ export default async function V1ExpensesPage({
     section: "expenses",
     moduleKey: "expenses",
     kvFlagKey: "expenses",
+    searchParams: resolvedSearchParams,
   });
 
   if (guard.kind === "module-disabled") {

@@ -211,6 +211,7 @@ export function JobsWorkspaceClient({
     writeWorkspaceCache,
     invalidateWorkspaceCache,
     clearWorkspaceClientState,
+    workspaceClearedEpoch,
   } = useV1Shell();
 
   const isOwnerOrManager = role === "owner" || role === "manager";
@@ -278,8 +279,23 @@ export function JobsWorkspaceClient({
 
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    abortRef.current?.abort();
+    setItems([]);
+    setTotalCount(0);
+    setPage(1);
+    setTotalPages(1);
+    setActiveDetailKey(null);
+    setDetailData(null);
+  }, [workspaceClearedEpoch]);
 
   const titleInputId = useId();
   const brandInputId = useId();
@@ -424,6 +440,12 @@ export function JobsWorkspaceClient({
         );
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           clearWorkspaceClientState();
+          setItems([]);
+          setTotalCount(0);
+          setPage(1);
+          setTotalPages(1);
+          setActiveDetailKey(null);
+          setDetailData(null);
         }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
@@ -1147,21 +1169,21 @@ export function JobsWorkspaceClient({
       </div>
 
       {/* Filter & sort bar */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
         <input
           type="search"
           aria-label={messages.app.search}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={messages.jobs.searchPlaceholder}
-          className="v1-input min-w-0 flex-1 basis-[220px]"
+          className="v1-input w-full min-w-0 sm:col-span-2 lg:flex-1 lg:basis-[220px]"
         />
 
         <select
           aria-label={messages.jobs.filterStatus}
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="v1-select"
+          className="v1-select w-full min-w-0 lg:w-auto"
         >
           <option value="">
             {messages.jobs.filterStatus}: {messages.app.all}
@@ -1177,7 +1199,7 @@ export function JobsWorkspaceClient({
           aria-label={messages.jobs.filterMode}
           value={modeFilter}
           onChange={(e) => setModeFilter(e.target.value)}
-          className="v1-select"
+          className="v1-select w-full min-w-0 lg:w-auto"
         >
           <option value="">
             {messages.jobs.filterMode}: {messages.app.all}
@@ -1196,7 +1218,7 @@ export function JobsWorkspaceClient({
             onChange={(e) =>
               setArchivedFilter(e.target.value as "active" | "archived" | "all")
             }
-            className="v1-select"
+            className="v1-select w-full min-w-0 lg:w-auto"
           >
             <option value="active">{messages.planner.archivedActive}</option>
             <option value="archived">{messages.planner.archivedOnly}</option>
@@ -1208,7 +1230,7 @@ export function JobsWorkspaceClient({
           aria-label={messages.jobs.sortBy}
           value={sortKey}
           onChange={(e) => setSortKey(e.target.value)}
-          className="v1-select"
+          className="v1-select w-full min-w-0 lg:w-auto"
         >
           <option value="created_at:desc">{messages.jobs.sortCreatedDesc}</option>
           <option value="deadline_date:asc">{messages.jobs.sortDeadlineAsc}</option>

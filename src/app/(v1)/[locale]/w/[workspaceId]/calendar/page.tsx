@@ -27,15 +27,21 @@ export async function generateMetadata({
 
 export default async function V1CalendarPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ locale: string; workspaceId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { locale, workspaceId } = await params;
+  const [{ locale, workspaceId }, resolvedSearchParams] = await Promise.all([
+    params,
+    searchParams,
+  ]);
   const guard = await guardWorkspacePage({
     rawLocale: locale,
     workspaceId,
     section: "calendar",
     moduleKey: "calendar",
+    searchParams: resolvedSearchParams,
   });
 
   if (guard.kind === "module-disabled") {

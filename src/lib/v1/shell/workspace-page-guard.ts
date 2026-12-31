@@ -1,9 +1,11 @@
 import { notFound, redirect } from "next/navigation";
+import { sanitizeV1LoginNext } from "@/lib/v1/auth/login-page";
 import { DalError } from "@/lib/v1/dal/errors";
 import type { KvFlagKey } from "@/lib/v1/dal/flags";
 import { getUserPreferences } from "@/lib/v1/dal/preferences";
 import type { ModuleKey, Scope } from "@/lib/v1/dal/scope";
 import {
+  buildRedirectQuerySuffix,
   buildWorkspacePath,
   isV1Locale,
   type V1Locale,
@@ -74,21 +76,39 @@ export type WorkspacePageGuardResult =
       requestId: string;
     };
 
+export function buildSafeWorkspaceNextPath(
+  locale: V1Locale,
+  workspaceId: string,
+  section: V1WorkspaceSection,
+  searchParams?: Record<string, string | string[] | undefined>
+): string {
+  const basePath = buildWorkspacePath(locale, workspaceId, section);
+  const suffix = buildRedirectQuerySuffix(searchParams);
+  if (!suffix) {
+    return basePath;
+  }
+  const candidate = `${basePath}${suffix}`;
+  const sanitized = sanitizeV1LoginNext(candidate);
+  return sanitized.startsWith(basePath) ? sanitized : basePath;
+}
+
 export async function guardWorkspacePage(params: {
   rawLocale: string;
   workspaceId: string;
   section: V1WorkspaceSection;
   moduleKey?: ModuleKey;
   kvFlagKey?: KvFlagKey;
+  searchParams?: Record<string, string | string[] | undefined>;
 }): Promise<WorkspacePageGuardResult> {
   if (!isV1Locale(params.rawLocale)) {
     notFound();
   }
   const locale = params.rawLocale;
-  const currentPath = buildWorkspacePath(
+  const currentPath = buildSafeWorkspaceNextPath(
     locale,
     params.workspaceId,
-    params.section
+    params.section,
+    params.searchParams
   );
 
   const auth = await getRequestWorkspaceAuth(params.workspaceId);

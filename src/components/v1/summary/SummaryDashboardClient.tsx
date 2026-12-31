@@ -49,7 +49,7 @@ function DeltaLabel({
         data-v1-delta-null="true"
         className="v1-tabular mt-1.5 text-xs text-[var(--v1-text-muted)]"
       >
-        — · {noPriorLabel} ({formatShortDateLabel(priorFrom)}..
+        - · {noPriorLabel} ({formatShortDateLabel(priorFrom)}..
         {formatShortDateLabel(priorTo)})
       </p>
     );
@@ -79,10 +79,12 @@ export function SummaryDashboardClient({
     readWorkspaceCache,
     writeWorkspaceCache,
     clearWorkspaceClientState,
+    workspaceClearedEpoch,
   } = useV1Shell();
 
-  const [dashboard, setDashboard] =
-    useState<ScopedDashboardDto>(initialDashboard);
+  const [dashboard, setDashboard] = useState<ScopedDashboardDto | null>(
+    initialDashboard
+  );
   const [fromDate, setFromDate] = useState(initialDashboard.period.from);
   const [toDate, setToDate] = useState(initialDashboard.period.to);
   const [loading, setLoading] = useState(false);
@@ -108,8 +110,19 @@ export function SummaryDashboardClient({
   );
 
   const abortRef = useRef<AbortController | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
   const fromInputId = useId();
   const toInputId = useId();
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    abortRef.current?.abort();
+    setDashboard(null);
+    setSelectedWeekStart(null);
+  }, [workspaceClearedEpoch]);
 
   const fetchDashboardRange = useCallback(
     async (nextFrom: string, nextTo: string) => {
@@ -142,6 +155,8 @@ export function SummaryDashboardClient({
         );
         if (res.status === 401 || res.status === 403 || res.status === 404) {
           clearWorkspaceClientState();
+          setDashboard(null);
+          setSelectedWeekStart(null);
         }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
@@ -203,7 +218,8 @@ export function SummaryDashboardClient({
   }, [workspace.id]);
 
   const handlePreset = (kind: "thisMonth" | "lastMonth") => {
-    const [todayY, todayM] = dashboard.period.today.split("-").map(Number);
+    const todayRef = dashboard?.period.today ?? initialDashboard.period.today;
+    const [todayY, todayM] = todayRef.split("-").map(Number);
     const bounds =
       kind === "thisMonth"
         ? getMonthBoundsFromDateOnly(todayY, todayM)
@@ -217,6 +233,7 @@ export function SummaryDashboardClient({
   };
 
   const maxWeeklyCount = useMemo(() => {
+    if (!dashboard) return 1;
     let maxVal = 0;
     for (const bucket of dashboard.weeklyOutput.buckets) {
       if (bucket.publishedCount > maxVal) {
@@ -224,9 +241,10 @@ export function SummaryDashboardClient({
       }
     }
     return Math.max(1, maxVal);
-  }, [dashboard.weeklyOutput.buckets]);
+  }, [dashboard]);
 
   const activeBucket = useMemo(() => {
+    if (!dashboard) return null;
     if (!selectedWeekStart) {
       return dashboard.weeklyOutput.buckets[0] ?? null;
     }
@@ -237,7 +255,7 @@ export function SummaryDashboardClient({
       dashboard.weeklyOutput.buckets[0] ??
       null
     );
-  }, [dashboard.weeklyOutput.buckets, selectedWeekStart]);
+  }, [dashboard, selectedWeekStart]);
 
   const plannerBase = buildWorkspacePath(locale, workspace.id, "planner");
   const tasksBase = buildWorkspacePath(locale, workspace.id, "tasks");
@@ -246,19 +264,22 @@ export function SummaryDashboardClient({
   const expensesBase = buildWorkspacePath(locale, workspace.id, "expenses");
   const ideasBase = buildWorkspacePath(locale, workspace.id, "ideas");
 
+  const activePeriodFrom = dashboard?.period.from ?? fromDate;
+  const activePeriodTo = dashboard?.period.to ?? toDate;
+
   const financeReceivedPeriodHref = `${financeBase}?receivedFrom=${encodeURIComponent(
-    dashboard.period.from
-  )}&receivedTo=${encodeURIComponent(dashboard.period.to)}`;
+    activePeriodFrom
+  )}&receivedTo=${encodeURIComponent(activePeriodTo)}`;
   const financeDuePeriodHref = `${financeBase}?dueFrom=${encodeURIComponent(
-    dashboard.period.from
-  )}&dueTo=${encodeURIComponent(dashboard.period.to)}`;
+    activePeriodFrom
+  )}&dueTo=${encodeURIComponent(activePeriodTo)}`;
 
   return (
     <div
       className="space-y-5"
       data-v1-summary-dashboard="true"
-      data-v1-role={dashboard.role}
-      data-v1-workspace-kind={dashboard.workspaceKind}
+      data-v1-role={dashboard?.role ?? initialDashboard.role}
+      data-v1-workspace-kind={dashboard?.workspaceKind ?? workspace.kind}
     >
       {/* Header + Bangkok Date Filter */}
       <div className="flex flex-wrap items-end justify-between gap-3">
@@ -267,8 +288,8 @@ export function SummaryDashboardClient({
             {messages.summary.title}
           </h1>
           <p className="v1-tabular mt-1 text-sm text-[var(--v1-text-muted)]">
-            {messages.summary.periodPrefix}: {dashboard.period.from} ..{" "}
-            {dashboard.period.to} · {messages.summary.timezoneNote}
+            {messages.summary.periodPrefix}: {activePeriodFrom} ..{" "}
+            {activePeriodTo} · {messages.summary.timezoneNote}
           </p>
         </div>
 
@@ -367,6 +388,8 @@ export function SummaryDashboardClient({
       )}
 
       {/* Role-based KPI row: 12-col desktop (3 cols each), 1 col on 360px, up to 2 compact cols >=390px */}
+      {dashboard && (
+      <>
       <section
         aria-label={messages.summary.title}
         className="grid grid-cols-1 gap-3 min-[390px]:grid-cols-2 lg:grid-cols-12"
@@ -527,7 +550,7 @@ export function SummaryDashboardClient({
                 <p className="text-sm font-medium text-[var(--v1-text-muted)]">
                   {messages.summary.kpiReceived}
                 </p>
-                <p className="v1-kpi mt-2 text-right text-[var(--v1-text)]">
+                <p className="v1-kpi mt-2 whitespace-nowrap text-right !text-[clamp(1.25rem,1.8vw,1.75rem)] !leading-9 text-[var(--v1-text)]">
                   {formatSatangCurrency(
                     dashboard.financials.receivedSatang,
                     locale,
@@ -563,7 +586,7 @@ export function SummaryDashboardClient({
                 <p className="text-sm font-medium text-[var(--v1-text-muted)]">
                   {messages.summary.kpiOutstanding}
                 </p>
-                <p className="v1-kpi mt-2 text-right text-[var(--v1-text)]">
+                <p className="v1-kpi mt-2 whitespace-nowrap text-right !text-[clamp(1.25rem,1.8vw,1.75rem)] !leading-9 text-[var(--v1-text)]">
                   {formatSatangCurrency(
                     dashboard.financials.outstandingSatang,
                     locale,
@@ -603,7 +626,7 @@ export function SummaryDashboardClient({
               <p className="text-sm font-medium text-[var(--v1-text-muted)]">
                 {messages.summary.kpiMyAgreedFee}
               </p>
-              <p className="v1-kpi mt-2 text-right text-[var(--v1-text)]">
+              <p className="v1-kpi mt-2 whitespace-nowrap text-right !text-[clamp(1.25rem,1.8vw,1.75rem)] !leading-9 text-[var(--v1-text)]">
                 {formatSatangCurrency(
                   dashboard.myAgreedFee.totalSatang,
                   locale,
@@ -974,6 +997,8 @@ export function SummaryDashboardClient({
           )}
         </aside>
       </div>
+      </>
+      )}
     </div>
   );
 }

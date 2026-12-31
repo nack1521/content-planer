@@ -54,6 +54,7 @@ export default async function V1SummaryPage({
     workspaceId,
     section: "summary",
     moduleKey: "summary",
+    searchParams: resolvedSearchParams,
   });
 
   if (guard.kind === "module-disabled") {

@@ -1223,12 +1223,18 @@ async function main() {
     ]);
     console.log("PASS Case (k): Disabled /expenses, /finance, /summary SSR routes all returned real HTTP 404.");
 
-    // Case (l): Legacy /v1/* 307 redirects + /old v0 isolation
+    // Case (l): Legacy /v1/* 307 redirects + unauth deep-link preservation + /old v0 isolation
     const legacyChecks = [
       { from: "/v1", to: "/" },
+      { from: "/v1?foo=1&foo=2", to: "/?foo=1&foo=2" },
       { from: "/v1/playground", to: "/playground" },
-      { from: "/v1/th", to: "/th" },
-      { from: "/v1/invites/accept?token=tok123", to: "/invites/accept?token=tok123" },
+      { from: "/v1/playground?mode=dark", to: "/playground?mode=dark" },
+      { from: "/v1/th?src=ref", to: "/th?src=ref" },
+      { from: "/v1/login?next=%2F&extra=1", to: "/login?next=%2F&extra=1" },
+      {
+        from: "/v1/invites/accept?token=tok123&src=email",
+        to: "/invites/accept?token=tok123&src=email",
+      },
       {
         from: `/v1/th/w/${smokeTeamId}/finance?tab=documents`,
         to: `/th/w/${smokeTeamId}/finance?tab=documents`,
@@ -1240,13 +1246,32 @@ async function main() {
       assert.equal(r.headers.get("location"), to, `Expected ${from} -> ${to}`);
     }
 
+    // Unauthenticated workspace deep-link must preserve both section and query string on HTTP 307
+    const unauthFinanceDeepLink = await fetch(
+      `${baseUrlB}/th/w/${smokeTeamId}/finance?tab=documents`,
+      { redirect: "manual" }
+    );
+    assert.equal(
+      unauthFinanceDeepLink.status,
+      307,
+      `Expected HTTP 307 on unauthenticated deep-link, got ${unauthFinanceDeepLink.status}`
+    );
+    const expectedNext = encodeURIComponent(
+      `/th/w/${smokeTeamId}/finance?tab=documents`
+    );
+    assert.equal(
+      unauthFinanceDeepLink.headers.get("location"),
+      `/login?next=${expectedNext}`,
+      `Unauthenticated deep-link must preserve section + query in next param`
+    );
+
     const oldRoot = await fetch(`${baseUrlB}/old`, { redirect: "manual" });
     assert.equal(oldRoot.status, 307);
     assert.equal(oldRoot.headers.get("location"), "/old/th/planner");
 
     const legacyLogin = await fetch(`${baseUrlB}/old/th/login`, { redirect: "manual" });
     assert.equal(legacyLogin.status, 200);
-    console.log("PASS Case (l): Legacy /v1/* 307 redirects and /old/th/login isolation verified.");
+    console.log("PASS Case (l): Legacy /v1/* 307 query preservation, unauth deep-link 307, and /old/th/login isolation verified.");
   } finally {
     await stopWorker(workerB.child);
     if (createdDevVars) {

@@ -165,7 +165,7 @@ export function IssuerProfilePanel({
         file,
       });
       if (!result.ok) {
-        if (result.status === 403) {
+        if (result.status === 401 || result.status === 403 || result.status === 404) {
           onAccessDenied();
         }
         const err: ApiErrorInfo = formatBillingApiError(
@@ -254,7 +254,7 @@ export function IssuerProfilePanel({
       } | null;
 
       if (!res.ok || !data?.profile) {
-        if (res.status === 403) {
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
           onAccessDenied();
         }
         const err = formatBillingApiError(res.status, data, messages);
