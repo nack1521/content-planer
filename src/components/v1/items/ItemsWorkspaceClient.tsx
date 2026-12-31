@@ -3,6 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
@@ -168,12 +169,9 @@ export function ItemsWorkspaceClient({
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
 
-  useEffect(() => {
-    if (workspaceClearedEpoch === clearedEpochRef.current) {
-      return;
-    }
-    clearedEpochRef.current = workspaceClearedEpoch;
+  const resetLocalItemsState = useCallback(() => {
     abortRef.current?.abort();
+    const blank = buildItemBaseline(null);
     setItems([]);
     setTotalCount(0);
     setPage(1);
@@ -181,7 +179,19 @@ export function ItemsWorkspaceClient({
     setActiveDetailKey(null);
     setActiveItem(null);
     setSignedImageUrl(null);
-  }, [workspaceClearedEpoch]);
+    setBaseline(blank);
+    setForm(blank);
+    setDrawerError(null);
+    setUploadError(null);
+  }, []);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    resetLocalItemsState();
+  }, [workspaceClearedEpoch, resetLocalItemsState]);
 
   const nameInputId = useId();
   const brandInputId = useId();
@@ -237,6 +247,27 @@ export function ItemsWorkspaceClient({
     ]
   );
 
+  const handleAccessOrResourceLoss = useCallback(
+    (status: number, code?: string, requestId?: string | null) => {
+      resetLocalItemsState();
+      clearWorkspaceClientState();
+      setFetchError({
+        code:
+          code ??
+          (status === 401
+            ? "UNAUTHORIZED"
+            : status === 403
+              ? "FORBIDDEN"
+              : "NOT_FOUND"),
+        requestId: requestId ?? "-",
+      });
+      // Keep lastSyncedDetailRef unchanged so urlDetailParam effect does not re-open
+      // the drawer before router.replace strips ?detail= from searchParams.
+      router.replace(buildItemsUrl({ detailKey: null }), { scroll: false });
+    },
+    [resetLocalItemsState, clearWorkspaceClientState, router, buildItemsUrl]
+  );
+
   const fetchItems = useCallback(
     async (opts?: {
       targetPage?: number;
@@ -289,16 +320,6 @@ export function ItemsWorkspaceClient({
             signal: controller.signal,
           }
         );
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          clearWorkspaceClientState();
-          setItems([]);
-          setTotalCount(0);
-          setPage(1);
-          setTotalPages(1);
-          setActiveDetailKey(null);
-          setActiveItem(null);
-          setSignedImageUrl(null);
-        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: ScopedItemDto[];
@@ -308,6 +329,11 @@ export function ItemsWorkspaceClient({
           code?: string;
           requestId?: string;
         } | null;
+
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
 
         if (!res.ok || !data?.ok) {
           setFetchError({
@@ -341,7 +367,7 @@ export function ItemsWorkspaceClient({
       readWorkspaceCache,
       writeWorkspaceCache,
       invalidateWorkspaceCache,
-      clearWorkspaceClientState,
+      handleAccessOrResourceLoss,
     ]
   );
 
@@ -360,7 +386,13 @@ export function ItemsWorkspaceClient({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           url?: string;
+          code?: string;
+          requestId?: string;
         } | null;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (res.ok && data?.url) {
           setSignedImageUrl(data.url);
         } else {
@@ -372,7 +404,7 @@ export function ItemsWorkspaceClient({
         setLoadingImage(false);
       }
     },
-    [workspace.id]
+    [workspace.id, handleAccessOrResourceLoss]
   );
 
   const loadItemDetail = useCallback(
@@ -390,8 +422,13 @@ export function ItemsWorkspaceClient({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           item?: ScopedItemDto;
+          code?: string;
           requestId?: string;
         } | null;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (!res.ok || !data?.item) {
           setDrawerError({
             text: messages.items.loadError,
@@ -412,7 +449,12 @@ export function ItemsWorkspaceClient({
         setDrawerError({ text: messages.items.loadError, requestId: null });
       }
     },
-    [workspace.id, messages.items.loadError, loadSignedImageUrl]
+    [
+      workspace.id,
+      messages.items.loadError,
+      loadSignedImageUrl,
+      handleAccessOrResourceLoss,
+    ]
   );
 
   // Load initial deep-linked item image asynchronously.
@@ -433,8 +475,15 @@ export function ItemsWorkspaceClient({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           url?: string;
+          code?: string;
+          requestId?: string;
         } | null;
-        if (!cancelled && res.ok && data?.url) {
+        if (cancelled) return;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
+        if (res.ok && data?.url) {
           setSignedImageUrl(data.url);
         }
       } catch {
@@ -444,7 +493,7 @@ export function ItemsWorkspaceClient({
     return () => {
       cancelled = true;
     };
-  }, [initialDeepLinkItem, workspace.id]);
+  }, [initialDeepLinkItem, workspace.id, handleAccessOrResourceLoss]);
 
   // Default to card view on mobile viewports (<768px) when URL has no explicit ?view=.
   useEffect(() => {
@@ -615,8 +664,14 @@ export function ItemsWorkspaceClient({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         item?: ScopedItemDto;
+        code?: string;
         requestId?: string;
       } | null;
+
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
 
       if (!res.ok || !data?.item) {
         setDrawerError({
@@ -661,8 +716,13 @@ export function ItemsWorkspaceClient({
       );
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok) {
         setDrawerError({
           text:
@@ -719,7 +779,17 @@ export function ItemsWorkspaceClient({
           quotaUsedBytes?: number;
           quotaLimitBytes?: number;
           code?: string;
+          requestId?: string;
         } | null;
+
+        if (isWorkspaceAccessLossStatus(initRes.status)) {
+          handleAccessOrResourceLoss(
+            initRes.status,
+            initData?.code,
+            initData?.requestId
+          );
+          return;
+        }
 
         if (!initRes.ok || !initData?.file?.id || !initData.uploadUrl) {
           if (initData?.code === "QUOTA_EXCEEDED") {
@@ -756,6 +826,10 @@ export function ItemsWorkspaceClient({
           },
           body: file,
         });
+        if (isWorkspaceAccessLossStatus(putRes.status)) {
+          handleAccessOrResourceLoss(putRes.status);
+          return;
+        }
         if (!putRes.ok) {
           setUploadError(
             putRes.status === 413
@@ -783,7 +857,17 @@ export function ItemsWorkspaceClient({
           ok?: boolean;
           file?: { id: string; sizeBytes: number };
           code?: string;
+          requestId?: string;
         } | null;
+
+        if (isWorkspaceAccessLossStatus(finRes.status)) {
+          handleAccessOrResourceLoss(
+            finRes.status,
+            finData?.code,
+            finData?.requestId
+          );
+          return;
+        }
 
         if (!finRes.ok || !finData?.file) {
           if (finData?.code === "QUOTA_EXCEEDED") {
@@ -821,6 +905,7 @@ export function ItemsWorkspaceClient({
       messages,
       loadItemDetail,
       fetchItems,
+      handleAccessOrResourceLoss,
     ]
   );
 

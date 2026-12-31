@@ -4,6 +4,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
 import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
@@ -176,11 +177,7 @@ export function PlannerShellClient({
   const didMountFiltersRef = useRef(false);
   const didMountUrlOnlyRef = useRef(false);
 
-  useEffect(() => {
-    if (workspaceClearedEpoch === clearedEpochRef.current) {
-      return;
-    }
-    clearedEpochRef.current = workspaceClearedEpoch;
+  const resetLocalPlannerState = useCallback(() => {
     abortRef.current?.abort();
     setItems([]);
     setTotalCount(0);
@@ -188,7 +185,15 @@ export function PlannerShellClient({
     setTotalPages(1);
     setActiveDetailKey(null);
     setDeepLinkItem(null);
-  }, [workspaceClearedEpoch]);
+  }, []);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    resetLocalPlannerState();
+  }, [workspaceClearedEpoch, resetLocalPlannerState]);
 
   const pillarNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -252,15 +257,6 @@ export function PlannerShellClient({
             signal: controller.signal,
           }
         );
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          clearWorkspaceClientState();
-          setItems([]);
-          setTotalCount(0);
-          setPage(1);
-          setTotalPages(1);
-          setActiveDetailKey(null);
-          setDeepLinkItem(null);
-        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: ContentItemDto[];
@@ -270,6 +266,22 @@ export function PlannerShellClient({
           code?: string;
           requestId?: string;
         } | null;
+
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          resetLocalPlannerState();
+          clearWorkspaceClientState();
+          setFetchError({
+            code:
+              data?.code ??
+              (res.status === 401
+                ? "UNAUTHORIZED"
+                : res.status === 403
+                  ? "FORBIDDEN"
+                  : "NOT_FOUND"),
+            requestId: data?.requestId ?? "-",
+          });
+          return;
+        }
 
         if (!res.ok || !data?.ok) {
           setFetchError({
@@ -308,6 +320,7 @@ export function PlannerShellClient({
       readWorkspaceCache,
       writeWorkspaceCache,
       clearWorkspaceClientState,
+      resetLocalPlannerState,
     ]
   );
 
@@ -405,6 +418,27 @@ export function PlannerShellClient({
     }
   }, [urlDetailParam]);
 
+  const handleAccessOrResourceLoss = useCallback(
+    (status: number, code?: string, requestId?: string | null) => {
+      resetLocalPlannerState();
+      clearWorkspaceClientState();
+      setFetchError({
+        code:
+          code ??
+          (status === 401
+            ? "UNAUTHORIZED"
+            : status === 403
+              ? "FORBIDDEN"
+              : "NOT_FOUND"),
+        requestId: requestId ?? "-",
+      });
+      // Keep lastSyncedUrlDetailRef unchanged so urlDetailParam sync does not re-open
+      // the drawer before router.replace strips ?detail= from searchParams.
+      router.replace(buildPlannerUrl({ detailKey: null }), { scroll: false });
+    },
+    [resetLocalPlannerState, clearWorkspaceClientState, router, buildPlannerUrl]
+  );
+
   // Client-side deep-link loader when target item is outside the current page.
   useEffect(() => {
     if (!activeDetailKey || activeDetailKey === "new") {
@@ -432,8 +466,14 @@ export function PlannerShellClient({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           item?: ContentItemDto;
+          code?: string;
+          requestId?: string;
         } | null;
         if (cancelled) return;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (res.ok && data?.ok && data.item) {
           setDeepLinkItem(data.item);
         } else {
@@ -454,7 +494,7 @@ export function PlannerShellClient({
       cancelled = true;
       controller.abort();
     };
-  }, [activeDetailKey, items, deepLinkItem?.id, workspace.id]);
+  }, [activeDetailKey, items, deepLinkItem?.id, workspace.id, handleAccessOrResourceLoss]);
 
   const openDrawer = (key: string, triggerEl?: HTMLElement | null) => {
     if (triggerEl) {
@@ -532,6 +572,10 @@ export function PlannerShellClient({
         code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok || !data?.item) {
         setItems(prevItems);
         setFetchError({
@@ -621,7 +665,13 @@ export function PlannerShellClient({
     const data = (await res.json().catch(() => null)) as {
       ok?: boolean;
       view?: SavedViewDto;
+      code?: string;
+      requestId?: string;
     } | null;
+    if (isWorkspaceAccessLossStatus(res.status)) {
+      handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+      return;
+    }
     if (res.ok && data?.view) {
       setSavedViews((prev) => [...prev, data.view!]);
       setActiveViewId(data.view.id);
@@ -651,7 +701,13 @@ export function PlannerShellClient({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         item?: ContentItemDto;
+        code?: string;
+        requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (res.ok && data?.item) {
         await fetchItems({ targetPage: 1 });
         setActiveDetailKey(data.item.id);
@@ -676,6 +732,14 @@ export function PlannerShellClient({
         }),
       }
     );
+    if (isWorkspaceAccessLossStatus(res.status)) {
+      const errData = (await res.json().catch(() => null)) as {
+        code?: string;
+        requestId?: string;
+      } | null;
+      handleAccessOrResourceLoss(res.status, errData?.code, errData?.requestId);
+      return;
+    }
     if (res.ok) {
       setFavContentIds((prev) => {
         const next = new Set(prev);
@@ -1268,6 +1332,9 @@ export function PlannerShellClient({
         isFavourited={activeItem ? favContentIds.has(activeItem.id) : false}
         onToggleFavourite={handleToggleFavourite}
         onClose={closeDrawer}
+        onAccessDenied={(code, requestId) => {
+          handleAccessOrResourceLoss(403, code, requestId);
+        }}
         onSaved={(saved, mode) => {
           invalidateWorkspaceCache("planner:");
           invalidateWorkspaceCache("calendar:");

@@ -36,12 +36,13 @@ import type { FinanceItemDto } from "@/lib/v1/dal/finances";
 import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
 import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
 import {
+  buildBillingSubTabUrl,
   DEFAULT_UI_PAGE_SIZE,
+  parseBillingSubTab,
   parseUiPageSize,
+  type BillingSubTab,
   type UiPageSize,
 } from "@/lib/v1/ui/pagination";
-
-type BillingSubTab = "documents" | "clients" | "issuer";
 
 interface BillingWorkspaceProps {
   finances: FinanceItemDto[];
@@ -146,7 +147,8 @@ function BillingWorkspaceInner({
   const canEditProfile = role === "owner" || role === "manager";
   const uploadsEnabled = flags.uploads !== false;
 
-  const [subTab, setSubTab] = useState<BillingSubTab>("documents");
+  const initialSubTab = parseBillingSubTab(searchParams?.get("subtab"));
+  const [subTab, setSubTab] = useState<BillingSubTab>(initialSubTab);
   const [accessDenied, setAccessDenied] = useState(!canAccess);
 
   const [profile, setProfile] = useState<BillingProfileDto | null>(null);
@@ -163,7 +165,14 @@ function BillingWorkspaceInner({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<UiPageSize>(() =>
-    parseUiPageSize(searchParams?.get("limit"))
+    initialSubTab === "documents"
+      ? parseUiPageSize(searchParams?.get("limit"))
+      : DEFAULT_UI_PAGE_SIZE
+  );
+  const [clientsPageSize, setClientsPageSize] = useState<UiPageSize>(() =>
+    initialSubTab === "clients"
+      ? parseUiPageSize(searchParams?.get("limit"))
+      : DEFAULT_UI_PAGE_SIZE
   );
   const [totalPages, setTotalPages] = useState(1);
 
@@ -293,14 +302,36 @@ function BillingWorkspaceInner({
 
   const syncDocumentsLimitUrl = useCallback(
     (nextLimit: UiPageSize) => {
-      const next = new URLSearchParams();
-      next.set("tab", "documents");
-      if (nextLimit !== DEFAULT_UI_PAGE_SIZE) {
-        next.set("limit", String(nextLimit));
-      }
-      router.replace(`${pathname}?${next.toString()}`, { scroll: false });
+      router.replace(
+        buildBillingSubTabUrl(pathname, {
+          subTab: "documents",
+          limit: nextLimit,
+        }),
+        { scroll: false }
+      );
     },
     [pathname, router]
+  );
+
+  const handleSubTabChange = useCallback(
+    (nextSubTab: BillingSubTab) => {
+      setSubTab(nextSubTab);
+      setEditorSeed(null);
+      setActiveQr(null);
+      router.replace(
+        buildBillingSubTabUrl(pathname, {
+          subTab: nextSubTab,
+          limit:
+            nextSubTab === "documents"
+              ? pageSize
+              : nextSubTab === "clients"
+                ? clientsPageSize
+                : undefined,
+        }),
+        { scroll: false }
+      );
+    },
+    [clientsPageSize, pageSize, pathname, router]
   );
 
   const loadDocuments = useCallback(async (targetPage?: number) => {
@@ -854,11 +885,7 @@ function BillingWorkspaceInner({
                 aria-selected={subTab === key}
                 data-v1-billing-subtab={key}
                 className="bt-subtab"
-                onClick={() => {
-                  setSubTab(key);
-                  setEditorSeed(null);
-                  setActiveQr(null);
-                }}
+                onClick={() => handleSubTabChange(key)}
               >
                 {label}
               </button>
@@ -919,6 +946,8 @@ function BillingWorkspaceInner({
             key={workspaceId}
             workspaceId={workspaceId}
             messages={messages}
+            initialPageSize={clientsPageSize}
+            onPageSizeChange={setClientsPageSize}
             onClientsChanged={() => void loadProfileAndClients()}
             onAccessDenied={handleAccessDenied}
           />
@@ -957,7 +986,7 @@ function BillingWorkspaceInner({
                     <button
                       type="button"
                       className="bt-btn"
-                      onClick={() => setSubTab("issuer")}
+                      onClick={() => handleSubTabChange("issuer")}
                     >
                       {b.subtabIssuer}
                     </button>

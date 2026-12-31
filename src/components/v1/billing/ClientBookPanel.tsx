@@ -13,7 +13,7 @@ import type { BillingClientDto, BillingEntityType } from "@/lib/v1/dal/billing";
 import type { V1Messages } from "@/lib/v1/i18n";
 import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
 import {
-  DEFAULT_UI_PAGE_SIZE,
+  buildBillingSubTabUrl,
   parseUiPageSize,
   type UiPageSize,
 } from "@/lib/v1/ui/pagination";
@@ -21,6 +21,8 @@ import {
 interface ClientBookPanelProps {
   workspaceId: string;
   messages: V1Messages;
+  initialPageSize?: UiPageSize;
+  onPageSizeChange?: (nextSize: UiPageSize) => void;
   onClientsChanged: () => void;
   onAccessDenied: () => void;
 }
@@ -69,6 +71,8 @@ function clientToForm(c: BillingClientDto): ClientFormState {
 export function ClientBookPanel({
   workspaceId,
   messages,
+  initialPageSize,
+  onPageSizeChange,
   onClientsChanged,
   onAccessDenied,
 }: ClientBookPanelProps) {
@@ -87,7 +91,7 @@ export function ClientBookPanel({
   >("active");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<UiPageSize>(() =>
-    parseUiPageSize(searchParams?.get("limit"))
+    initialPageSize ?? parseUiPageSize(searchParams?.get("limit"))
   );
   const [totalPages, setTotalPages] = useState(1);
   const [errorBanner, setErrorBanner] = useState<{
@@ -113,12 +117,13 @@ export function ClientBookPanel({
 
   const syncClientsLimitUrl = useCallback(
     (nextLimit: UiPageSize) => {
-      const next = new URLSearchParams();
-      next.set("tab", "documents");
-      if (nextLimit !== DEFAULT_UI_PAGE_SIZE) {
-        next.set("limit", String(nextLimit));
-      }
-      router.replace(`${pathname}?${next.toString()}`, { scroll: false });
+      router.replace(
+        buildBillingSubTabUrl(pathname, {
+          subTab: "clients",
+          limit: nextLimit,
+        }),
+        { scroll: false }
+      );
     },
     [pathname, router]
   );
@@ -669,6 +674,7 @@ export function ClientBookPanel({
         onPageSizeChange={(nextSize) => {
           setPageSize(nextSize);
           setPage(1);
+          onPageSizeChange?.(nextSize);
           syncClientsLimitUrl(nextSize);
         }}
       />

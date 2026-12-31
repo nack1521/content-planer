@@ -5,6 +5,10 @@ import type { V1WorkspaceSection } from "@/lib/v1/i18n";
 export const DEFAULT_CACHE_TTL_MS = 60_000;
 export const MAX_WORKSPACE_CACHE_ENTRIES = 40;
 
+export function isWorkspaceAccessLossStatus(status: number): boolean {
+  return status === 401 || status === 403 || status === 404;
+}
+
 export interface WorkspaceCacheScopeKey {
   userId: string;
   workspaceId: string;

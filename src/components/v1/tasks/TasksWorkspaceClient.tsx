@@ -3,6 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
@@ -131,11 +132,7 @@ export function TasksWorkspaceClient({
   const didMountFiltersRef = useRef(false);
   const didMountViewRef = useRef(false);
 
-  useEffect(() => {
-    if (workspaceClearedEpoch === clearedEpochRef.current) {
-      return;
-    }
-    clearedEpochRef.current = workspaceClearedEpoch;
+  const resetLocalTasksState = useCallback(() => {
     abortRef.current?.abort();
     setTasks([]);
     setTotalCount(0);
@@ -143,7 +140,16 @@ export function TasksWorkspaceClient({
     setTotalPages(1);
     setDrawerOpen(false);
     setEditingTask(null);
-  }, [workspaceClearedEpoch]);
+    setContentOptions([]);
+  }, []);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    resetLocalTasksState();
+  }, [workspaceClearedEpoch, resetLocalTasksState]);
 
   const buildTasksUrl = useCallback(
     (targetPage: number, targetLimit: UiPageSize = pageSize) => {
@@ -213,15 +219,6 @@ export function TasksWorkspaceClient({
             signal: controller.signal,
           }
         );
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          clearWorkspaceClientState();
-          setTasks([]);
-          setTotalCount(0);
-          setPage(1);
-          setTotalPages(1);
-          setDrawerOpen(false);
-          setEditingTask(null);
-        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: ScopedTaskDto[];
@@ -229,6 +226,12 @@ export function TasksWorkspaceClient({
           page?: number;
           totalPages?: number;
         } | null;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          resetLocalTasksState();
+          clearWorkspaceClientState();
+          setErrorBanner(messages.app.genericError);
+          return;
+        }
         if (res.ok && data?.ok) {
           writeWorkspaceCache(cacheKey, data);
           const resolvedPage = data.page ?? 1;
@@ -267,6 +270,7 @@ export function TasksWorkspaceClient({
       readWorkspaceCache,
       writeWorkspaceCache,
       clearWorkspaceClientState,
+      resetLocalTasksState,
     ]
   );
 
@@ -322,6 +326,12 @@ export function TasksWorkspaceClient({
             signal: controller.signal,
           }
         );
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          resetLocalTasksState();
+          clearWorkspaceClientState();
+          setErrorBanner(messages.app.genericError);
+          return;
+        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           options?: TaskContentOptionDto[];
@@ -337,7 +347,15 @@ export function TasksWorkspaceClient({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [drawerOpen, canCreate, contentSearch, workspace.id]);
+  }, [
+    drawerOpen,
+    canCreate,
+    contentSearch,
+    workspace.id,
+    resetLocalTasksState,
+    clearWorkspaceClientState,
+    messages.app.genericError,
+  ]);
 
   const openCreateDrawer = (triggerEl?: HTMLElement | null) => {
     if (triggerEl) returnFocusRef.current = triggerEl;
@@ -402,6 +420,12 @@ export function TasksWorkspaceClient({
         ok?: boolean;
         task?: ScopedTaskDto;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        resetLocalTasksState();
+        clearWorkspaceClientState();
+        setErrorBanner(messages.app.genericError);
+        return;
+      }
       if (!res.ok || !data?.task) {
         setTasks(snapshot);
         setErrorBanner(
@@ -459,6 +483,20 @@ export function TasksWorkspaceClient({
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
+        const errData = (await res.json().catch(() => null)) as {
+          message?: string;
+        } | null;
+        const isKolStatusForbidden =
+          res.status === 403 &&
+          isKol &&
+          typeof errData?.message === "string" &&
+          errData.message.includes("KOL may only");
+        if (isWorkspaceAccessLossStatus(res.status) && !isKolStatusForbidden) {
+          resetLocalTasksState();
+          clearWorkspaceClientState();
+          setErrorBanner(messages.app.genericError);
+          return;
+        }
         setErrorBanner(
           res.status === 409
             ? messages.app.conflictError
@@ -492,6 +530,12 @@ export function TasksWorkspaceClient({
           body: JSON.stringify({ expectedVersion: editingTask.version }),
         }
       );
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        resetLocalTasksState();
+        clearWorkspaceClientState();
+        setErrorBanner(messages.app.genericError);
+        return;
+      }
       if (res.ok) {
         setDrawerOpen(false);
         invalidateWorkspaceCache("tasks:");
@@ -519,6 +563,12 @@ export function TasksWorkspaceClient({
         body: "{}",
       }
     );
+    if (isWorkspaceAccessLossStatus(res.status)) {
+      resetLocalTasksState();
+      clearWorkspaceClientState();
+      setErrorBanner(messages.app.genericError);
+      return;
+    }
     if (res.ok) {
       await fetchTasks();
     }

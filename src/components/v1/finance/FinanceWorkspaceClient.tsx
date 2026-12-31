@@ -5,6 +5,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { BillingWorkspace } from "@/components/v1/billing/BillingWorkspace";
 import { TransactionsLedgerPanel } from "@/components/v1/finance/TransactionsLedgerPanel";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
@@ -261,20 +262,6 @@ export function FinanceWorkspaceClient({
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
 
-  useEffect(() => {
-    if (workspaceClearedEpoch === clearedEpochRef.current) {
-      return;
-    }
-    clearedEpochRef.current = workspaceClearedEpoch;
-    abortRef.current?.abort();
-    setItems([]);
-    setTotalCount(0);
-    setPage(1);
-    setTotalPages(1);
-    setSummary(null);
-    setActiveDetailKey(null);
-    setActiveDetail(null);
-  }, [workspaceClearedEpoch]);
   const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
   // T-034: monotonic session token + active finance id ref prevent cross-record upload/finalize races.
   const drawerSessionTokenRef = useRef(0);
@@ -300,6 +287,37 @@ export function FinanceWorkspaceClient({
     setVoidReceiptReason("");
     setReceiptError(null);
   }, []);
+
+  const resetLocalFinanceState = useCallback(() => {
+    drawerSessionTokenRef.current += 1;
+    activeFinanceIdRef.current = null;
+    abortRef.current?.abort();
+    const blank = buildFinanceBaseline(null);
+    setItems([]);
+    setTotalCount(0);
+    setPage(1);
+    setTotalPages(1);
+    setSummary(null);
+    setQuota({ usedBytes: 0, limitBytes: 100 * 1024 * 1024 });
+    setActiveDetailKey(null);
+    setActiveDetail(null);
+    setBaseline(blank);
+    setForm(blank);
+    setDrawerError(null);
+    setInvoiceError(null);
+    setUploadingInvoice(false);
+    setUploadingReceiptSlip(false);
+    resetReceiptDraft();
+    idempotencyRef.current?.clearAll();
+  }, [resetReceiptDraft]);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    resetLocalFinanceState();
+  }, [workspaceClearedEpoch, resetLocalFinanceState]);
 
   const contentSelectId = useId();
   const feeInputId = useId();
@@ -429,6 +447,27 @@ export function FinanceWorkspaceClient({
     ]
   );
 
+  const handleAccessOrResourceLoss = useCallback(
+    (status: number, code?: string, requestId?: string | null) => {
+      resetLocalFinanceState();
+      clearWorkspaceClientState();
+      setFetchError({
+        code:
+          code ??
+          (status === 401
+            ? "UNAUTHORIZED"
+            : status === 403
+              ? "FORBIDDEN"
+              : "NOT_FOUND"),
+        requestId: requestId ?? "-",
+      });
+      // Keep lastSyncedDetailRef unchanged so urlDetailParam effect does not re-open
+      // the drawer before router.replace strips ?detail= from searchParams.
+      router.replace(buildFinanceUrl({ detailKey: null }), { scroll: false });
+    },
+    [resetLocalFinanceState, clearWorkspaceClientState, router, buildFinanceUrl]
+  );
+
   const handleTabChange = (
     nextTab: "bills" | "transactions" | "documents"
   ) => {
@@ -501,16 +540,6 @@ export function FinanceWorkspaceClient({
             signal: controller.signal,
           }
         );
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          clearWorkspaceClientState();
-          setItems([]);
-          setTotalCount(0);
-          setPage(1);
-          setTotalPages(1);
-          setSummary(null);
-          setActiveDetailKey(null);
-          setActiveDetail(null);
-        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: FinanceItemDto[];
@@ -521,6 +550,11 @@ export function FinanceWorkspaceClient({
           code?: string;
           requestId?: string;
         } | null;
+
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
 
         if (!res.ok || !data?.ok) {
           setFetchError({
@@ -563,7 +597,7 @@ export function FinanceWorkspaceClient({
       readWorkspaceCache,
       writeWorkspaceCache,
       invalidateWorkspaceCache,
-      clearWorkspaceClientState,
+      handleAccessOrResourceLoss,
     ]
   );
 
@@ -607,6 +641,14 @@ export function FinanceWorkspaceClient({
         ) {
           return;
         }
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(
+            res.status,
+            data && "code" in data ? data.code : undefined,
+            data?.requestId
+          );
+          return;
+        }
         if (!res.ok || !data || !("finance" in data)) {
           setDrawerError({
             text: messages.finance.loadError,
@@ -628,7 +670,12 @@ export function FinanceWorkspaceClient({
         setDrawerError({ text: messages.finance.loadError, requestId: null });
       }
     },
-    [workspace.id, messages.finance.loadError, applyFinanceDetail]
+    [
+      workspace.id,
+      messages.finance.loadError,
+      applyFinanceDetail,
+      handleAccessOrResourceLoss,
+    ]
   );
 
   // Default to card view on mobile (<768px) only when URL has no explicit ?view=.
@@ -843,10 +890,15 @@ export function FinanceWorkspaceClient({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           finance?: FinanceItemDto;
+          code?: string;
           message?: string;
           requestId?: string;
         } | null;
 
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (!res.ok || !data?.finance) {
           setDrawerError({
             text: data?.message || messages.app.genericError,
@@ -886,11 +938,16 @@ export function FinanceWorkspaceClient({
         const data = (await res.json().catch(() => null)) as
           | ({
               ok?: boolean;
+              code?: string;
               message?: string;
               requestId?: string;
             } & Partial<FinanceDetailDto>)
           | null;
 
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (!res.ok || !data?.finance || !data.receipts) {
           setDrawerError({
             text:
@@ -922,7 +979,10 @@ export function FinanceWorkspaceClient({
       file: File,
       purpose: "invoice" | "receive",
       targetFinanceId: string
-    ): Promise<{ fileId: string } | { error: string; requestId: string | null }> => {
+    ): Promise<
+      | { fileId: string }
+      | { error: string; requestId: string | null; status?: number; code?: string }
+    > => {
       if (!targetFinanceId) {
         return { error: messages.app.genericError, requestId: null };
       }
@@ -971,7 +1031,12 @@ export function FinanceWorkspaceClient({
                 : initRes.status === 422
                   ? messages.items.uploadErrorInvalid
                   : messages.app.genericError;
-        return { error: text, requestId: initData?.requestId ?? null };
+        return {
+          error: text,
+          requestId: initData?.requestId ?? null,
+          status: initRes.status,
+          code: initData?.code,
+        };
       }
 
       if (
@@ -1003,6 +1068,7 @@ export function FinanceWorkspaceClient({
               ? messages.items.uploadErrorOversize
               : messages.app.genericError,
           requestId: null,
+          status: putRes.status,
         };
       }
 
@@ -1032,7 +1098,12 @@ export function FinanceWorkspaceClient({
             : finRes.status === 422
               ? messages.items.uploadErrorInvalid
               : messages.app.genericError;
-        return { error: text, requestId: finData?.requestId ?? null };
+        return {
+          error: text,
+          requestId: finData?.requestId ?? null,
+          status: finRes.status,
+          code: finData?.code,
+        };
       }
 
       return { fileId: finData.file.id };
@@ -1060,6 +1131,14 @@ export function FinanceWorkspaceClient({
         return;
       }
       if ("error" in uploaded) {
+        if (uploaded.status && isWorkspaceAccessLossStatus(uploaded.status)) {
+          handleAccessOrResourceLoss(
+            uploaded.status,
+            uploaded.code,
+            uploaded.requestId
+          );
+          return;
+        }
         setInvoiceError({ text: uploaded.error, requestId: uploaded.requestId });
         return;
       }
@@ -1084,6 +1163,7 @@ export function FinanceWorkspaceClient({
       const patchData = (await patchRes.json().catch(() => null)) as
         | ({
             ok?: boolean;
+            code?: string;
             message?: string;
             requestId?: string;
           } & Partial<FinanceDetailDto>)
@@ -1092,6 +1172,14 @@ export function FinanceWorkspaceClient({
         drawerSessionTokenRef.current !== sessionToken ||
         activeFinanceIdRef.current !== targetFinanceId
       ) {
+        return;
+      }
+      if (isWorkspaceAccessLossStatus(patchRes.status)) {
+        handleAccessOrResourceLoss(
+          patchRes.status,
+          patchData?.code,
+          patchData?.requestId
+        );
         return;
       }
       if (!patchRes.ok || !patchData?.finance || !patchData.receipts) {
@@ -1140,6 +1228,14 @@ export function FinanceWorkspaceClient({
         return;
       }
       if ("error" in uploaded) {
+        if (uploaded.status && isWorkspaceAccessLossStatus(uploaded.status)) {
+          handleAccessOrResourceLoss(
+            uploaded.status,
+            uploaded.code,
+            uploaded.requestId
+          );
+          return;
+        }
         setReceiptError({ text: uploaded.error, requestId: uploaded.requestId });
         return;
       }
@@ -1172,8 +1268,13 @@ export function FinanceWorkspaceClient({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         url?: string;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok || !data?.url) {
         setDrawerError({
           text: messages.app.genericError,
@@ -1229,11 +1330,16 @@ export function FinanceWorkspaceClient({
       const data = (await res.json().catch(() => null)) as
         | ({
             ok?: boolean;
+            code?: string;
             message?: string;
             requestId?: string;
           } & Partial<FinanceDetailDto>)
         | null;
 
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok || !data?.finance || !data.receipts) {
         setReceiptError({
           text: data?.message || messages.app.genericError,
@@ -1289,11 +1395,16 @@ export function FinanceWorkspaceClient({
       const data = (await res.json().catch(() => null)) as
         | ({
             ok?: boolean;
+            code?: string;
             message?: string;
             requestId?: string;
           } & Partial<FinanceDetailDto>)
         | null;
 
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok || !data?.finance || !data.receipts) {
         setReceiptError({
           text: data?.message || messages.app.genericError,
@@ -1482,15 +1593,17 @@ export function FinanceWorkspaceClient({
       </section>
 
       {/* Quota strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-4 py-2.5 text-sm">
-        <span className="font-medium text-[var(--v1-text)]">
-          {messages.finance.quotaLabel}
-        </span>
-        <span className="v1-tabular text-[var(--v1-text-muted)]">
-          {messages.finance.quotaUsedOf} {formatMiB(quota.usedBytes)} /{" "}
-          {formatMiB(quota.limitBytes)} ({quotaPct}%)
-        </span>
-      </div>
+      {!(summary === null && fetchError !== null) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-4 py-2.5 text-sm">
+          <span className="font-medium text-[var(--v1-text)]">
+            {messages.finance.quotaLabel}
+          </span>
+          <span className="v1-tabular text-[var(--v1-text-muted)]">
+            {messages.finance.quotaUsedOf} {formatMiB(quota.usedBytes)} /{" "}
+            {formatMiB(quota.limitBytes)} ({quotaPct}%)
+          </span>
+        </div>
+      )}
 
       {/* Filter toolbar */}
       <div className="space-y-2.5 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3">

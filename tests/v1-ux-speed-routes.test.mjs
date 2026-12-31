@@ -15,7 +15,9 @@ import {
 } from "../src/lib/v1/dal/query.ts";
 import { buildSafeWorkspaceNextPath } from "../src/lib/v1/shell/workspace-page-guard.ts";
 import {
+  buildBillingSubTabUrl,
   DEFAULT_UI_PAGE_SIZE,
+  parseBillingSubTab,
   parseUiPageSize,
 } from "../src/lib/v1/ui/pagination.ts";
 import {
@@ -23,6 +25,7 @@ import {
   buildWorkspaceCacheKey,
   createWorkspaceMemoryCache,
   DEFAULT_CACHE_TTL_MS,
+  isWorkspaceAccessLossStatus,
   MAX_WORKSPACE_CACHE_ENTRIES,
 } from "../src/lib/v1/shell/workspace-cache.ts";
 
@@ -329,4 +332,55 @@ test("pagination defaults use 10/page (max 100) and preload list targets use lim
     assert.equal(target.url.includes("limit=25"), false);
     assert.equal(target.url.includes("limit=50"), false);
   }
+});
+
+test("isWorkspaceAccessLossStatus matches only 401/403/404 (T-059)", () => {
+  assert.equal(isWorkspaceAccessLossStatus(401), true);
+  assert.equal(isWorkspaceAccessLossStatus(403), true);
+  assert.equal(isWorkspaceAccessLossStatus(404), true);
+
+  for (const status of [200, 201, 400, 409, 422, 429, 500, 503]) {
+    assert.equal(isWorkspaceAccessLossStatus(status), false);
+  }
+});
+
+test("parseBillingSubTab and buildBillingSubTabUrl preserve subtab and limit across reloads (T-060)", () => {
+  assert.equal(parseBillingSubTab(undefined), "documents");
+  assert.equal(parseBillingSubTab(null), "documents");
+  assert.equal(parseBillingSubTab(""), "documents");
+  assert.equal(parseBillingSubTab("documents"), "documents");
+  assert.equal(parseBillingSubTab("clients"), "clients");
+  assert.equal(parseBillingSubTab("issuer"), "issuer");
+  assert.equal(parseBillingSubTab("invalid"), "documents");
+
+  const base = "/en/w/ws_1/finance";
+  assert.equal(
+    buildBillingSubTabUrl(base, { subTab: "documents", limit: 10 }),
+    "/en/w/ws_1/finance?tab=documents"
+  );
+  assert.equal(
+    buildBillingSubTabUrl(base, { subTab: "documents", limit: 25 }),
+    "/en/w/ws_1/finance?tab=documents&limit=25"
+  );
+  assert.equal(
+    buildBillingSubTabUrl(base, { subTab: "clients", limit: 10 }),
+    "/en/w/ws_1/finance?tab=documents&subtab=clients"
+  );
+  assert.equal(
+    buildBillingSubTabUrl(base, { subTab: "clients", limit: 25 }),
+    "/en/w/ws_1/finance?tab=documents&subtab=clients&limit=25"
+  );
+  assert.equal(
+    buildBillingSubTabUrl(base, { subTab: "issuer", limit: 25 }),
+    "/en/w/ws_1/finance?tab=documents&subtab=issuer"
+  );
+
+  assert.equal(
+    buildSafeWorkspaceNextPath("en", "ws_1", "finance", {
+      tab: "documents",
+      subtab: "clients",
+      limit: "25",
+    }),
+    "/en/w/ws_1/finance?tab=documents&subtab=clients&limit=25"
+  );
 });

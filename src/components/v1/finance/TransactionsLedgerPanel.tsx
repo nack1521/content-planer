@@ -3,6 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
@@ -168,20 +169,6 @@ export function TransactionsLedgerPanel({
   const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountRef = useRef(false);
 
-  useEffect(() => {
-    if (workspaceClearedEpoch === clearedEpochRef.current) {
-      return;
-    }
-    clearedEpochRef.current = workspaceClearedEpoch;
-    abortRef.current?.abort();
-    setItems([]);
-    setTotal(0);
-    setPage(1);
-    setTotalPages(1);
-    setSummary(null);
-    setDrawerOpen(false);
-    setActiveTx(null);
-  }, [workspaceClearedEpoch]);
   const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
 
   const getIdempotencyManager = useCallback((): IdempotencyKeyManager => {
@@ -190,6 +177,49 @@ export function TransactionsLedgerPanel({
     }
     return idempotencyRef.current;
   }, []);
+
+  const resetLocalTransactionsState = useCallback(() => {
+    abortRef.current?.abort();
+    const blank = buildTxBaseline(null);
+    setItems([]);
+    setTotal(0);
+    setPage(1);
+    setTotalPages(1);
+    setSummary(null);
+    setDrawerOpen(false);
+    setActiveTx(null);
+    setBaseline(blank);
+    setForm(blank);
+    setVoidReason("");
+    setDrawerError(null);
+    idempotencyRef.current?.clearAll();
+  }, []);
+
+  const handleAccessOrResourceLoss = useCallback(
+    (status: number, code?: string, requestId?: string | null) => {
+      resetLocalTransactionsState();
+      clearWorkspaceClientState();
+      setFetchError({
+        code:
+          code ??
+          (status === 401
+            ? "UNAUTHORIZED"
+            : status === 403
+              ? "FORBIDDEN"
+              : "NOT_FOUND"),
+        requestId: requestId ?? "-",
+      });
+    },
+    [resetLocalTransactionsState, clearWorkspaceClientState]
+  );
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    resetLocalTransactionsState();
+  }, [workspaceClearedEpoch, resetLocalTransactionsState]);
 
   const fromDateId = useId();
   const toDateId = useId();
@@ -283,20 +313,19 @@ export function TransactionsLedgerPanel({
             signal: controller.signal,
           }
         );
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          clearWorkspaceClientState();
-          setItems([]);
-          setTotal(0);
-          setPage(1);
-          setTotalPages(1);
-          setSummary(null);
-          setDrawerOpen(false);
-          setActiveTx(null);
-        }
         const data = (await res.json().catch(() => null)) as
           | ({ ok: true } & TransactionListResult)
           | { ok?: false; code?: string; requestId?: string }
           | null;
+
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(
+            res.status,
+            data && "code" in data ? data.code : undefined,
+            data && "requestId" in data ? data.requestId : null
+          );
+          return;
+        }
 
         if (!res.ok || !data || !("items" in data)) {
           setFetchError({
@@ -319,7 +348,7 @@ export function TransactionsLedgerPanel({
         setLoading(false);
       }
     },
-    [workspace.id, page, pageSize, buildQueryParams, clearWorkspaceClientState]
+    [workspace.id, page, pageSize, buildQueryParams, handleAccessOrResourceLoss]
   );
 
   useEffect(() => {
@@ -396,6 +425,14 @@ export function TransactionsLedgerPanel({
           }),
         }
       );
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        const errData = (await res.json().catch(() => null)) as {
+          code?: string;
+          requestId?: string;
+        } | null;
+        handleAccessOrResourceLoss(res.status, errData?.code, errData?.requestId);
+        return;
+      }
       if (res.ok) {
         await fetchTransactions({ silent: true });
       }
@@ -459,8 +496,13 @@ export function TransactionsLedgerPanel({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           transaction?: TransactionDto;
+          code?: string;
           requestId?: string;
         } | null;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (!res.ok || !data?.transaction) {
           setDrawerError({
             text: messages.app.genericError,
@@ -529,8 +571,13 @@ export function TransactionsLedgerPanel({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         transaction?: TransactionDto;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok || !data?.transaction) {
         setDrawerError({
           text:
@@ -583,8 +630,13 @@ export function TransactionsLedgerPanel({
       );
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok) {
         setDrawerError({
           text:
@@ -625,6 +677,14 @@ export function TransactionsLedgerPanel({
           | ({ ok: true } & TransactionListResult)
           | { ok?: false; code?: string; requestId?: string }
           | null;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(
+            res.status,
+            data && "code" in data ? data.code : undefined,
+            data && "requestId" in data ? data.requestId : null
+          );
+          return;
+        }
         if (!res.ok || !data || !("items" in data) || !Array.isArray(data.items)) {
           setExportNotice({
             kind: "error",

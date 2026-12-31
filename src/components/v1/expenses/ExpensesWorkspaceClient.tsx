@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
@@ -280,20 +281,6 @@ export function ExpensesWorkspaceClient({
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
 
-  useEffect(() => {
-    if (workspaceClearedEpoch === clearedEpochRef.current) {
-      return;
-    }
-    clearedEpochRef.current = workspaceClearedEpoch;
-    abortRef.current?.abort();
-    setItems([]);
-    setTotalCount(0);
-    setPage(1);
-    setTotalPages(1);
-    setActiveDetailKey(null);
-    setActiveDetail(null);
-    setSignedSlipUrl(null);
-  }, [workspaceClearedEpoch]);
   const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
 
   const getIdempotencyManager = useCallback((): IdempotencyKeyManager => {
@@ -302,6 +289,35 @@ export function ExpensesWorkspaceClient({
     }
     return idempotencyRef.current;
   }, []);
+
+  const resetLocalExpensesState = useCallback(() => {
+    abortRef.current?.abort();
+    const blank = buildExpenseBaseline(null);
+    setItems([]);
+    setTotalCount(0);
+    setPage(1);
+    setTotalPages(1);
+    setActiveDetailKey(null);
+    setActiveDetail(null);
+    setSignedSlipUrl(null);
+    setSlots([]);
+    setBaseline(blank);
+    setForm(blank);
+    setDecisionComment("");
+    setVoidReason("");
+    setPendingFirstSlipId(null);
+    setDrawerError(null);
+    setUploadError(null);
+    idempotencyRef.current?.clearAll();
+  }, []);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    resetLocalExpensesState();
+  }, [workspaceClearedEpoch, resetLocalExpensesState]);
 
   const categoryInputId = useId();
   const contentInputId = useId();
@@ -389,6 +405,27 @@ export function ExpensesWorkspaceClient({
     ]
   );
 
+  const handleAccessOrResourceLoss = useCallback(
+    (status: number, code?: string, requestId?: string | null) => {
+      resetLocalExpensesState();
+      clearWorkspaceClientState();
+      setFetchError({
+        code:
+          code ??
+          (status === 401
+            ? "UNAUTHORIZED"
+            : status === 403
+              ? "FORBIDDEN"
+              : "NOT_FOUND"),
+        requestId: requestId ?? "-",
+      });
+      // Keep lastSyncedDetailRef unchanged so urlDetailParam effect does not re-open
+      // the drawer before router.replace strips ?detail= from searchParams.
+      router.replace(buildExpensesUrl({ detailKey: null }), { scroll: false });
+    },
+    [resetLocalExpensesState, clearWorkspaceClientState, router, buildExpensesUrl]
+  );
+
   const fetchExpenses = useCallback(
     async (opts?: {
       targetPage?: number;
@@ -447,16 +484,6 @@ export function ExpensesWorkspaceClient({
             signal: controller.signal,
           }
         );
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          clearWorkspaceClientState();
-          setItems([]);
-          setTotalCount(0);
-          setPage(1);
-          setTotalPages(1);
-          setActiveDetailKey(null);
-          setActiveDetail(null);
-          setSignedSlipUrl(null);
-        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: ExpenseDto[];
@@ -466,6 +493,11 @@ export function ExpensesWorkspaceClient({
           code?: string;
           requestId?: string;
         } | null;
+
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
 
         if (!res.ok || !data?.ok) {
           setFetchError({
@@ -504,7 +536,7 @@ export function ExpensesWorkspaceClient({
       readWorkspaceCache,
       writeWorkspaceCache,
       invalidateWorkspaceCache,
-      clearWorkspaceClientState,
+      handleAccessOrResourceLoss,
     ]
   );
 
@@ -523,7 +555,13 @@ export function ExpensesWorkspaceClient({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           url?: string;
+          code?: string;
+          requestId?: string;
         } | null;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (res.ok && data?.url) {
           setSignedSlipUrl(data.url);
         } else {
@@ -535,7 +573,7 @@ export function ExpensesWorkspaceClient({
         setLoadingSlip(false);
       }
     },
-    [workspace.id]
+    [workspace.id, handleAccessOrResourceLoss]
   );
 
   const applyExpenseDetail = useCallback(
@@ -573,6 +611,14 @@ export function ExpensesWorkspaceClient({
           | { ok?: false; code?: string; requestId?: string }
           | null;
 
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(
+            res.status,
+            data && "code" in data ? data.code : undefined,
+            data?.requestId
+          );
+          return;
+        }
         if (!res.ok || !data || !("expense" in data)) {
           setDrawerError({
             text: messages.expenses.loadError,
@@ -595,7 +641,12 @@ export function ExpensesWorkspaceClient({
         setDrawerError({ text: messages.expenses.loadError, requestId: null });
       }
     },
-    [workspace.id, messages.expenses.loadError, applyExpenseDetail]
+    [
+      workspace.id,
+      messages.expenses.loadError,
+      applyExpenseDetail,
+      handleAccessOrResourceLoss,
+    ]
   );
 
   useEffect(() => {
@@ -615,8 +666,15 @@ export function ExpensesWorkspaceClient({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           url?: string;
+          code?: string;
+          requestId?: string;
         } | null;
-        if (!cancelled && res.ok && data?.url) {
+        if (cancelled) return;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
+        if (res.ok && data?.url) {
           setSignedSlipUrl(data.url);
         }
       } catch {
@@ -626,7 +684,7 @@ export function ExpensesWorkspaceClient({
     return () => {
       cancelled = true;
     };
-  }, [initialDeepLinkDetail, workspace.id]);
+  }, [initialDeepLinkDetail, workspace.id, handleAccessOrResourceLoss]);
 
   // Default to card view on mobile (<768px) only when URL has no explicit ?view=.
   useEffect(() => {
@@ -847,6 +905,10 @@ export function ExpensesWorkspaceClient({
         requestId?: string;
       } | null;
 
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok || !data?.ok) {
         setSlotsFeedback({
           kind: "error",
@@ -934,6 +996,10 @@ export function ExpensesWorkspaceClient({
           requestId?: string;
         } | null;
 
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (!res.ok || !data?.expense) {
           setDrawerError({
             text: mapServerError(res.status, data?.code, data?.message),
@@ -982,6 +1048,10 @@ export function ExpensesWorkspaceClient({
             } & Partial<ExpenseDetailDto>)
           | null;
 
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (!res.ok || !data?.expense || !data.currentRevisionSlots || !data.approvals || !data.eligibleSlotsForCurrentUser) {
           setDrawerError({
             text: mapServerError(res.status, data?.code, data?.message),
@@ -1055,6 +1125,14 @@ export function ExpensesWorkspaceClient({
           requestId?: string;
         } | null;
 
+        if (isWorkspaceAccessLossStatus(initRes.status)) {
+          handleAccessOrResourceLoss(
+            initRes.status,
+            initData?.code,
+            initData?.requestId
+          );
+          return;
+        }
         if (!initRes.ok || !initData?.file?.id || !initData.uploadUrl) {
           const text =
             initData?.code === "QUOTA_EXCEEDED"
@@ -1088,6 +1166,10 @@ export function ExpensesWorkspaceClient({
           },
           body: file,
         });
+        if (isWorkspaceAccessLossStatus(putRes.status)) {
+          handleAccessOrResourceLoss(putRes.status);
+          return;
+        }
         if (!putRes.ok) {
           setUploadError({
             text:
@@ -1118,6 +1200,14 @@ export function ExpensesWorkspaceClient({
           requestId?: string;
         } | null;
 
+        if (isWorkspaceAccessLossStatus(finRes.status)) {
+          handleAccessOrResourceLoss(
+            finRes.status,
+            finData?.code,
+            finData?.requestId
+          );
+          return;
+        }
         if (!finRes.ok || !finData?.file) {
           const text =
             finData?.code === "DUPLICATE_SLIP"
@@ -1162,6 +1252,14 @@ export function ExpensesWorkspaceClient({
             } & Partial<ExpenseDetailDto>)
           | null;
 
+        if (isWorkspaceAccessLossStatus(patchRes.status)) {
+          handleAccessOrResourceLoss(
+            patchRes.status,
+            patchData?.code,
+            patchData?.requestId
+          );
+          return;
+        }
         if (
           !patchRes.ok ||
           !patchData?.expense ||
@@ -1211,6 +1309,7 @@ export function ExpensesWorkspaceClient({
       mapServerError,
       applyExpenseDetail,
       fetchExpenses,
+      handleAccessOrResourceLoss,
     ]
   );
 
@@ -1250,6 +1349,16 @@ export function ExpensesWorkspaceClient({
             requestId?: string;
           } & Partial<ExpenseDetailDto>)
         | null;
+
+      const isSlotRuleForbidden =
+        res.status === 403 &&
+        endpoint === "approve" &&
+        typeof data?.message === "string" &&
+        /(requester|slot|approver)/i.test(data.message);
+      if (isWorkspaceAccessLossStatus(res.status) && !isSlotRuleForbidden) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
 
       if (
         !res.ok ||

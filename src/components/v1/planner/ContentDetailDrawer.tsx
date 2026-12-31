@@ -5,6 +5,7 @@ import {
   useV1Shell,
   type V1ContentDraft,
 } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1DrawerSkeleton } from "@/components/v1/ui/V1Skeleton";
@@ -54,6 +55,7 @@ export interface ContentDetailDrawerProps {
   onToggleFavourite?: (contentId: string) => Promise<void>;
   onClose: () => void;
   onSaved: (saved: ContentItemDto, mode: "created" | "updated" | "duplicated" | "archived") => void;
+  onAccessDenied?: (code?: string, requestId?: string | null) => void;
   returnFocusToRef?: React.RefObject<HTMLElement | null>;
 }
 
@@ -140,6 +142,7 @@ export function ContentDetailDrawer({
   onToggleFavourite,
   onClose,
   onSaved,
+  onAccessDenied,
   returnFocusToRef,
 }: ContentDetailDrawerProps) {
   const {
@@ -237,9 +240,13 @@ export function ContentDetailDrawer({
   const [itemsError, setItemsError] = useState<string | null>(null);
   const clearedEpochRef = useRef(workspaceClearedEpoch);
   const onCloseRef = useRef(onClose);
+  const onAccessDeniedRef = useRef(onAccessDenied);
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+  useEffect(() => {
+    onAccessDeniedRef.current = onAccessDenied;
+  }, [onAccessDenied]);
 
   useEffect(() => {
     if (workspaceClearedEpoch === clearedEpochRef.current) {
@@ -248,6 +255,7 @@ export function ContentDetailDrawer({
     clearedEpochRef.current = workspaceClearedEpoch;
     setDetailData(null);
     setReviewState(null);
+    setLinkedItemsState(null);
     setItemCandidates([]);
     if (open) {
       onCloseRef.current();
@@ -372,20 +380,35 @@ export function ContentDetailDrawer({
             signal: controller.signal,
           }
         );
-        if (!cancelled && res.ok) {
-          const data = (await res.json()) as ContentReviewStateDto & {
-            ok?: boolean;
-          };
-          setReviewState({
-            contentId: data.contentId,
-            currentContentVersion: data.currentContentVersion,
-            latestRevision: data.latestRevision,
-            isApprovedForCurrentVersion: Boolean(
-              data.isApprovedForCurrentVersion
-            ),
-            hasStaleApproval: Boolean(data.hasStaleApproval),
-            submissions: data.submissions ?? [],
-          });
+        if (!cancelled) {
+          if (isWorkspaceAccessLossStatus(res.status)) {
+            const errData = (await res.json().catch(() => null)) as {
+              code?: string;
+              requestId?: string;
+            } | null;
+            clearWorkspaceClientState();
+            setDetailData(null);
+            setReviewState(null);
+            setLinkedItemsState(null);
+            onAccessDeniedRef.current?.(errData?.code, errData?.requestId);
+            onCloseRef.current();
+            return;
+          }
+          if (res.ok) {
+            const data = (await res.json()) as ContentReviewStateDto & {
+              ok?: boolean;
+            };
+            setReviewState({
+              contentId: data.contentId,
+              currentContentVersion: data.currentContentVersion,
+              latestRevision: data.latestRevision,
+              isApprovedForCurrentVersion: Boolean(
+                data.isApprovedForCurrentVersion
+              ),
+              hasStaleApproval: Boolean(data.hasStaleApproval),
+              submissions: data.submissions ?? [],
+            });
+          }
         }
       } catch {
         // Ignore abort/network errors
@@ -403,11 +426,26 @@ export function ContentDetailDrawer({
             signal: controller.signal,
           }
         );
-        if (!cancelled && res.ok) {
-          const data = (await res.json()) as {
-            items?: ContentLinkedItemDto[];
-          };
-          setLinkedItemsState({ contentId, items: data.items ?? [] });
+        if (!cancelled) {
+          if (isWorkspaceAccessLossStatus(res.status)) {
+            const errData = (await res.json().catch(() => null)) as {
+              code?: string;
+              requestId?: string;
+            } | null;
+            clearWorkspaceClientState();
+            setDetailData(null);
+            setReviewState(null);
+            setLinkedItemsState(null);
+            onAccessDeniedRef.current?.(errData?.code, errData?.requestId);
+            onCloseRef.current();
+            return;
+          }
+          if (res.ok) {
+            const data = (await res.json()) as {
+              items?: ContentLinkedItemDto[];
+            };
+            setLinkedItemsState({ contentId, items: data.items ?? [] });
+          }
         }
       } catch {
         // Ignore abort/network errors
@@ -417,7 +455,7 @@ export function ContentDetailDrawer({
       cancelled = true;
       controller.abort();
     };
-  }, [open, item, itemsModuleEnabled, workspace.id]);
+  }, [open, item, itemsModuleEnabled, workspace.id, clearWorkspaceClientState]);
 
   // Search available items when staff uses Linked Items tab.
   useEffect(() => {
@@ -440,6 +478,20 @@ export function ContentDetailDrawer({
             signal: controller.signal,
           }
         );
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          const errData = (await res.json().catch(() => null)) as {
+            code?: string;
+            requestId?: string;
+          } | null;
+          clearWorkspaceClientState();
+          setItemCandidates([]);
+          setDetailData(null);
+          setReviewState(null);
+          setLinkedItemsState(null);
+          onAccessDeniedRef.current?.(errData?.code, errData?.requestId);
+          onCloseRef.current();
+          return;
+        }
         if (res.ok) {
           const data = (await res.json()) as { items?: ScopedItemDto[] };
           setItemCandidates(data.items ?? []);
@@ -452,7 +504,16 @@ export function ContentDetailDrawer({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, item, canStaffWrite, itemsModuleEnabled, tab, itemSearchQuery, workspace.id]);
+  }, [
+    open,
+    item,
+    canStaffWrite,
+    itemsModuleEnabled,
+    tab,
+    itemSearchQuery,
+    workspace.id,
+    clearWorkspaceClientState,
+  ]);
 
   const effectiveItem =
     detailData && item && detailData.item.id === item.id ? detailData.item : item;
@@ -634,8 +695,24 @@ export function ContentDetailDrawer({
         ok?: boolean;
         item?: ContentItemDto;
         code?: string;
+        message?: string;
         requestId?: string;
       } | null;
+
+      const isKolFieldForbidden =
+        res.status === 403 &&
+        role === "kol" &&
+        typeof data?.message === "string" &&
+        data.message.includes("KOL cannot");
+      if (isWorkspaceAccessLossStatus(res.status) && !isKolFieldForbidden) {
+        clearWorkspaceClientState();
+        setDetailData(null);
+        setReviewState(null);
+        setLinkedItemsState(null);
+        onAccessDeniedRef.current?.(data?.code, data?.requestId);
+        onCloseRef.current();
+        return;
+      }
 
       if (!res.ok || !data?.item) {
         const msg =
@@ -685,8 +762,18 @@ export function ContentDetailDrawer({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         item?: ContentItemDto;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        clearWorkspaceClientState();
+        setDetailData(null);
+        setReviewState(null);
+        setLinkedItemsState(null);
+        onAccessDeniedRef.current?.(data?.code, data?.requestId);
+        onCloseRef.current();
+        return;
+      }
       if (!res.ok || !data?.item) {
         setErrorBanner({
           text: messages.app.genericError,
@@ -726,8 +813,18 @@ export function ContentDetailDrawer({
       );
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        clearWorkspaceClientState();
+        setDetailData(null);
+        setReviewState(null);
+        setLinkedItemsState(null);
+        onAccessDeniedRef.current?.(data?.code, data?.requestId);
+        onCloseRef.current();
+        return;
+      }
       if (!res.ok) {
         setErrorBanner({
           text:
@@ -772,6 +869,19 @@ export function ContentDetailDrawer({
           }),
         }
       );
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        const errData = (await res.json().catch(() => null)) as {
+          code?: string;
+          requestId?: string;
+        } | null;
+        clearWorkspaceClientState();
+        setDetailData(null);
+        setReviewState(null);
+        setLinkedItemsState(null);
+        onAccessDeniedRef.current?.(errData?.code, errData?.requestId);
+        onCloseRef.current();
+        return;
+      }
       if (!res.ok) {
         setReviewMessage({
           kind: "error",
@@ -827,6 +937,19 @@ export function ContentDetailDrawer({
           }),
         }
       );
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        const errData = (await res.json().catch(() => null)) as {
+          code?: string;
+          requestId?: string;
+        } | null;
+        clearWorkspaceClientState();
+        setDetailData(null);
+        setReviewState(null);
+        setLinkedItemsState(null);
+        onAccessDeniedRef.current?.(errData?.code, errData?.requestId);
+        onCloseRef.current();
+        return;
+      }
       if (!res.ok) {
         setReviewMessage({
           kind: res.status === 409 ? "info" : "error",
@@ -876,7 +999,18 @@ export function ContentDetailDrawer({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         items?: ContentLinkedItemDto[];
+        code?: string;
+        requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        clearWorkspaceClientState();
+        setDetailData(null);
+        setReviewState(null);
+        setLinkedItemsState(null);
+        onAccessDeniedRef.current?.(data?.code, data?.requestId);
+        onCloseRef.current();
+        return;
+      }
       if (!res.ok || !data?.items) {
         setItemsError(messages.app.genericError);
         return;
@@ -908,7 +1042,18 @@ export function ContentDetailDrawer({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         items?: ContentLinkedItemDto[];
+        code?: string;
+        requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        clearWorkspaceClientState();
+        setDetailData(null);
+        setReviewState(null);
+        setLinkedItemsState(null);
+        onAccessDeniedRef.current?.(data?.code, data?.requestId);
+        onCloseRef.current();
+        return;
+      }
       if (!res.ok || !data?.items) {
         setItemsError(messages.app.genericError);
         return;

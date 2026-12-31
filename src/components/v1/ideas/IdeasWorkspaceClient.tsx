@@ -4,6 +4,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
@@ -176,9 +177,10 @@ export function IdeasWorkspaceClient({
           page?: number;
           totalPages?: number;
         } | null;
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
+        if (isWorkspaceAccessLossStatus(res.status)) {
           clearWorkspaceClientState();
           clearLocalLists();
+          setErrorBanner(messages.app.genericError);
           return;
         }
         if (res.ok && data?.ok) {
@@ -200,6 +202,7 @@ export function IdeasWorkspaceClient({
       writeWorkspaceCache,
       clearWorkspaceClientState,
       clearLocalLists,
+      messages.app.genericError,
     ]
   );
 
@@ -242,9 +245,10 @@ export function IdeasWorkspaceClient({
           `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/references?${qs}`,
           { method: "GET", cache: "no-store", credentials: "same-origin" }
         );
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
+        if (isWorkspaceAccessLossStatus(res.status)) {
           clearWorkspaceClientState();
           clearLocalLists();
+          setErrorBanner(messages.app.genericError);
           return;
         }
         const data = (await res.json().catch(() => null)) as {
@@ -273,6 +277,7 @@ export function IdeasWorkspaceClient({
       writeWorkspaceCache,
       clearWorkspaceClientState,
       clearLocalLists,
+      messages.app.genericError,
     ]
   );
 
@@ -330,6 +335,12 @@ export function IdeasWorkspaceClient({
           body: JSON.stringify({ title: trimmed, status: "idea" }),
         }
       );
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        clearWorkspaceClientState();
+        clearLocalLists();
+        setErrorBanner(messages.app.genericError);
+        return;
+      }
       if (res.ok) {
         setQuickTitle("");
         invalidateWorkspaceCache("ideas:");
@@ -390,6 +401,12 @@ export function IdeasWorkspaceClient({
           notes: refNotes.trim() || null,
         }),
       });
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        clearWorkspaceClientState();
+        clearLocalLists();
+        setErrorBanner(messages.app.genericError);
+        return;
+      }
       if (!res.ok) {
         setErrorBanner(messages.app.genericError);
         return;
@@ -415,6 +432,12 @@ export function IdeasWorkspaceClient({
           body: JSON.stringify({ expectedVersion: editingRef.version }),
         }
       );
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        clearWorkspaceClientState();
+        clearLocalLists();
+        setErrorBanner(messages.app.genericError);
+        return;
+      }
       if (res.ok) {
         setRefDrawerOpen(false);
         invalidateWorkspaceCache("references:");

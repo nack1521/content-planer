@@ -2,6 +2,7 @@
 
 import { useId, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
 import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
 
@@ -26,7 +27,7 @@ export function StakeholderQuickSelect({
   onChange,
   onStakeholderCreated,
 }: StakeholderQuickSelectProps) {
-  const { messages, workspace } = useV1Shell();
+  const { messages, workspace, clearWorkspaceClientState } = useV1Shell();
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickName, setQuickName] = useState("");
   const [quickRole, setQuickRole] = useState("");
@@ -72,6 +73,12 @@ export function StakeholderQuickSelect({
         stakeholder?: StakeholderDto;
         code?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        clearWorkspaceClientState();
+        setQuickOpen(false);
+        setErrorText(messages.app.genericError);
+        return;
+      }
       if (!res.ok || !data?.stakeholder) {
         setErrorText(
           res.status === 409

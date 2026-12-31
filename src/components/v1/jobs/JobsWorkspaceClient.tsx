@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
@@ -294,19 +295,28 @@ export function JobsWorkspaceClient({
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
 
-  useEffect(() => {
-    if (workspaceClearedEpoch === clearedEpochRef.current) {
-      return;
-    }
-    clearedEpochRef.current = workspaceClearedEpoch;
+  const resetLocalJobsState = useCallback(() => {
     abortRef.current?.abort();
+    const blank = buildJobBaseline(null, canSeeBudgetAndPrivate);
     setItems([]);
     setTotalCount(0);
     setPage(1);
     setTotalPages(1);
     setActiveDetailKey(null);
     setDetailData(null);
-  }, [workspaceClearedEpoch]);
+    setBaseline(blank);
+    setForm(blank);
+    setDrawerError(null);
+    setStageError(null);
+  }, [canSeeBudgetAndPrivate]);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    resetLocalJobsState();
+  }, [workspaceClearedEpoch, resetLocalJobsState]);
 
   const titleInputId = useId();
   const brandInputId = useId();
@@ -410,6 +420,27 @@ export function JobsWorkspaceClient({
     ]
   );
 
+  const handleAccessOrResourceLoss = useCallback(
+    (status: number, code?: string, requestId?: string | null) => {
+      resetLocalJobsState();
+      clearWorkspaceClientState();
+      setFetchError({
+        code:
+          code ??
+          (status === 401
+            ? "UNAUTHORIZED"
+            : status === 403
+              ? "FORBIDDEN"
+              : "NOT_FOUND"),
+        requestId: requestId ?? "-",
+      });
+      // Keep lastSyncedDetailRef unchanged so urlDetailParam effect does not re-open
+      // the drawer before router.replace strips ?detail= from searchParams.
+      router.replace(buildJobsUrl({ detailKey: null }), { scroll: false });
+    },
+    [resetLocalJobsState, clearWorkspaceClientState, router, buildJobsUrl]
+  );
+
   const fetchJobs = useCallback(
     async (opts?: {
       targetPage?: number;
@@ -463,15 +494,6 @@ export function JobsWorkspaceClient({
             signal: controller.signal,
           }
         );
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
-          clearWorkspaceClientState();
-          setItems([]);
-          setTotalCount(0);
-          setPage(1);
-          setTotalPages(1);
-          setActiveDetailKey(null);
-          setDetailData(null);
-        }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: RoleScopedJobDto[];
@@ -481,6 +503,11 @@ export function JobsWorkspaceClient({
           code?: string;
           requestId?: string;
         } | null;
+
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
 
         if (!res.ok || !data?.ok) {
           setFetchError({
@@ -515,7 +542,7 @@ export function JobsWorkspaceClient({
       readWorkspaceCache,
       writeWorkspaceCache,
       invalidateWorkspaceCache,
-      clearWorkspaceClientState,
+      handleAccessOrResourceLoss,
     ]
   );
 
@@ -533,8 +560,12 @@ export function JobsWorkspaceClient({
           }
         );
         const data = (await res.json().catch(() => null)) as
-          | ({ ok?: boolean; requestId?: string } & Partial<JobDetailDto>)
+          | ({ ok?: boolean; code?: string; requestId?: string } & Partial<JobDetailDto>)
           | null;
+        if (isWorkspaceAccessLossStatus(res.status)) {
+          handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+          return;
+        }
         if (!res.ok || !data?.job) {
           setDrawerError({
             text: messages.jobs.loadError,
@@ -561,7 +592,12 @@ export function JobsWorkspaceClient({
         setLoadingDetail(false);
       }
     },
-    [workspace.id, messages.jobs.loadError, canSeeBudgetAndPrivate]
+    [
+      workspace.id,
+      messages.jobs.loadError,
+      canSeeBudgetAndPrivate,
+      handleAccessOrResourceLoss,
+    ]
   );
 
   // Default to card view on mobile viewports (<768px) when URL has no explicit ?view=.
@@ -745,8 +781,14 @@ export function JobsWorkspaceClient({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         job?: RoleScopedJobDto;
+        code?: string;
         requestId?: string;
       } | null;
+
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
 
       if (!res.ok || !data?.job) {
         setDrawerError({
@@ -814,8 +856,14 @@ export function JobsWorkspaceClient({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         job?: RoleScopedJobDto;
+        code?: string;
         requestId?: string;
       } | null;
+
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
 
       if (!res.ok || !data?.job) {
         const errText =
@@ -869,8 +917,13 @@ export function JobsWorkspaceClient({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         job?: RoleScopedJobDto;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok || !data?.job) {
         setDrawerError({
           text: messages.app.genericError,
@@ -903,8 +956,13 @@ export function JobsWorkspaceClient({
       );
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok) {
         setDrawerError({
           text:
@@ -944,7 +1002,13 @@ export function JobsWorkspaceClient({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         job?: RoleScopedJobDto;
+        code?: string;
+        requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok || !data?.job) {
         setStageError(messages.app.genericError);
         return;
@@ -981,8 +1045,13 @@ export function JobsWorkspaceClient({
       );
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok) {
         setDrawerError({
           text:
@@ -1019,8 +1088,13 @@ export function JobsWorkspaceClient({
       );
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok) {
         setDrawerError({
           text:
@@ -1065,8 +1139,13 @@ export function JobsWorkspaceClient({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         items?: ContentItemDto[];
+        code?: string;
         requestId?: string;
       } | null;
+      if (isWorkspaceAccessLossStatus(res.status)) {
+        handleAccessOrResourceLoss(res.status, data?.code, data?.requestId);
+        return;
+      }
       if (!res.ok) {
         setDrawerError({
           text: messages.app.genericError,

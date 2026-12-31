@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import {
   MODULE_KEYS,
   TEMPLATE_AUDIENCES,
@@ -61,7 +62,9 @@ export function SettingsClient({
     setTheme,
     switchLocale,
     setSidebarCollapsed,
+    clearWorkspaceClientState,
     clearAllClientSessionState,
+    workspaceClearedEpoch,
   } = useV1Shell();
 
   const isOwner = role === "owner";
@@ -152,6 +155,35 @@ export function SettingsClient({
     kind: "success" | "error";
     text: string;
   } | null>(null);
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    setPillars([]);
+    setTemplates([]);
+    setMembers([]);
+    setPendingInvites([]);
+    setStakeholders([]);
+    setEditingStkId(null);
+  }, [workspaceClearedEpoch]);
+
+  const handleWorkspaceAccessLoss = (status: number): boolean => {
+    if (!isWorkspaceAccessLossStatus(status)) {
+      return false;
+    }
+    clearWorkspaceClientState();
+    setPillars([]);
+    setTemplates([]);
+    setMembers([]);
+    setPendingInvites([]);
+    setStakeholders([]);
+    setEditingStkId(null);
+    setFeedback({ kind: "error", text: messages.settings.saveError });
+    return true;
+  };
 
   const toggleDefaultPlatform = (pl: V1Platform) => {
     setDefaultPlatforms((prev) =>
@@ -218,6 +250,7 @@ export function SettingsClient({
         workspace?: { version: number; name: string };
         modules?: Record<ModuleKey, boolean>;
       } | null;
+      if (handleWorkspaceAccessLoss(res.status)) return;
       if (res.ok && data?.workspace) {
         setWsVersion(data.workspace.version);
         if (data.modules) setWsModules(data.modules);
@@ -252,6 +285,7 @@ export function SettingsClient({
       ok?: boolean;
       pillar?: ContentPillarDto;
     } | null;
+    if (handleWorkspaceAccessLoss(res.status)) return;
     if (res.ok && data?.pillar) {
       setPillars((prev) => [...prev, data.pillar!]);
       setPillarTh("");
@@ -273,6 +307,7 @@ export function SettingsClient({
         body: JSON.stringify({ expectedVersion: p.version }),
       }
     );
+    if (handleWorkspaceAccessLoss(res.status)) return;
     if (res.ok) {
       setPillars((prev) => prev.filter((item) => item.id !== p.id));
     }
@@ -302,6 +337,7 @@ export function SettingsClient({
       ok?: boolean;
       template?: TemplateDto;
     } | null;
+    if (handleWorkspaceAccessLoss(res.status)) return;
     if (res.ok && data?.template) {
       setTemplates((prev) => [...prev, data.template!]);
       setTplName("");
@@ -323,6 +359,7 @@ export function SettingsClient({
         body: JSON.stringify({ expectedVersion: t.version }),
       }
     );
+    if (handleWorkspaceAccessLoss(res.status)) return;
     if (res.ok) {
       setTemplates((prev) => prev.filter((item) => item.id !== t.id));
     }
@@ -348,6 +385,7 @@ export function SettingsClient({
       ok?: boolean;
       invite?: PendingInviteItemDto;
     } | null;
+    if (handleWorkspaceAccessLoss(res.status)) return;
     if (res.ok && data?.invite) {
       setPendingInvites((prev) => [data.invite!, ...prev]);
       setInviteEmail("");
@@ -365,6 +403,7 @@ export function SettingsClient({
         credentials: "same-origin",
       }
     );
+    if (handleWorkspaceAccessLoss(res.status)) return;
     if (res.ok) {
       setPendingInvites((prev) => prev.filter((i) => i.id !== inviteId));
     }
@@ -383,6 +422,7 @@ export function SettingsClient({
         body: JSON.stringify({ role: nextRole, expectedVersion: member.version }),
       }
     );
+    if (handleWorkspaceAccessLoss(res.status)) return;
     if (res.ok) {
       setMembers((prev) =>
         prev.map((m) =>
@@ -406,6 +446,7 @@ export function SettingsClient({
         credentials: "same-origin",
       }
     );
+    if (handleWorkspaceAccessLoss(res.status)) return;
     if (res.ok) {
       setMembers((prev) => prev.filter((m) => m.userId !== member.userId));
     }
@@ -426,6 +467,7 @@ export function SettingsClient({
         }),
       }
     );
+    if (handleWorkspaceAccessLoss(res.status)) return;
     if (res.ok) {
       setFeedback({ kind: "success", text: messages.settings.saveSuccess });
       router.refresh();
@@ -465,6 +507,13 @@ export function SettingsClient({
         ok?: boolean;
         stakeholder?: StakeholderDto;
       } | null;
+      if (handleWorkspaceAccessLoss(res.status)) {
+        setStakeholderFeedback({
+          kind: "error",
+          text: messages.settings.saveError,
+        });
+        return;
+      }
       if (res.ok && data?.stakeholder) {
         const created = data.stakeholder;
         idemManager.clear("settings:stakeholder:create");
@@ -522,6 +571,13 @@ export function SettingsClient({
         ok?: boolean;
         stakeholder?: StakeholderDto;
       } | null;
+      if (handleWorkspaceAccessLoss(res.status)) {
+        setStakeholderFeedback({
+          kind: "error",
+          text: messages.settings.saveError,
+        });
+        return;
+      }
       if (res.ok && data?.stakeholder) {
         setStakeholders((prev) =>
           prev.map((item) =>
@@ -570,6 +626,13 @@ export function SettingsClient({
         ok?: boolean;
         stakeholder?: StakeholderDto;
       } | null;
+      if (handleWorkspaceAccessLoss(res.status)) {
+        setStakeholderFeedback({
+          kind: "error",
+          text: messages.settings.saveError,
+        });
+        return;
+      }
       if (res.ok && data?.stakeholder) {
         setStakeholders((prev) =>
           prev.map((item) =>
@@ -617,6 +680,13 @@ export function SettingsClient({
         ok?: boolean;
         stakeholder?: StakeholderDto;
       } | null;
+      if (handleWorkspaceAccessLoss(res.status)) {
+        setStakeholderFeedback({
+          kind: "error",
+          text: messages.settings.saveError,
+        });
+        return;
+      }
       if (res.ok && data?.stakeholder) {
         setStakeholders((prev) =>
           prev.map((item) =>
