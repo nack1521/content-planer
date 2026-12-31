@@ -252,6 +252,8 @@ export interface BillingInstallmentDto {
   financeId: string | null;
   financeReceiptId: string | null;
   rcDocumentId: string | null;
+  rcDocumentStatus: BillingDocumentStatus | null;
+  rcDocNo: string | null;
   status: BillingInstallmentStatus;
   actualReceivedSatang: number | null;
   actualWhtSatang: number | null;
@@ -279,6 +281,7 @@ export interface BillingDocumentDto {
   contentId: string | null;
   financeId: string | null;
   parentQtId: string | null;
+  parentInstallmentId: string | null;
   voidOfId: string | null;
   issueDate: string;
   validUntilDate: string | null;
@@ -410,6 +413,7 @@ interface RawBillingDocumentRow {
   content_id: string | null;
   finance_id: string | null;
   parent_qt_id: string | null;
+  parent_installment_id: string | null;
   void_of_id: string | null;
   issue_date: string;
   valid_until_date: string | null;
@@ -478,6 +482,8 @@ interface RawBillingInstallmentRow {
   finance_id: string | null;
   finance_receipt_id: string | null;
   rc_document_id: string | null;
+  rc_document_status: BillingDocumentStatus | null;
+  rc_doc_no: string | null;
   status: BillingInstallmentStatus;
   actual_received_satang: number | null;
   actual_wht_satang: number | null;
@@ -569,6 +575,7 @@ function projectDocument(row: RawBillingDocumentRow): BillingDocumentDto {
     contentId: row.content_id,
     financeId: row.finance_id,
     parentQtId: row.parent_qt_id,
+    parentInstallmentId: row.parent_installment_id ?? null,
     voidOfId: row.void_of_id,
     issueDate: row.issue_date,
     validUntilDate: row.valid_until_date,
@@ -641,6 +648,8 @@ function projectInstallment(row: RawBillingInstallmentRow): BillingInstallmentDt
     financeId: row.finance_id,
     financeReceiptId: row.finance_receipt_id,
     rcDocumentId: row.rc_document_id,
+    rcDocumentStatus: row.rc_document_status ?? null,
+    rcDocNo: row.rc_doc_no ?? null,
     status: row.status,
     actualReceivedSatang:
       row.actual_received_satang !== null ? Number(row.actual_received_satang) : null,
@@ -889,7 +898,25 @@ const BILLING_DOCUMENT_SELECT_SQL = `
   SELECT
     d.id, d.workspace_id, d.doc_type, d.issuer_key, d.series_code, d.fiscal_year,
     d.doc_no, d.status, d.client_id, c.legal_name AS client_legal_name,
-    d.job_id, d.content_id, d.finance_id, d.parent_qt_id, d.void_of_id,
+    d.job_id, d.content_id, d.finance_id, d.parent_qt_id,
+    (
+      SELECT bi.id
+      FROM billing_installments bi
+      WHERE bi.workspace_id = d.workspace_id
+        AND d.doc_type = 'RC'
+        AND d.parent_qt_id IS NOT NULL
+        AND (
+          bi.rc_document_id = d.id
+          OR (
+            bi.qt_document_id = d.parent_qt_id
+            AND d.finance_id IS NOT NULL
+            AND bi.finance_id = d.finance_id
+          )
+        )
+      ORDER BY CASE WHEN bi.rc_document_id = d.id THEN 0 ELSE 1 END, bi.installment_no ASC
+      LIMIT 1
+    ) AS parent_installment_id,
+    d.void_of_id,
     d.issue_date, d.valid_until_date, d.currency,
     d.vat_mode, d.vat_bps, d.pricing_mode, d.wht_bps, d.wht_income_label,
     d.subtotal_satang, d.discount_satang, d.taxable_base_satang,
@@ -2459,15 +2486,19 @@ export async function getScopedBillingDocumentDetail(
       db
         .prepare(
           `SELECT
-             id, workspace_id, qt_document_id, installment_no, label, due_date,
-             base_amount_satang, vat_satang, gross_amount_satang, wht_satang,
-             net_transfer_satang, finance_id, finance_receipt_id, rc_document_id,
-             status, actual_received_satang, actual_wht_satang, received_date,
-             wht_cert_status, wht_cert_file_id, wht_cert_received_date,
-             created_at, updated_at, version
-           FROM billing_installments
-           WHERE workspace_id = ? AND qt_document_id = ?
-           ORDER BY installment_no ASC, id ASC`
+             bi.id, bi.workspace_id, bi.qt_document_id, bi.installment_no, bi.label, bi.due_date,
+             bi.base_amount_satang, bi.vat_satang, bi.gross_amount_satang, bi.wht_satang,
+             bi.net_transfer_satang, bi.finance_id, bi.finance_receipt_id, bi.rc_document_id,
+             rc.status AS rc_document_status, rc.doc_no AS rc_doc_no,
+             bi.status, bi.actual_received_satang, bi.actual_wht_satang, bi.received_date,
+             bi.wht_cert_status, bi.wht_cert_file_id, bi.wht_cert_received_date,
+             bi.created_at, bi.updated_at, bi.version
+           FROM billing_installments bi
+           LEFT JOIN billing_documents rc
+             ON rc.workspace_id = bi.workspace_id
+            AND rc.id = bi.rc_document_id
+           WHERE bi.workspace_id = ? AND bi.qt_document_id = ?
+           ORDER BY bi.installment_no ASC, bi.id ASC`
         )
         .bind(scope.workspaceId, id)
         .all<RawBillingInstallmentRow>(),
@@ -3523,6 +3554,24 @@ export async function issueScopedBillingDocument(
       "Cannot issue a quotation without installments"
     );
   }
+  if (doc.docType === "QT" && doc.validUntilDate !== null) {
+    if (doc.validUntilDate < doc.issueDate) {
+      throw new DalError(
+        422,
+        "INVALID_INPUT",
+        scope.requestId,
+        "validUntilDate cannot be earlier than issueDate"
+      );
+    }
+    if (doc.validUntilDate < getTodayBangkokDateOnly()) {
+      throw new DalError(
+        422,
+        "INVALID_INPUT",
+        scope.requestId,
+        "Cannot issue quotation past its validUntilDate"
+      );
+    }
+  }
 
   const db = scope.bindings.db;
   if (doc.docType === "RC") {
@@ -4534,14 +4583,18 @@ async function loadScopedInstallment(
     row = await scope.bindings.db
       .prepare(
         `SELECT
-           id, workspace_id, qt_document_id, installment_no, label, due_date,
-           base_amount_satang, vat_satang, gross_amount_satang, wht_satang,
-           net_transfer_satang, finance_id, finance_receipt_id, rc_document_id,
-           status, actual_received_satang, actual_wht_satang, received_date,
-           wht_cert_status, wht_cert_file_id, wht_cert_received_date,
-           created_at, updated_at, version
-         FROM billing_installments
-         WHERE workspace_id = ? AND id = ?
+           bi.id, bi.workspace_id, bi.qt_document_id, bi.installment_no, bi.label, bi.due_date,
+           bi.base_amount_satang, bi.vat_satang, bi.gross_amount_satang, bi.wht_satang,
+           bi.net_transfer_satang, bi.finance_id, bi.finance_receipt_id, bi.rc_document_id,
+           rc.status AS rc_document_status, rc.doc_no AS rc_doc_no,
+           bi.status, bi.actual_received_satang, bi.actual_wht_satang, bi.received_date,
+           bi.wht_cert_status, bi.wht_cert_file_id, bi.wht_cert_received_date,
+           bi.created_at, bi.updated_at, bi.version
+         FROM billing_installments bi
+         LEFT JOIN billing_documents rc
+           ON rc.workspace_id = bi.workspace_id
+          AND rc.id = bi.rc_document_id
+         WHERE bi.workspace_id = ? AND bi.id = ?
          LIMIT 1`
       )
       .bind(scope.workspaceId, id)
@@ -4731,6 +4784,23 @@ export async function matchScopedInstallmentPayment(
   }
 
   const actualWhtSatang = explicitActualWhtSatang ?? installment.whtSatang;
+  if (actualWhtSatang > installment.grossAmountSatang) {
+    throw new DalError(
+      422,
+      "INVALID_INPUT",
+      scope.requestId,
+      "actualWhtSatang cannot exceed installment grossAmountSatang"
+    );
+  }
+  if (actualReceivedSatang + actualWhtSatang < installment.grossAmountSatang) {
+    throw new DalError(
+      422,
+      "INVALID_INPUT",
+      scope.requestId,
+      "actualReceivedSatang + actualWhtSatang must cover installment grossAmountSatang to close installment as paid"
+    );
+  }
+
   const nextWhtCertStatus: BillingWhtCertStatus =
     explicitWhtCertStatus ??
     (actualWhtSatang > 0
@@ -4772,13 +4842,18 @@ export async function matchScopedInstallmentPayment(
   if (financeReceiptId !== null) {
     const existingReceipt = await db
       .prepare(
-        `SELECT id, finance_id, voided_at
+        `SELECT id, finance_id, amount_satang, voided_at
          FROM finance_receipts
          WHERE workspace_id = ? AND id = ?
          LIMIT 1`
       )
       .bind(scope.workspaceId, financeReceiptId)
-      .first<{ id: string; finance_id: string; voided_at: number | null }>();
+      .first<{
+        id: string;
+        finance_id: string;
+        amount_satang: number;
+        voided_at: number | null;
+      }>();
     if (!existingReceipt) {
       throw new DalError(404, "NOT_FOUND", scope.requestId);
     }
@@ -4796,7 +4871,61 @@ export async function matchScopedInstallmentPayment(
         "financeReceiptId does not belong to this installment's finance record"
       );
     }
+    if (Number(existingReceipt.amount_satang) !== actualReceivedSatang) {
+      throw new DalError(
+        422,
+        "INVALID_INPUT",
+        scope.requestId,
+        "actualReceivedSatang must match the selected finance receipt amount"
+      );
+    }
+    const alreadyLinked = await db
+      .prepare(
+        `SELECT id
+         FROM billing_installments
+         WHERE workspace_id = ?
+           AND finance_receipt_id = ?
+           AND status != 'void'
+           AND id != ?
+         LIMIT 1`
+      )
+      .bind(scope.workspaceId, financeReceiptId, instId)
+      .first<{ id: string }>();
+    if (alreadyLinked) {
+      throw new DalError(
+        409,
+        "CONFLICT",
+        scope.requestId,
+        "Finance receipt is already linked to another installment"
+      );
+    }
   } else if (installment.financeId !== null) {
+    // Defense-in-depth (T-043): prevent duplicate receipt / double income when unlinked non-void receipt already exists
+    const unlinkedRow = await db
+      .prepare(
+        `SELECT COUNT(*) AS unlinked_cnt
+         FROM finance_receipts fr
+         WHERE fr.workspace_id = ?
+           AND fr.finance_id = ?
+           AND fr.voided_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM billing_installments bi
+             WHERE bi.workspace_id = fr.workspace_id
+               AND bi.finance_receipt_id = fr.id
+               AND bi.status != 'void'
+           )`
+      )
+      .bind(scope.workspaceId, installment.financeId)
+      .first<{ unlinked_cnt: number }>();
+    if (Number(unlinkedRow?.unlinked_cnt ?? 0) > 0) {
+      throw new DalError(
+        409,
+        "CONFLICT",
+        scope.requestId,
+        "An unlinked Finance receipt already exists for this receivable; select and link that financeReceiptId instead of creating a duplicate"
+      );
+    }
+
     // Atomically create the corresponding finance_receipts + workspace_transactions inflow
     const finRow = await db
       .prepare(
@@ -4838,7 +4967,19 @@ export async function matchScopedInstallmentPayment(
            )
            SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?
            WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
-             AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}`
+             AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}
+             AND NOT EXISTS (
+               SELECT 1 FROM finance_receipts fr
+               WHERE fr.workspace_id = ?
+                 AND fr.finance_id = ?
+                 AND fr.voided_at IS NULL
+                 AND NOT EXISTS (
+                   SELECT 1 FROM billing_installments bi
+                   WHERE bi.workspace_id = fr.workspace_id
+                     AND bi.finance_receipt_id = fr.id
+                     AND bi.status != 'void'
+                 )
+             )`
         )
         .bind(
           newReceiptId,
@@ -4851,7 +4992,9 @@ export async function matchScopedInstallmentPayment(
           nowMs,
           scope.workspaceId,
           scope.workspaceId,
-          scope.userId
+          scope.userId,
+          scope.workspaceId,
+          installment.financeId
         ),
       buildBatchGuardStatement(db, {
         workspaceId: scope.workspaceId,
@@ -4905,6 +5048,33 @@ export async function matchScopedInstallmentPayment(
     );
   }
 
+  const existingReceiptAtomicGuardSql =
+    financeReceiptId !== null
+      ? `
+           AND EXISTS (
+             SELECT 1 FROM finance_receipts fr
+             WHERE fr.workspace_id = billing_installments.workspace_id
+               AND fr.id = ?
+               AND fr.voided_at IS NULL
+               AND fr.amount_satang = ?
+               AND (
+                 billing_installments.finance_id IS NULL
+                 OR fr.finance_id = billing_installments.finance_id
+               )
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM billing_installments other_bi
+             WHERE other_bi.workspace_id = billing_installments.workspace_id
+               AND other_bi.finance_receipt_id = ?
+               AND other_bi.status != 'void'
+               AND other_bi.id != billing_installments.id
+           )`
+      : "";
+  const existingReceiptAtomicGuardBindings =
+    financeReceiptId !== null
+      ? [financeReceiptId, actualReceivedSatang, financeReceiptId]
+      : [];
+
   statements.push(
     db
       .prepare(
@@ -4922,7 +5092,7 @@ export async function matchScopedInstallmentPayment(
            AND status IN ('planned', 'receivable_created')
            AND version = ?
            AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
-           AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}`
+           AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}${existingReceiptAtomicGuardSql}`
       )
       .bind(
         actualReceivedSatang,
@@ -4936,7 +5106,8 @@ export async function matchScopedInstallmentPayment(
         versionToCheck,
         scope.workspaceId,
         scope.workspaceId,
-        scope.userId
+        scope.userId,
+        ...existingReceiptAtomicGuardBindings
       ),
     buildBatchGuardStatement(db, {
       workspaceId: scope.workspaceId,
@@ -5195,6 +5366,27 @@ export async function issueScopedReceiptForInstallment(
 
   const rcDocumentId = randomUUID();
   const db = scope.bindings.db;
+
+  // T-042: verify recorded non-void Finance receipts cover actualReceived before issuing RC
+  if (installment.financeId !== null) {
+    const receivedRow = await db
+      .prepare(
+        `SELECT COALESCE(SUM(amount_satang), 0) AS received_satang
+         FROM finance_receipts
+         WHERE workspace_id = ? AND finance_id = ? AND voided_at IS NULL`
+      )
+      .bind(scope.workspaceId, installment.financeId)
+      .first<{ received_satang: number }>();
+    if (Number(receivedRow?.received_satang ?? 0) < actualReceived) {
+      throw new DalError(
+        409,
+        "CONFLICT",
+        scope.requestId,
+        "Recorded finance receipts are less than installment actualReceivedSatang"
+      );
+    }
+  }
+
   const itemDescription = `${qt.docNo ?? qt.id} · ${installment.label}`.slice(
     0,
     500
@@ -5203,6 +5395,21 @@ export async function issueScopedReceiptForInstallment(
   const prevRcMatchSql =
     voidOfId !== null ? "rc_document_id = ?" : "rc_document_id IS NULL";
   const prevRcBindings = voidOfId !== null ? [voidOfId] : [];
+  const financeReceiptsCoverageGuardSql =
+    installment.financeId !== null
+      ? `
+           AND COALESCE((
+             SELECT SUM(fr.amount_satang)
+             FROM finance_receipts fr
+             WHERE fr.workspace_id = ?
+               AND fr.finance_id = ?
+               AND fr.voided_at IS NULL
+           ), 0) >= ?`
+      : "";
+  const financeReceiptsCoverageGuardBindings =
+    installment.financeId !== null
+      ? [scope.workspaceId, installment.financeId, actualReceived]
+      : [];
 
   const statements: D1PreparedStatement[] = [
     db
@@ -5275,7 +5482,7 @@ export async function issueScopedReceiptForInstallment(
            NULL, NULL, NULL,
            ?, ?, ?, 1
          WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
-           AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}`
+           AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}${financeReceiptsCoverageGuardSql}`
       )
       .bind(
         rcDocumentId,
@@ -5321,7 +5528,8 @@ export async function issueScopedReceiptForInstallment(
         nowMs,
         scope.workspaceId,
         scope.workspaceId,
-        scope.userId
+        scope.userId,
+        ...financeReceiptsCoverageGuardBindings
       ),
     buildBatchGuardStatement(db, {
       workspaceId: scope.workspaceId,
@@ -5613,6 +5821,18 @@ export async function getScopedInstallmentPromptPayQr(
     );
   }
 
+  if (
+    qt.validUntilDate !== null &&
+    qt.validUntilDate < getTodayBangkokDateOnly()
+  ) {
+    throw new DalError(
+      409,
+      "CONFLICT",
+      scope.requestId,
+      "Quotation has expired; PromptPay QR is unavailable"
+    );
+  }
+
   if (installment.netTransferSatang <= 0) {
     throw new DalError(
       409,
@@ -5635,6 +5855,57 @@ export async function getScopedInstallmentPromptPayQr(
       "CONFLICT",
       scope.requestId,
       "PromptPay account must be verified before generating a QR code"
+    );
+  }
+
+  // T-044: validate QT paymentSnapshot matches current verified PromptPay profile
+  const snap = qt.paymentSnapshot;
+  const snapType =
+    typeof snap.promptpayProxyType === "string" && snap.promptpayProxyType
+      ? snap.promptpayProxyType
+      : null;
+  const snapValue =
+    typeof snap.promptpayProxyValue === "string" && snap.promptpayProxyValue
+      ? snap.promptpayProxyValue
+      : null;
+  const snapName =
+    typeof snap.promptpayDisplayName === "string" && snap.promptpayDisplayName
+      ? snap.promptpayDisplayName
+      : null;
+  const snapVerifiedAt =
+    snap.promptpayVerifiedAt !== null && snap.promptpayVerifiedAt !== undefined
+      ? Number(snap.promptpayVerifiedAt)
+      : null;
+
+  if (snapType === null || snapValue === null || snapName === null) {
+    throw new DalError(
+      409,
+      "CONFLICT",
+      scope.requestId,
+      "Quotation was issued without PromptPay details; PromptPay QR is unavailable"
+    );
+  }
+  if (
+    snapType !== profile.promptpayProxyType ||
+    snapValue !== profile.promptpayProxyValue ||
+    snapName !== profile.promptpayDisplayName
+  ) {
+    throw new DalError(
+      409,
+      "CONFLICT",
+      scope.requestId,
+      "Workspace PromptPay profile no longer matches this quotation's payment snapshot"
+    );
+  }
+  if (
+    snapVerifiedAt !== null &&
+    snapVerifiedAt !== profile.promptpayVerifiedAt
+  ) {
+    throw new DalError(
+      409,
+      "CONFLICT",
+      scope.requestId,
+      "Workspace PromptPay verification no longer matches this quotation's payment snapshot"
     );
   }
 

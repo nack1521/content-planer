@@ -1739,4 +1739,526 @@ describe("QT/RC Phase 1A: Scoped DAL, RBAC, Lifecycle & Accounting Rules", () =>
     assert.equal(archiveClientRes.status, 200);
     assert.ok((await archiveClientRes.json()).client.archivedAt > 0);
   });
+
+  it("enforces T-042..T-045 regressions: underpayment & receipt mismatch guards, unlinked receipt duplicate guard, PromptPay snapshot & expiry guards, and voided installment RC reissue metadata", async () => {
+    const owner = await signInWithOtp({
+      email: "owner-reg-t042@example.test",
+      name: "Owner Regression",
+    });
+    const ws = await createTeamWorkspace(owner, "Regression Billing Studio");
+
+    // 1. Setup verified PromptPay profile A
+    const profileA = {
+      entityType: "juristic",
+      legalName: "บริษัท รีเกรสชัน สตูดิโอ จำกัด",
+      taxId13: "0105560111222",
+      branchCode: "00000",
+      addressText: "100 ถนนรัชดาภิเษก กรุงเทพฯ 10400",
+      vatStatus: "registered",
+      defaultVatBps: 700,
+      promptpayProxyType: "mobile",
+      promptpayProxyValue: "081-111-1111",
+      promptpayDisplayName: "บจก. รีเกรสชัน A",
+      promptpayVerified: true,
+    };
+    const profARes = await billingProfileRoute.PUT(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/profile`, {
+        method: "PUT",
+        cookie: owner.cookie,
+        json: profileA,
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(profARes.status, 201);
+    const profABody = await profARes.json();
+    assert.ok(profABody.profile.promptpayVerifiedAt > 0);
+
+    const clientRes = await billingClientsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/clients`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          entityType: "juristic",
+          legalName: "บริษัท แบรนด์ทดสอบ จำกัด",
+          taxId13: "0105560222333",
+          branchCode: "00000",
+          addressText: "55 ถนนอโศก กรุงเทพฯ 10110",
+          defaultWhtBps: 300,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(clientRes.status, 201);
+    const client = (await clientRes.json()).client;
+
+    // -------------------------------------------------------------------------
+    // Regression 5a (T-044): QT with past validUntilDate cannot be issued (422)
+    // -------------------------------------------------------------------------
+    const expiredQtDraftRes = await billingDocsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          docType: "QT",
+          clientId: client.id,
+          issueDate: "2020-01-01",
+          validUntilDate: "2020-01-31",
+          vatMode: "exclusive",
+          vatBps: 700,
+          pricingMode: "gross",
+          whtBps: 300,
+          items: [
+            {
+              description: "งานหมดอายุยืนราคา",
+              qtyX1000: 1000,
+              unitLabel: "งาน",
+              unitPriceSatang: 1_000_000,
+              whtApplicable: true,
+            },
+          ],
+          installments: [
+            { label: "งวดเดียว", dueDate: "2020-01-31", shareBps: 10000 },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(expiredQtDraftRes.status, 201);
+    const expiredQtDraft = await expiredQtDraftRes.json();
+
+    const issueExpiredRes = await billingDocIssueRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${expiredQtDraft.document.id}/issue`,
+        { method: "POST", cookie: owner.cookie, json: {} }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: expiredQtDraft.document.id }) }
+    );
+    assert.equal(issueExpiredRes.status, 422);
+
+    // -------------------------------------------------------------------------
+    // Create active QT with 2 installments (each gross 535,000, WHT 15,000, net 520,000)
+    // -------------------------------------------------------------------------
+    const qtRes = await billingDocsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          docType: "QT",
+          clientId: client.id,
+          issueDate: "2026-12-30",
+          validUntilDate: "2027-02-28",
+          vatMode: "exclusive",
+          vatBps: 700,
+          pricingMode: "gross",
+          whtBps: 300,
+          items: [
+            {
+              description: "แพ็กเกจรีวิวครบชุด",
+              qtyX1000: 1000,
+              unitLabel: "แคมเปญ",
+              unitPriceSatang: 1_000_000,
+              whtApplicable: true,
+            },
+          ],
+          installments: [
+            { label: "งวดที่ 1", dueDate: "2027-01-15", shareBps: 5000 },
+            { label: "งวดที่ 2", dueDate: "2027-02-15", shareBps: 5000 },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(qtRes.status, 201);
+    const qtDraft = await qtRes.json();
+
+    const qtIssueRes = await billingDocIssueRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${qtDraft.document.id}/issue`,
+        { method: "POST", cookie: owner.cookie, json: {} }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtDraft.document.id }) }
+    );
+    assert.equal(qtIssueRes.status, 200);
+    const qtIssued = await qtIssueRes.json();
+    const inst1 = qtIssued.installments[0];
+    const inst2 = qtIssued.installments[1];
+
+    // Confirm QR works for profile A before any changes
+    const qrARes = await billingInstPromptPayQrRoute.GET(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst1.id}/promptpay-qr`, {
+        cookie: owner.cookie,
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst1.id }) }
+    );
+    assert.equal(qrARes.status, 200);
+    assert.equal((await qrARes.json()).qr.verifiedRecipientName, "บจก. รีเกรสชัน A");
+
+    // -------------------------------------------------------------------------
+    // Regression 4 (T-044): Profile changed from A -> B & verified B -> old QT QR returns 409
+    // -------------------------------------------------------------------------
+    const profBRes = await billingProfileRoute.PUT(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/profile`, {
+        method: "PUT",
+        cookie: owner.cookie,
+        json: {
+          ...profileA,
+          promptpayProxyValue: "089-999-9999",
+          promptpayDisplayName: "บจก. รีเกรสชัน B",
+          promptpayVerified: true,
+          expectedVersion: profABody.profile.version,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(profBRes.status, 200);
+
+    const qrAfterSwitchRes = await billingInstPromptPayQrRoute.GET(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst1.id}/promptpay-qr`, {
+        cookie: owner.cookie,
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst1.id }) }
+    );
+    assert.equal(qrAfterSwitchRes.status, 409);
+
+    // -------------------------------------------------------------------------
+    // Regression 5b (T-044): Already-issued QT past validUntilDate cannot generate QR (409)
+    // -------------------------------------------------------------------------
+    const qtForExpiryRes = await billingDocsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          docType: "QT",
+          clientId: client.id,
+          issueDate: "2026-12-30",
+          validUntilDate: "2027-02-28",
+          vatMode: "none",
+          whtBps: 0,
+          items: [
+            {
+              description: "ทดสอบหมดอายุหลังออกเลข",
+              qtyX1000: 1000,
+              unitLabel: "งาน",
+              unitPriceSatang: 200_000,
+              whtApplicable: false,
+            },
+          ],
+          installments: [
+            { label: "งวดเดียว", dueDate: "2027-01-31", shareBps: 10000 },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(qtForExpiryRes.status, 201);
+    const qtForExpiry = await qtForExpiryRes.json();
+    const issueExp2 = await billingDocIssueRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${qtForExpiry.document.id}/issue`,
+        { method: "POST", cookie: owner.cookie, json: {} }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtForExpiry.document.id }) }
+    );
+    assert.equal(issueExp2.status, 200);
+    // Simulate time passing beyond validUntilDate on the issued QT
+    await db
+      .prepare("UPDATE billing_documents SET valid_until_date = '2020-01-31' WHERE workspace_id = ? AND id = ?")
+      .bind(ws, qtForExpiry.document.id)
+      .run();
+    const qrExpiredIssuedRes = await billingInstPromptPayQrRoute.GET(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/installments/${qtForExpiry.installments[0].id}/promptpay-qr`,
+        { cookie: owner.cookie }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: qtForExpiry.installments[0].id }) }
+    );
+    assert.equal(qrExpiredIssuedRes.status, 409);
+
+    // Accept QT & Create Receivables
+    const accRes = await billingDocAcceptRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${qtIssued.document.id}/accept`,
+        { method: "POST", cookie: owner.cookie, json: {} }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtIssued.document.id }) }
+    );
+    assert.equal(accRes.status, 200);
+
+    const recRes = await billingDocCreateReceivablesRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${qtIssued.document.id}/create-receivables`,
+        { method: "POST", cookie: owner.cookie, json: {} }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtIssued.document.id }) }
+    );
+    assert.equal(recRes.status, 201);
+    const recBody = await recRes.json();
+    const fin1Id = recBody.installments[0].financeId;
+    const fin2Id = recBody.installments[1].financeId;
+
+    // -------------------------------------------------------------------------
+    // Regression 1 (T-042): Underpayment (฿1 on ฿5,200 net / ฿5,350 gross) -> 422, stays unpaid, RC blocked
+    // -------------------------------------------------------------------------
+    const underpayRes = await billingInstMatchPaymentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst1.id}/match-payment`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          actualReceivedSatang: 100,
+          actualWhtSatang: 15_000,
+          receivedDate: "2026-12-31",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst1.id }) }
+    );
+    assert.equal(underpayRes.status, 422);
+
+    // Excess WHT (> grossAmountSatang) -> 422
+    const excessWhtRes = await billingInstMatchPaymentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst1.id}/match-payment`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          actualReceivedSatang: 520_000,
+          actualWhtSatang: 600_000,
+          receivedDate: "2026-12-31",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst1.id }) }
+    );
+    assert.equal(excessWhtRes.status, 422);
+
+    // Confirm installment 1 is still receivable_created and cannot issue RC
+    const detailAfterUnderpay = await (
+      await billingDocDetailRoute.GET(
+        makeRequest(`/api/v1/workspaces/${ws}/billing/documents/${qtIssued.document.id}`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: ws, documentId: qtIssued.document.id }) }
+      )
+    ).json();
+    assert.equal(detailAfterUnderpay.installments[0].status, "receivable_created");
+
+    const blockedRcRes = await billingInstIssueRcRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst1.id}/issue-rc`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {},
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst1.id }) }
+    );
+    assert.equal(blockedRcRes.status, 409);
+
+    // -------------------------------------------------------------------------
+    // Regression 2 (T-042): financeReceiptId amount mismatch (฿1 receipt vs ฿5,200 match) -> 422
+    // -------------------------------------------------------------------------
+    const smallReceiptRes = await financeReceiptsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/finances/${fin1Id}/receipts`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { amountSatang: 100, receivedDate: "2026-12-31" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, financeId: fin1Id }) }
+    );
+    assert.equal(smallReceiptRes.status, 201);
+    const smallReceiptId = (await smallReceiptRes.json()).receipt.id;
+
+    const mismatchAmtRes = await billingInstMatchPaymentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst1.id}/match-payment`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          actualReceivedSatang: 520_000,
+          actualWhtSatang: 15_000,
+          receivedDate: "2026-12-31",
+          financeReceiptId: smallReceiptId,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst1.id }) }
+    );
+    assert.equal(mismatchAmtRes.status, 422);
+
+    // -------------------------------------------------------------------------
+    // Regression 3 (T-043): Unlinked Finance receipt exists -> match without financeReceiptId rejected 409;
+    // linking with financeReceiptId succeeds 200 with exactly 1 receipt + 1 transaction row
+    // -------------------------------------------------------------------------
+    const fullFin2ReceiptRes = await financeReceiptsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/finances/${fin2Id}/receipts`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { amountSatang: 520_000, receivedDate: "2026-12-31" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, financeId: fin2Id }) }
+    );
+    assert.equal(fullFin2ReceiptRes.status, 201);
+    const fullFin2ReceiptId = (await fullFin2ReceiptRes.json()).receipt.id;
+
+    // Matching inst2 WITHOUT financeReceiptId while unlinked receipt exists -> 409 CONFLICT
+    const dupMatchRes = await billingInstMatchPaymentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst2.id}/match-payment`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          actualReceivedSatang: 520_000,
+          actualWhtSatang: 15_000,
+          receivedDate: "2026-12-31",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst2.id }) }
+    );
+    assert.equal(dupMatchRes.status, 409);
+
+    // Linking inst2 WITH financeReceiptId -> 200, still exactly 1 receipt and 1 inflow transaction
+    const linkedMatchRes = await billingInstMatchPaymentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst2.id}/match-payment`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          actualReceivedSatang: 520_000,
+          actualWhtSatang: 15_000,
+          receivedDate: "2026-12-31",
+          financeReceiptId: fullFin2ReceiptId,
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst2.id }) }
+    );
+    assert.equal(linkedMatchRes.status, 200);
+    const fin2ReceiptCnt = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM finance_receipts WHERE workspace_id = ? AND finance_id = ? AND voided_at IS NULL")
+      .bind(ws, fin2Id)
+      .first();
+    assert.equal(Number(fin2ReceiptCnt.cnt), 1);
+    const fin2TxCnt = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM workspace_transactions WHERE workspace_id = ? AND source_type = 'receipt' AND source_id = ?")
+      .bind(ws, fullFin2ReceiptId)
+      .first();
+    assert.equal(Number(fin2TxCnt.cnt), 1);
+
+    // Duplicate link of same financeReceiptId on another installment -> 409 (or 422 if financeId differs; test on a QT without financeId)
+    const qtNoFinRes = await billingDocsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          docType: "QT",
+          clientId: client.id,
+          issueDate: "2026-12-30",
+          validUntilDate: "2027-02-28",
+          vatMode: "exclusive",
+          vatBps: 700,
+          pricingMode: "gross",
+          whtBps: 300,
+          items: [
+            {
+              description: "ทดสอบลิงก์ใบรับเงินซ้ำ",
+              qtyX1000: 1000,
+              unitLabel: "งาน",
+              unitPriceSatang: 500_000,
+              whtApplicable: true,
+            },
+          ],
+          installments: [
+            { label: "งวดเดียว", dueDate: "2027-01-31", shareBps: 10000 },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(qtNoFinRes.status, 201);
+    const qtNoFin = await qtNoFinRes.json();
+    await billingDocIssueRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents/${qtNoFin.document.id}/issue`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {},
+      }),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtNoFin.document.id }) }
+    );
+    await billingDocAcceptRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents/${qtNoFin.document.id}/accept`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {},
+      }),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtNoFin.document.id }) }
+    );
+    const dupLinkRes = await billingInstMatchPaymentRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/installments/${qtNoFin.installments[0].id}/match-payment`,
+        {
+          method: "POST",
+          cookie: owner.cookie,
+          json: {
+            actualReceivedSatang: 520_000,
+            actualWhtSatang: 15_000,
+            receivedDate: "2026-12-31",
+            financeReceiptId: fullFin2ReceiptId,
+          },
+        }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: qtNoFin.installments[0].id }) }
+    );
+    assert.equal(dupLinkRes.status, 409);
+
+    // -------------------------------------------------------------------------
+    // Regression 6 (T-045): Voided installment RC exposes rcDocumentStatus: "void"
+    // and parentInstallmentId, and reissues cleanly via issue-rc with voidOfId
+    // -------------------------------------------------------------------------
+    const rcOrigRes = await billingInstIssueRcRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst2.id}/issue-rc`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { issueDate: "2026-12-31" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst2.id }) }
+    );
+    assert.equal(rcOrigRes.status, 201);
+    const rcOrig = await rcOrigRes.json();
+    assert.equal(rcOrig.receiptDocument.document.parentInstallmentId, inst2.id);
+
+    const voidOrigRcRes = await billingDocVoidRoute.POST(
+      makeRequest(
+        `/api/v1/workspaces/${ws}/billing/documents/${rcOrig.receiptDocument.document.id}/void`,
+        {
+          method: "POST",
+          cookie: owner.cookie,
+          json: { voidReason: "แก้ชื่อรายการในใบเสร็จ" },
+        }
+      ),
+      { params: Promise.resolve({ workspaceId: ws, documentId: rcOrig.receiptDocument.document.id }) }
+    );
+    assert.equal(voidOrigRcRes.status, 200);
+    const voidOrigRcBody = await voidOrigRcRes.json();
+    assert.equal(voidOrigRcBody.document.status, "void");
+    assert.equal(voidOrigRcBody.document.parentInstallmentId, inst2.id);
+
+    // Verify QT detail exposes rcDocumentStatus: "void" and rcDocNo on inst2
+    const qtAfterVoidRc = await (
+      await billingDocDetailRoute.GET(
+        makeRequest(`/api/v1/workspaces/${ws}/billing/documents/${qtIssued.document.id}`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: ws, documentId: qtIssued.document.id }) }
+      )
+    ).json();
+    const inst2AfterVoid = qtAfterVoidRc.installments.find((i) => i.id === inst2.id);
+    assert.equal(inst2AfterVoid.rcDocumentId, rcOrig.receiptDocument.document.id);
+    assert.equal(inst2AfterVoid.rcDocumentStatus, "void");
+    assert.equal(inst2AfterVoid.rcDocNo, rcOrig.receiptDocument.document.docNo);
+
+    // Reissue RC via installment issue-rc -> 201 with voidOfId pointing to voided RC
+    const rcReplaceRes = await billingInstIssueRcRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${inst2.id}/issue-rc`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { issueDate: "2026-12-31" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: inst2.id }) }
+    );
+    assert.equal(rcReplaceRes.status, 201);
+    const rcReplace = await rcReplaceRes.json();
+    assert.equal(rcReplace.receiptDocument.document.voidOfId, rcOrig.receiptDocument.document.id);
+    assert.notEqual(rcReplace.receiptDocument.document.docNo, rcOrig.receiptDocument.document.docNo);
+    assert.equal(rcReplace.receiptDocument.document.parentInstallmentId, inst2.id);
+  });
 });
