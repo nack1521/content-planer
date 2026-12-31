@@ -2260,5 +2260,177 @@ describe("QT/RC Phase 1A: Scoped DAL, RBAC, Lifecycle & Accounting Rules", () =>
     assert.equal(rcReplace.receiptDocument.document.voidOfId, rcOrig.receiptDocument.document.id);
     assert.notEqual(rcReplace.receiptDocument.document.docNo, rcOrig.receiptDocument.document.docNo);
     assert.equal(rcReplace.receiptDocument.document.parentInstallmentId, inst2.id);
+
+    // -------------------------------------------------------------------------
+    // Regression 7 (T-042): Planned installment (financeId = NULL) match-payment
+    // auto-provisions Finance receivable + receipt + transaction, rejecting underpay
+    // -------------------------------------------------------------------------
+    const plannedInstId = qtNoFin.installments[0].id;
+    const finCountBeforePlanned = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM finances WHERE workspace_id = ?")
+      .bind(ws)
+      .first();
+    const rcptCountBeforePlanned = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM finance_receipts WHERE workspace_id = ?")
+      .bind(ws)
+      .first();
+
+    const plannedUnderpayRes = await billingInstMatchPaymentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${plannedInstId}/match-payment`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          actualReceivedSatang: 100,
+          actualWhtSatang: 15_000,
+          receivedDate: "2026-12-31",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: plannedInstId }) }
+    );
+    assert.equal(plannedUnderpayRes.status, 422);
+
+    const finCountAfterUnderpay = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM finances WHERE workspace_id = ?")
+      .bind(ws)
+      .first();
+    const rcptCountAfterUnderpay = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM finance_receipts WHERE workspace_id = ?")
+      .bind(ws)
+      .first();
+    assert.equal(Number(finCountAfterUnderpay.cnt), Number(finCountBeforePlanned.cnt));
+    assert.equal(Number(rcptCountAfterUnderpay.cnt), Number(rcptCountBeforePlanned.cnt));
+
+    const plannedMatchRes = await billingInstMatchPaymentRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${plannedInstId}/match-payment`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          actualReceivedSatang: 520_000,
+          actualWhtSatang: 15_000,
+          receivedDate: "2026-12-31",
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: plannedInstId }) }
+    );
+    assert.equal(plannedMatchRes.status, 200);
+    const plannedMatched = await plannedMatchRes.json();
+    assert.equal(plannedMatched.installment.status, "paid");
+    assert.ok(plannedMatched.installment.financeId);
+    assert.ok(plannedMatched.installment.financeReceiptId);
+
+    const provisionedFin = await db
+      .prepare(
+        "SELECT id, archived_at FROM finances WHERE workspace_id = ? AND id = ?"
+      )
+      .bind(ws, plannedMatched.installment.financeId)
+      .first();
+    assert.ok(provisionedFin);
+    assert.equal(provisionedFin.archived_at, null);
+
+    const provisionedRcpt = await db
+      .prepare(
+        "SELECT id, finance_id, amount_satang, voided_at FROM finance_receipts WHERE workspace_id = ? AND id = ?"
+      )
+      .bind(ws, plannedMatched.installment.financeReceiptId)
+      .first();
+    assert.ok(provisionedRcpt);
+    assert.equal(provisionedRcpt.finance_id, plannedMatched.installment.financeId);
+    assert.equal(Number(provisionedRcpt.amount_satang), 520_000);
+    assert.equal(provisionedRcpt.voided_at, null);
+
+    const provisionedTx = await db
+      .prepare(
+        "SELECT id, direction, source_type, source_id, amount_satang, settlement_status FROM workspace_transactions WHERE workspace_id = ? AND source_type = 'receipt' AND source_id = ?"
+      )
+      .bind(ws, plannedMatched.installment.financeReceiptId)
+      .first();
+    assert.ok(provisionedTx);
+    assert.equal(provisionedTx.direction, "inflow");
+    assert.equal(Number(provisionedTx.amount_satang), 520_000);
+    assert.equal(provisionedTx.settlement_status, "settled");
+
+    const plannedRcRes = await billingInstIssueRcRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${plannedInstId}/issue-rc`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { issueDate: "2026-12-31" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: plannedInstId }) }
+    );
+    assert.equal(plannedRcRes.status, 201);
+    const plannedRc = await plannedRcRes.json();
+    assert.equal(
+      plannedRc.receiptDocument.document.financeId,
+      plannedMatched.installment.financeId
+    );
+
+    // -------------------------------------------------------------------------
+    // Regression 8 (T-042): Unconditional issue-rc guard rejects paid installment
+    // missing finance_id / finance_receipt_id (409 CONFLICT, never 201)
+    // -------------------------------------------------------------------------
+    const qtOrphanRes = await billingDocsRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {
+          docType: "QT",
+          clientId: client.id,
+          issueDate: "2026-12-30",
+          validUntilDate: "2027-02-28",
+          vatMode: "exclusive",
+          vatBps: 700,
+          pricingMode: "gross",
+          whtBps: 300,
+          items: [
+            {
+              description: "ทดสอบกันออก RC ไร้หลักฐาน Finance",
+              qtyX1000: 1000,
+              unitLabel: "งาน",
+              unitPriceSatang: 500_000,
+              whtApplicable: true,
+            },
+          ],
+          installments: [
+            { label: "งวดเดียว", dueDate: "2027-01-31", shareBps: 10000 },
+          ],
+        },
+      }),
+      { params: Promise.resolve({ workspaceId: ws }) }
+    );
+    assert.equal(qtOrphanRes.status, 201);
+    const qtOrphan = await qtOrphanRes.json();
+    await billingDocIssueRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents/${qtOrphan.document.id}/issue`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {},
+      }),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtOrphan.document.id }) }
+    );
+    await billingDocAcceptRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/documents/${qtOrphan.document.id}/accept`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: {},
+      }),
+      { params: Promise.resolve({ workspaceId: ws, documentId: qtOrphan.document.id }) }
+    );
+    const orphanInstId = qtOrphan.installments[0].id;
+    await db
+      .prepare(
+        "UPDATE billing_installments SET status = 'paid', finance_id = NULL, finance_receipt_id = NULL, actual_received_satang = 520000, actual_wht_satang = 15000, received_date = '2026-12-31' WHERE workspace_id = ? AND id = ?"
+      )
+      .bind(ws, orphanInstId)
+      .run();
+
+    const orphanRcRes = await billingInstIssueRcRoute.POST(
+      makeRequest(`/api/v1/workspaces/${ws}/billing/installments/${orphanInstId}/issue-rc`, {
+        method: "POST",
+        cookie: owner.cookie,
+        json: { issueDate: "2026-12-31" },
+      }),
+      { params: Promise.resolve({ workspaceId: ws, installmentId: orphanInstId }) }
+    );
+    assert.equal(orphanRcRes.status, 409);
   });
 });

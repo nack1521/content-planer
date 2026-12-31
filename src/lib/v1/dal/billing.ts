@@ -4836,6 +4836,7 @@ export async function matchScopedInstallmentPayment(
     await assertActiveStakeholderInWorkspace(scope, payerStakeholderId);
   }
 
+  let linkedFinanceId: string | null = installment.financeId;
   let linkedReceiptId: string | null = financeReceiptId;
   const statements: D1PreparedStatement[] = [];
 
@@ -4898,6 +4899,41 @@ export async function matchScopedInstallmentPayment(
         scope.requestId,
         "Finance receipt is already linked to another installment"
       );
+    }
+    if (installment.financeId === null) {
+      const parentFin = await db
+        .prepare(
+          `SELECT id
+           FROM finances
+           WHERE workspace_id = ? AND id = ? AND archived_at IS NULL
+           LIMIT 1`
+        )
+        .bind(scope.workspaceId, existingReceipt.finance_id)
+        .first<{ id: string }>();
+      if (!parentFin) {
+        throw new DalError(404, "NOT_FOUND", scope.requestId);
+      }
+      const financeAlreadyLinked = await db
+        .prepare(
+          `SELECT id
+           FROM billing_installments
+           WHERE workspace_id = ?
+             AND finance_id = ?
+             AND status != 'void'
+             AND id != ?
+           LIMIT 1`
+        )
+        .bind(scope.workspaceId, existingReceipt.finance_id, instId)
+        .first<{ id: string }>();
+      if (financeAlreadyLinked) {
+        throw new DalError(
+          409,
+          "CONFLICT",
+          scope.requestId,
+          "Finance receivable is already linked to another installment"
+        );
+      }
+      linkedFinanceId = existingReceipt.finance_id;
     }
   } else if (installment.financeId !== null) {
     // Defense-in-depth (T-043): prevent duplicate receipt / double income when unlinked non-void receipt already exists
@@ -5046,6 +5082,221 @@ export async function matchScopedInstallmentPayment(
         nowMs,
       })
     );
+  } else {
+    // Branch C (T-042): matching a planned installment (finance_id IS NULL) atomically
+    // provisions content_item (when needed), finances receivable, finance_receipts,
+    // and workspace_transactions inflow so every paid installment and RC has Finance evidence.
+    let targetContentId: string | null = null;
+    let txTitle = "";
+    if (qtDetail.installments.length === 1 && qt.contentId !== null) {
+      const existingFin = await db
+        .prepare(
+          `SELECT id
+           FROM finances
+           WHERE workspace_id = ? AND content_id = ?
+           LIMIT 1`
+        )
+        .bind(scope.workspaceId, qt.contentId)
+        .first<{ id: string }>();
+      if (!existingFin) {
+        const contentRow = await db
+          .prepare(
+            `SELECT code, title
+             FROM content_items
+             WHERE workspace_id = ? AND id = ?
+             LIMIT 1`
+          )
+          .bind(scope.workspaceId, qt.contentId)
+          .first<{ code: string; title: string }>();
+        if (contentRow) {
+          targetContentId = qt.contentId;
+          txTitle = `${contentRow.code} ${contentRow.title}`.trim().slice(0, 160);
+        }
+      }
+    }
+
+    const docLabel = qt.docNo ?? qt.id.slice(0, 8);
+    if (targetContentId === null) {
+      targetContentId = randomUUID();
+      const itemCode = `${docLabel}-I${installment.installmentNo}`.slice(0, 64);
+      const itemTitle = `${docLabel} · ${installment.label}`.slice(0, 180);
+      txTitle = `${itemCode} ${itemTitle}`.trim().slice(0, 160);
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO content_items (
+               id, workspace_id, code, job_id, assigned_to, pillar_id,
+               title, objective, platforms_json, format, goal,
+               content_type, media_kind, status, progress,
+               publish_date, publish_at, publish_time_known,
+               hashtags_json, created_by, archived_at, created_at, updated_at, version
+             )
+             SELECT
+               ?, ?, ?, ?, NULL, NULL,
+               ?, NULL, '[]', NULL, NULL,
+               'other', 'video', 'idea', 0,
+               NULL, NULL, 0,
+               '[]', ?, NULL, ?, ?, 1
+             WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
+               AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}`
+          )
+          .bind(
+            targetContentId,
+            scope.workspaceId,
+            itemCode,
+            qt.jobId,
+            itemTitle,
+            scope.userId,
+            nowMs,
+            nowMs,
+            scope.workspaceId,
+            scope.workspaceId,
+            scope.userId
+          ),
+        buildBatchGuardStatement(db, {
+          workspaceId: scope.workspaceId,
+          requestId: scope.requestId,
+          expectedChanges: 1,
+          nowMs,
+        })
+      );
+    }
+
+    let finFeeSatang = installment.netTransferSatang;
+    let finWithholdingBps: 0 | 300 = 0;
+    if (installment.vatSatang === 0 && qt.whtBps === 300) {
+      const probe = computeFinanceNumbers({
+        feeSatang: installment.baseAmountSatang,
+        commissionIncomeSatang: 0,
+        withholdingBps: 300,
+        withholdingBase: "fee",
+        receivedSatang: 0,
+      });
+      if (probe.expectedNetSatang === installment.netTransferSatang) {
+        finFeeSatang = installment.baseAmountSatang;
+        finWithholdingBps = 300;
+      }
+    }
+
+    const newFinanceId = randomUUID();
+    linkedFinanceId = newFinanceId;
+    const newReceiptId = randomUUID();
+    linkedReceiptId = newReceiptId;
+    const payerSnapshotExpr =
+      payerStakeholderId !== null
+        ? `(SELECT ws.name FROM workspace_stakeholders ws WHERE ws.workspace_id = ? AND ws.id = ? AND ws.archived_at IS NULL)`
+        : `NULL`;
+    const payerBindings =
+      payerStakeholderId !== null ? [scope.workspaceId, payerStakeholderId] : [];
+
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO finances (
+             id, workspace_id, content_id, fee_satang, commission_income_satang,
+             withholding_bps, withholding_base, due_date, invoice_file_id,
+             created_by, archived_at, created_at, updated_at, version
+           )
+           SELECT
+             ?, ?, ?, ?, 0,
+             ?, 'fee', ?, NULL,
+             ?, NULL, ?, ?, 1
+           WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
+             AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}`
+        )
+        .bind(
+          newFinanceId,
+          scope.workspaceId,
+          targetContentId,
+          finFeeSatang,
+          finWithholdingBps,
+          installment.dueDate,
+          scope.userId,
+          nowMs,
+          nowMs,
+          scope.workspaceId,
+          scope.workspaceId,
+          scope.userId
+        ),
+      buildBatchGuardStatement(db, {
+        workspaceId: scope.workspaceId,
+        requestId: scope.requestId,
+        expectedChanges: 1,
+        nowMs,
+      }),
+      db
+        .prepare(
+          `INSERT INTO finance_receipts (
+             id, workspace_id, finance_id, amount_satang, received_date,
+             receive_file_id, recorded_by, voided_at, void_reason, created_at
+           )
+           SELECT ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?
+           WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
+             AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}`
+        )
+        .bind(
+          newReceiptId,
+          scope.workspaceId,
+          newFinanceId,
+          actualReceivedSatang,
+          receivedDate,
+          receiveFileId,
+          scope.userId,
+          nowMs,
+          scope.workspaceId,
+          scope.workspaceId,
+          scope.userId
+        ),
+      buildBatchGuardStatement(db, {
+        workspaceId: scope.workspaceId,
+        requestId: scope.requestId,
+        expectedChanges: 1,
+        nowMs,
+      }),
+      db
+        .prepare(
+          `INSERT INTO workspace_transactions (
+             id, workspace_id, direction, source_type, source_id, content_id,
+             amount_satang, currency, transaction_date, title, counterparty, category,
+             payer_stakeholder_id, payer_name_snapshot,
+             settlement_status, settled_at, note,
+             voided_at, void_reason, created_by, created_at, updated_at, version
+           )
+           SELECT
+             ?, ?, 'inflow', 'receipt', ?, ?,
+             ?, 'THB', ?, ?, ?, 'income',
+             ?, ${payerSnapshotExpr},
+             'settled', ?, NULL,
+             NULL, NULL, ?, ?, ?, 1
+           WHERE ${ACTIVE_WORKSPACE_EXISTS_SQL}
+             AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}`
+        )
+        .bind(
+          `tx-rcpt-${newReceiptId}`,
+          scope.workspaceId,
+          newReceiptId,
+          targetContentId,
+          actualReceivedSatang,
+          receivedDate,
+          txTitle,
+          qt.clientLegalName.slice(0, 120),
+          payerStakeholderId,
+          ...payerBindings,
+          nowMs,
+          scope.userId,
+          nowMs,
+          nowMs,
+          scope.workspaceId,
+          scope.workspaceId,
+          scope.userId
+        ),
+      buildBatchGuardStatement(db, {
+        workspaceId: scope.workspaceId,
+        requestId: scope.requestId,
+        expectedChanges: 1,
+        nowMs,
+      })
+    );
   }
 
   const existingReceiptAtomicGuardSql =
@@ -5075,11 +5326,35 @@ export async function matchScopedInstallmentPayment(
       ? [financeReceiptId, actualReceivedSatang, financeReceiptId]
       : [];
 
+  const financeConcurrencyGuardSql =
+    installment.financeId === null
+      ? financeReceiptId !== null
+        ? `
+           AND finance_id IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM billing_installments other_fin_bi
+             WHERE other_fin_bi.workspace_id = billing_installments.workspace_id
+               AND other_fin_bi.finance_id = ?
+               AND other_fin_bi.status != 'void'
+               AND other_fin_bi.id != billing_installments.id
+           )`
+        : `
+           AND finance_id IS NULL`
+      : `
+           AND finance_id = ?`;
+  const financeConcurrencyGuardBindings =
+    installment.financeId === null
+      ? financeReceiptId !== null
+        ? [linkedFinanceId]
+        : []
+      : [installment.financeId];
+
   statements.push(
     db
       .prepare(
         `UPDATE billing_installments
          SET status = 'paid',
+             finance_id = ?,
              actual_received_satang = ?,
              actual_wht_satang = ?,
              received_date = ?,
@@ -5092,9 +5367,10 @@ export async function matchScopedInstallmentPayment(
            AND status IN ('planned', 'receivable_created')
            AND version = ?
            AND ${ACTIVE_WORKSPACE_EXISTS_SQL}
-           AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}${existingReceiptAtomicGuardSql}`
+           AND ${buildActiveMemberWithRolesSql(BILLING_STAFF_ROLES)}${financeConcurrencyGuardSql}${existingReceiptAtomicGuardSql}`
       )
       .bind(
+        linkedFinanceId,
         actualReceivedSatang,
         actualWhtSatang,
         receivedDate,
@@ -5107,6 +5383,7 @@ export async function matchScopedInstallmentPayment(
         scope.workspaceId,
         scope.workspaceId,
         scope.userId,
+        ...financeConcurrencyGuardBindings,
         ...existingReceiptAtomicGuardBindings
       ),
     buildBatchGuardStatement(db, {
@@ -5150,6 +5427,7 @@ export async function matchScopedInstallmentPayment(
         actualReceivedSatang,
         actualWhtSatang,
         receivedDate,
+        financeId: linkedFinanceId,
         receiptId: linkedReceiptId,
       },
       occurredAt: nowMs,
@@ -5367,24 +5645,49 @@ export async function issueScopedReceiptForInstallment(
   const rcDocumentId = randomUUID();
   const db = scope.bindings.db;
 
-  // T-042: verify recorded non-void Finance receipts cover actualReceived before issuing RC
-  if (installment.financeId !== null) {
-    const receivedRow = await db
-      .prepare(
-        `SELECT COALESCE(SUM(amount_satang), 0) AS received_satang
-         FROM finance_receipts
-         WHERE workspace_id = ? AND finance_id = ? AND voided_at IS NULL`
-      )
-      .bind(scope.workspaceId, installment.financeId)
-      .first<{ received_satang: number }>();
-    if (Number(receivedRow?.received_satang ?? 0) < actualReceived) {
-      throw new DalError(
-        409,
-        "CONFLICT",
-        scope.requestId,
-        "Recorded finance receipts are less than installment actualReceivedSatang"
-      );
-    }
+  // T-042: unconditionally require linked Finance receivable + non-void Finance receipt covering actualReceived before issuing RC
+  if (installment.financeId === null || installment.financeReceiptId === null) {
+    throw new DalError(
+      409,
+      "CONFLICT",
+      scope.requestId,
+      "Receipt (RC) requires a recorded Finance receivable and non-void Finance receipt"
+    );
+  }
+
+  const linkedReceiptRow = await db
+    .prepare(
+      `SELECT id, amount_satang, voided_at
+       FROM finance_receipts
+       WHERE workspace_id = ? AND id = ? AND finance_id = ?
+       LIMIT 1`
+    )
+    .bind(scope.workspaceId, installment.financeReceiptId, installment.financeId)
+    .first<{ id: string; amount_satang: number; voided_at: number | null }>();
+  if (!linkedReceiptRow || linkedReceiptRow.voided_at !== null) {
+    throw new DalError(
+      409,
+      "CONFLICT",
+      scope.requestId,
+      "Linked Finance receipt is missing or voided"
+    );
+  }
+
+  const receivedRow = await db
+    .prepare(
+      `SELECT COALESCE(SUM(amount_satang), 0) AS received_satang
+       FROM finance_receipts
+       WHERE workspace_id = ? AND finance_id = ? AND voided_at IS NULL`
+    )
+    .bind(scope.workspaceId, installment.financeId)
+    .first<{ received_satang: number }>();
+  if (Number(receivedRow?.received_satang ?? 0) < actualReceived) {
+    throw new DalError(
+      409,
+      "CONFLICT",
+      scope.requestId,
+      "Recorded finance receipts are less than installment actualReceivedSatang"
+    );
   }
 
   const itemDescription = `${qt.docNo ?? qt.id} · ${installment.label}`.slice(
@@ -5395,21 +5698,29 @@ export async function issueScopedReceiptForInstallment(
   const prevRcMatchSql =
     voidOfId !== null ? "rc_document_id = ?" : "rc_document_id IS NULL";
   const prevRcBindings = voidOfId !== null ? [voidOfId] : [];
-  const financeReceiptsCoverageGuardSql =
-    installment.financeId !== null
-      ? `
+  const financeReceiptsCoverageGuardSql = `
+           AND EXISTS (
+             SELECT 1 FROM finance_receipts fr
+             WHERE fr.workspace_id = ?
+               AND fr.id = ?
+               AND fr.finance_id = ?
+               AND fr.voided_at IS NULL
+           )
            AND COALESCE((
              SELECT SUM(fr.amount_satang)
              FROM finance_receipts fr
              WHERE fr.workspace_id = ?
                AND fr.finance_id = ?
                AND fr.voided_at IS NULL
-           ), 0) >= ?`
-      : "";
-  const financeReceiptsCoverageGuardBindings =
-    installment.financeId !== null
-      ? [scope.workspaceId, installment.financeId, actualReceived]
-      : [];
+           ), 0) >= ?`;
+  const financeReceiptsCoverageGuardBindings = [
+    scope.workspaceId,
+    installment.financeReceiptId,
+    installment.financeId,
+    scope.workspaceId,
+    installment.financeId,
+    actualReceived,
+  ];
 
   const statements: D1PreparedStatement[] = [
     db
