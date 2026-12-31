@@ -36,7 +36,10 @@ import {
   checkIdempotencyReplay,
   resolveIdempotencyConflict,
 } from "@/lib/v1/dal/idempotency";
-import { assertActiveParentInWorkspace } from "@/lib/v1/dal/query";
+import {
+  assertActiveParentInWorkspace,
+  DEFAULT_PAGE_SIZE,
+} from "@/lib/v1/dal/query";
 import {
   assertValidScope,
   type Scope,
@@ -1455,7 +1458,7 @@ export async function listScopedBillingClients(
 
   const archived = query?.archived ?? "active";
   const page = query?.page ?? 1;
-  const limit = query?.limit ?? 25;
+  const limit = query?.limit ?? DEFAULT_PAGE_SIZE;
   const offset = (page - 1) * limit;
 
   const whereClauses: string[] = ["workspace_id = ?"];
@@ -2352,7 +2355,7 @@ export async function listScopedBillingDocuments(
   await assertBillingAccess(scope, BILLING_STAFF_ROLES);
 
   const page = query?.page ?? 1;
-  const limit = query?.limit ?? 25;
+  const limit = query?.limit ?? DEFAULT_PAGE_SIZE;
   const offset = (page - 1) * limit;
 
   const whereClauses: string[] = ["d.workspace_id = ?"];

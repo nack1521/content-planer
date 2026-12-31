@@ -5,7 +5,6 @@ import { ExpensesWorkspaceClient } from "@/components/v1/expenses/ExpensesWorksp
 import { V1PageErrorCard } from "@/components/v1/ui/ModuleStateCard";
 import {
   DalError,
-  DEFAULT_PAGE_SIZE,
   EXPENSE_CATEGORIES,
   EXPENSE_SORT_ALLOWLIST,
   EXPENSE_STATUSES,
@@ -24,6 +23,7 @@ import {
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
+import { parseUiPageSize } from "@/lib/v1/ui/pagination";
 
 export const dynamic = "force-dynamic";
 
@@ -118,6 +118,8 @@ function parseExpensesSearchParams(sp: RawSearchParams) {
       ? parsedPage
       : 1;
 
+  const limit = parseUiPageSize(pickSearchParam(sp, "limit"));
+
   const detail = pickSearchParam(sp, "detail")?.trim() || null;
 
   return {
@@ -133,6 +135,7 @@ function parseExpensesSearchParams(sp: RawSearchParams) {
     sortDirection,
     sortKey: `${sortField}:${sortDirection}`,
     page,
+    limit,
     detail,
   };
 }
@@ -224,7 +227,7 @@ export default async function V1ExpensesPage({
           sortField: parsed.sortField,
           sortDirection: parsed.sortDirection,
           page: parsed.page,
-          limit: DEFAULT_PAGE_SIZE,
+          limit: parsed.limit,
         }),
         getScopedApprovalSlots(scope),
         getWorkspaceStorageQuota(scope),
@@ -283,6 +286,7 @@ export default async function V1ExpensesPage({
         initialTotalCount={totalCount}
         initialPage={page}
         initialTotalPages={totalPages}
+        initialPageSize={parsed.limit}
         initialSlots={slots}
         eligibleMembers={eligibleMembers}
         initialSlotsConfigured={slotsConfigured}

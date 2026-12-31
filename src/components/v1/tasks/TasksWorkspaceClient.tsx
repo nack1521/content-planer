@@ -5,7 +5,13 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
 import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
+import {
+  DEFAULT_UI_PAGE_SIZE,
+  parseUiPageSize,
+  type UiPageSize,
+} from "@/lib/v1/ui/pagination";
 import type {
   ScopedTaskDto,
   TaskContentOptionDto,
@@ -37,6 +43,7 @@ interface TasksWorkspaceClientProps {
   initialTotalCount: number;
   initialPage: number;
   initialTotalPages: number;
+  initialPageSize?: UiPageSize;
   initialFilters?: TasksInitialFilters;
   initialContentOptions: TaskContentOptionDto[];
   members: WorkspaceMemberItemDto[];
@@ -49,6 +56,7 @@ export function TasksWorkspaceClient({
   initialTotalCount,
   initialPage,
   initialTotalPages,
+  initialPageSize = DEFAULT_UI_PAGE_SIZE,
   initialFilters,
   initialContentOptions,
   members,
@@ -76,6 +84,9 @@ export function TasksWorkspaceClient({
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [page, setPage] = useState(initialPage);
   const [totalPages, setTotalPages] = useState(initialTotalPages);
+  const [pageSize, setPageSize] = useState<UiPageSize>(() =>
+    parseUiPageSize(initialPageSize)
+  );
   const [viewMode, setViewMode] = useState<TaskViewMode>(
     initialFilters?.view ?? "table"
   );
@@ -135,7 +146,7 @@ export function TasksWorkspaceClient({
   }, [workspaceClearedEpoch]);
 
   const buildTasksUrl = useCallback(
-    (targetPage: number) => {
+    (targetPage: number, targetLimit: UiPageSize = pageSize) => {
       const nextParams = new URLSearchParams();
       if (viewMode !== "table") nextParams.set("view", viewMode);
       if (search.trim()) nextParams.set("q", search.trim());
@@ -143,19 +154,27 @@ export function TasksWorkspaceClient({
       if (priorityFilter) nextParams.set("priority", priorityFilter);
       if (sortKey !== "due_date:asc") nextParams.set("sort", sortKey);
       if (targetPage > 1) nextParams.set("page", String(targetPage));
+      if (targetLimit !== DEFAULT_UI_PAGE_SIZE) {
+        nextParams.set("limit", String(targetLimit));
+      }
       const qStr = nextParams.toString();
       return qStr ? `${pathname}?${qStr}` : pathname;
     },
-    [pathname, viewMode, search, statusFilter, priorityFilter, sortKey]
+    [pathname, viewMode, search, statusFilter, priorityFilter, sortKey, pageSize]
   );
 
   const fetchTasks = useCallback(
-    async (opts?: { targetPage?: number; silent?: boolean }) => {
+    async (opts?: {
+      targetPage?: number;
+      targetLimit?: UiPageSize;
+      silent?: boolean;
+    }) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
       const targetPage = opts?.targetPage ?? page;
+      const targetLimit = opts?.targetLimit ?? pageSize;
       const [sortField, sortDirection] = sortKey.split(":");
       setErrorBanner(null);
       const qs = new URLSearchParams();
@@ -165,7 +184,7 @@ export function TasksWorkspaceClient({
       if (sortField) qs.set("sortField", sortField);
       if (sortDirection) qs.set("sortDirection", sortDirection);
       qs.set("page", String(targetPage));
-      qs.set("limit", "25");
+      qs.set("limit", String(targetLimit));
 
       const cacheKey = `tasks:${qs.toString()}`;
       const cached = !opts?.silent
@@ -219,7 +238,9 @@ export function TasksWorkspaceClient({
           if (resolvedPage !== page) {
             setPage(resolvedPage);
           }
-          router.replace(buildTasksUrl(resolvedPage), { scroll: false });
+          router.replace(buildTasksUrl(resolvedPage, targetLimit), {
+            scroll: false,
+          });
         } else {
           setErrorBanner(messages.app.genericError);
         }
@@ -235,6 +256,7 @@ export function TasksWorkspaceClient({
     [
       workspace.id,
       page,
+      pageSize,
       sortKey,
       search,
       statusFilter,
@@ -272,7 +294,7 @@ export function TasksWorkspaceClient({
     }, 150);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, statusFilter, priorityFilter, sortKey, page]);
+  }, [search, statusFilter, priorityFilter, sortKey, page, pageSize]);
 
   useEffect(() => {
     if (!didMountViewRef.current) {
@@ -782,39 +804,21 @@ export function TasksWorkspaceClient({
         </div>
       )}
 
-      {/* Server pagination bar (25/page) */}
-      {totalPages > 1 && (
-        <div
-          data-v1-tasks-pagination="true"
-          className="flex items-center justify-between gap-3 pt-2"
-        >
-          <button
-            type="button"
-            disabled={page <= 1}
-            data-v1-tasks-prev="true"
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
-          >
-            {messages.app.prev}
-          </button>
-          <span
-            data-v1-tasks-page-info="true"
-            className="v1-tabular text-sm text-[var(--v1-text-muted)]"
-          >
-            {messages.app.pageOf} {page} / {totalPages} ({totalCount}{" "}
-            {messages.planner.countLabel})
-          </span>
-          <button
-            type="button"
-            disabled={page >= totalPages}
-            data-v1-tasks-next="true"
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
-          >
-            {messages.app.next}
-          </button>
-        </div>
-      )}
+      <V1PaginationBar
+        dataPrefix="tasks"
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalCount={totalCount}
+        countLabel={messages.planner.countLabel}
+        loading={loading}
+        messages={messages}
+        onPageChange={(nextPage) => setPage(nextPage)}
+        onPageSizeChange={(nextSize) => {
+          setPageSize(nextSize);
+          setPage(1);
+        }}
+      />
 
       <V1DetailDrawer
         open={drawerOpen}

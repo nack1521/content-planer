@@ -1612,7 +1612,7 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
       (err) => err?.status === 404
     );
 
-    // T-015: Seed 52 tasks -> page 1 = 25, page 2 = 25, page 3 = 2, page=99 clamps to 3
+    // T-015: Seed 52 tasks -> default 10/page (6 pages: 10,..,10,2; page=99 clamps to 6) + explicit limit=25 (3 pages: 25,25,2; page=99 clamps to 3)
     for (let i = 1; i <= 52; i += 1) {
       await db
         .prepare(
@@ -1632,9 +1632,46 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
         .run();
     }
 
-    const tp1 = await (
+    const tp1Default = await (
       await tasksRoute.GET(
         makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=1`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      )
+    ).json();
+    assert.equal(tp1Default.pageSize, 10);
+    assert.equal(tp1Default.totalCount, 52);
+    assert.equal(tp1Default.totalPages, 6);
+    assert.equal(tp1Default.page, 1);
+    assert.equal(tp1Default.items.length, 10);
+
+    const tp6Default = await (
+      await tasksRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=6`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      )
+    ).json();
+    assert.equal(tp6Default.page, 6);
+    assert.equal(tp6Default.items.length, 2);
+
+    const tp99Default = await (
+      await tasksRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=99`, {
+          cookie: owner.cookie,
+        }),
+        { params: Promise.resolve({ workspaceId: wsId }) }
+      )
+    ).json();
+    assert.equal(tp99Default.page, 6);
+    assert.equal(tp99Default.totalPages, 6);
+    assert.equal(tp99Default.items.length, 2);
+
+    const tp1 = await (
+      await tasksRoute.GET(
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=1&limit=25`, {
           cookie: owner.cookie,
         }),
         { params: Promise.resolve({ workspaceId: wsId }) }
@@ -1648,7 +1685,7 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
 
     const tp2 = await (
       await tasksRoute.GET(
-        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=2`, {
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=2&limit=25`, {
           cookie: owner.cookie,
         }),
         { params: Promise.resolve({ workspaceId: wsId }) }
@@ -1659,7 +1696,7 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
 
     const tp3 = await (
       await tasksRoute.GET(
-        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=3`, {
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=3&limit=25`, {
           cookie: owner.cookie,
         }),
         { params: Promise.resolve({ workspaceId: wsId }) }
@@ -1670,7 +1707,7 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
 
     const tp99 = await (
       await tasksRoute.GET(
-        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=99`, {
+        makeRequest(`/api/v1/workspaces/${wsId}/tasks?page=99&limit=25`, {
           cookie: owner.cookie,
         }),
         { params: Promise.resolve({ workspaceId: wsId }) }
@@ -1694,7 +1731,7 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
     assert.equal(tpFiltered.page, 1);
     assert.equal(tpFiltered.items.length, 3);
 
-    // Static check: planner/page.tsx reads searchParams + getScopedContentDetail; tasks/page.tsx uses 25/page (not 50)
+    // Static check: planner/page.tsx reads searchParams + getScopedContentDetail; tasks/page.tsx uses parseUiPageSize + V1PaginationBar
     const plannerPageSrc = readFileSync(
       resolve(process.cwd(), "src/app/(v1)/[locale]/w/[workspaceId]/planner/page.tsx"),
       "utf8"
@@ -1707,7 +1744,7 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
       "utf8"
     );
     assert.match(tasksPageSrc, /searchParams/);
-    assert.match(tasksPageSrc, /DEFAULT_PAGE_SIZE/);
+    assert.match(tasksPageSrc, /parseUiPageSize/);
     assert.equal(tasksPageSrc.includes("limit: 50"), false);
 
     const tasksClientSrc = readFileSync(
@@ -1715,7 +1752,8 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
       "utf8"
     );
     assert.equal(tasksClientSrc.includes('qs.set("limit", "50")'), false);
-    assert.match(tasksClientSrc, /qs\.set\("limit", "25"\)/);
+    assert.match(tasksClientSrc, /V1PaginationBar/);
+    assert.match(tasksClientSrc, /qs\.set\("limit", String\(/);
   });
 
   it("T-016: enforces Secretary published review gate on create, template apply, update, and atomic SQL batch race", async () => {

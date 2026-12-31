@@ -71,6 +71,8 @@
     "next": "Next",
     "today": "Today",
     "pageOf": "Page",
+    "rowsPerPage": "Items per page",
+    "perPageUnit": "page",
     "requestRef": "Reference",
     "readOnly": "Read-only access",
     "offlineUnsaved": "Offline with unsaved changes",

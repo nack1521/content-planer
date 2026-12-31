@@ -1,9 +1,11 @@
 "use client";
 
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
+import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
 import {
   TRANSACTION_DIRECTIONS,
   TRANSACTION_SETTLEMENT_STATUSES,
@@ -28,6 +30,11 @@ import {
   parseThbToSatang,
   satangToThbInput,
 } from "@/lib/v1/ui/money";
+import {
+  DEFAULT_UI_PAGE_SIZE,
+  parseUiPageSize,
+  type UiPageSize,
+} from "@/lib/v1/ui/pagination";
 
 interface TransactionsLedgerPanelProps {
   initialData: TransactionListResult;
@@ -97,6 +104,8 @@ export function TransactionsLedgerPanel({
   contentOptions,
   onStakeholderCreated,
 }: TransactionsLedgerPanelProps) {
+  const router = useRouter();
+  const pathname = usePathname();
   const {
     locale,
     messages,
@@ -108,6 +117,9 @@ export function TransactionsLedgerPanel({
   const [items, setItems] = useState<TransactionDto[]>(initialData.items);
   const [total, setTotal] = useState(initialData.total);
   const [page, setPage] = useState(initialData.page);
+  const [pageSize, setPageSize] = useState<UiPageSize>(() =>
+    parseUiPageSize(initialData.pageSize)
+  );
   const [totalPages, setTotalPages] = useState(initialData.totalPages);
   const [summary, setSummary] = useState<TransactionSummaryDto | null>(
     initialData.summary
@@ -205,7 +217,7 @@ export function TransactionsLedgerPanel({
   }, [drawerOpen, isVoided, form, baseline, voidReason]);
 
   const buildQueryParams = useCallback(
-    (targetPage: number, limit = 25) => {
+    (targetPage: number, limit: number = pageSize) => {
       const qs = new URLSearchParams();
       qs.set("page", String(targetPage));
       qs.set("limit", String(limit));
@@ -220,6 +232,7 @@ export function TransactionsLedgerPanel({
       return qs;
     },
     [
+      pageSize,
       search,
       directionFilter,
       payerFilter,
@@ -231,14 +244,32 @@ export function TransactionsLedgerPanel({
     ]
   );
 
+  const syncTransactionsUrl = useCallback(
+    (targetPage: number, targetLimit: UiPageSize) => {
+      const next = new URLSearchParams();
+      next.set("tab", "transactions");
+      if (targetPage > 1) next.set("page", String(targetPage));
+      if (targetLimit !== DEFAULT_UI_PAGE_SIZE) {
+        next.set("limit", String(targetLimit));
+      }
+      router.replace(`${pathname}?${next.toString()}`, { scroll: false });
+    },
+    [pathname, router]
+  );
+
   const fetchTransactions = useCallback(
-    async (opts?: { targetPage?: number; silent?: boolean }) => {
+    async (opts?: {
+      targetPage?: number;
+      targetLimit?: UiPageSize;
+      silent?: boolean;
+    }) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
       const targetPage = opts?.targetPage ?? page;
-      const qs = buildQueryParams(targetPage, 25);
+      const targetLimit = opts?.targetLimit ?? pageSize;
+      const qs = buildQueryParams(targetPage, targetLimit);
 
       if (!opts?.silent) setLoading(true);
       setFetchError(null);
@@ -288,7 +319,7 @@ export function TransactionsLedgerPanel({
         setLoading(false);
       }
     },
-    [workspace.id, page, buildQueryParams, clearWorkspaceClientState]
+    [workspace.id, page, pageSize, buildQueryParams, clearWorkspaceClientState]
   );
 
   useEffect(() => {
@@ -1335,30 +1366,25 @@ export function TransactionsLedgerPanel({
         </>
       )}
 
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between gap-2 pt-2">
-          <button
-            type="button"
-            disabled={page <= 1}
-            onClick={() => void fetchTransactions({ targetPage: page - 1 })}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3.5 text-sm font-medium text-[var(--v1-text)] disabled:opacity-45"
-          >
-            {messages.app.prev}
-          </button>
-          <span className="v1-tabular text-sm text-[var(--v1-text-muted)]">
-            {messages.app.pageOf} {page} / {totalPages}
-          </span>
-          <button
-            type="button"
-            disabled={page >= totalPages}
-            onClick={() => void fetchTransactions({ targetPage: page + 1 })}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3.5 text-sm font-medium text-[var(--v1-text)] disabled:opacity-45"
-          >
-            {messages.app.next}
-          </button>
-        </div>
-      )}
+      <V1PaginationBar
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalCount={total}
+        loading={loading}
+        messages={messages}
+        onPageChange={(nextPage) => {
+          setPage(nextPage);
+          syncTransactionsUrl(nextPage, pageSize);
+          void fetchTransactions({ targetPage: nextPage });
+        }}
+        onPageSizeChange={(nextSize) => {
+          setPageSize(nextSize);
+          setPage(1);
+          syncTransactionsUrl(1, nextSize);
+          void fetchTransactions({ targetPage: 1, targetLimit: nextSize });
+        }}
+      />
 
       {/* Create / Edit Manual or Linked Transaction Drawer */}
       <V1DetailDrawer

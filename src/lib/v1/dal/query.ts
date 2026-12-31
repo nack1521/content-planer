@@ -36,7 +36,7 @@ import {
   type WorkspaceRole,
 } from "@/lib/v1/dal/scope";
 
-export const DEFAULT_PAGE_SIZE = 25;
+export const DEFAULT_PAGE_SIZE = 10;
 export const MAX_PAGE_SIZE = 100;
 
 export type SortDirection = "asc" | "desc";

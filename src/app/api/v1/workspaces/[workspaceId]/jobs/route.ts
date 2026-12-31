@@ -5,6 +5,7 @@ import {
   resolveMutationScope,
 } from "@/lib/v1/auth/route-helpers";
 import { DalError } from "@/lib/v1/dal/errors";
+import { DEFAULT_PAGE_SIZE } from "@/lib/v1/dal/query";
 import { createScopedJob, listScopedJobsFiltered } from "@/lib/v1/dal/jobs";
 import { resolveScope } from "@/lib/v1/dal/scope";
 import {
@@ -45,7 +46,7 @@ export async function GET(
     );
     const limit = parsePositiveIntQuery(
       url.searchParams.get("limit"),
-      25,
+      DEFAULT_PAGE_SIZE,
       1,
       100,
       requestId

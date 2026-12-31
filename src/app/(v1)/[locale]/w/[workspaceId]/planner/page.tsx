@@ -11,7 +11,6 @@ import {
   CONTENT_PLANNER_SORT_ALLOWLIST,
   CONTENT_STATUSES,
   DalError,
-  DEFAULT_PAGE_SIZE,
   getScopedContentDetail,
   listContentItemsFiltered,
   listScopedPillars,
@@ -25,6 +24,7 @@ import {
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
+import { parseUiPageSize } from "@/lib/v1/ui/pagination";
 
 export const dynamic = "force-dynamic";
 
@@ -125,6 +125,8 @@ function parsePlannerSearchParams(sp: RawSearchParams) {
       ? parsedPage
       : 1;
 
+  const limit = parseUiPageSize(pickSearchParam(sp, "limit"));
+
   const detail =
     pickSearchParam(sp, "detail")?.trim() ||
     pickSearchParam(sp, "item")?.trim() ||
@@ -143,6 +145,7 @@ function parsePlannerSearchParams(sp: RawSearchParams) {
     sortDirection,
     sortKey: `${sortField}:${sortDirection}`,
     page,
+    limit,
     detail,
   };
 }
@@ -212,7 +215,7 @@ export default async function V1PlannerPage({
         sortField: parsed.sortField,
         sortDirection: parsed.sortDirection,
         page: parsed.page,
-        limit: DEFAULT_PAGE_SIZE,
+        limit: parsed.limit,
       }),
       listScopedPillars(guard.scope),
       listScopedSavedViews(guard.scope, { moduleKey: "planner" }),
@@ -262,6 +265,7 @@ export default async function V1PlannerPage({
         initialTotalCount={totalCount}
         initialPage={page}
         initialTotalPages={totalPages}
+        initialPageSize={parsed.limit}
         initialFilters={{
           view: parsed.view,
           q: parsed.q,

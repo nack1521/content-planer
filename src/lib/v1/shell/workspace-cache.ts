@@ -168,14 +168,14 @@ export function buildPreloadPlan(params: {
   const candidates: Array<PreloadTarget & { allowed: boolean }> = [
     {
       section: "planner",
-      resourceKey: "planner:sortField=created_at&sortDirection=desc&page=1&limit=25",
-      url: `/api/v1/workspaces/${ws}/content?sortField=created_at&sortDirection=desc&page=1&limit=25`,
+      resourceKey: "planner:sortField=created_at&sortDirection=desc&page=1&limit=10",
+      url: `/api/v1/workspaces/${ws}/content?sortField=created_at&sortDirection=desc&page=1&limit=10`,
       allowed: modules.planner !== false,
     },
     {
       section: "tasks",
-      resourceKey: "tasks:sortField=due_date&sortDirection=asc&page=1&limit=25",
-      url: `/api/v1/workspaces/${ws}/tasks?sortField=due_date&sortDirection=asc&page=1&limit=25`,
+      resourceKey: "tasks:sortField=due_date&sortDirection=asc&page=1&limit=10",
+      url: `/api/v1/workspaces/${ws}/tasks?sortField=due_date&sortDirection=asc&page=1&limit=10`,
       allowed: modules.tasks !== false,
     },
     {
@@ -186,26 +186,26 @@ export function buildPreloadPlan(params: {
     },
     {
       section: "ideas",
-      resourceKey: "ideas:default",
-      url: `/api/v1/workspaces/${ws}/content?unscheduled=1&limit=50`,
+      resourceKey: "ideas:unscheduled=1&page=1&limit=10",
+      url: `/api/v1/workspaces/${ws}/content?unscheduled=1&page=1&limit=10`,
       allowed: modules.ideas !== false && role !== "kol",
     },
     {
       section: "jobs",
-      resourceKey: "jobs:sortField=created_at&sortDirection=desc&page=1&limit=25",
-      url: `/api/v1/workspaces/${ws}/jobs?sortField=created_at&sortDirection=desc&page=1&limit=25`,
+      resourceKey: "jobs:sortField=created_at&sortDirection=desc&page=1&limit=10",
+      url: `/api/v1/workspaces/${ws}/jobs?sortField=created_at&sortDirection=desc&page=1&limit=10`,
       allowed: modules.jobs !== false && flags.jobs !== false,
     },
     {
       section: "items",
-      resourceKey: "items:sortField=created_at&sortDirection=desc&page=1&limit=25",
-      url: `/api/v1/workspaces/${ws}/items?sortField=created_at&sortDirection=desc&page=1&limit=25`,
+      resourceKey: "items:sortField=created_at&sortDirection=desc&page=1&limit=10",
+      url: `/api/v1/workspaces/${ws}/items?sortField=created_at&sortDirection=desc&page=1&limit=10`,
       allowed: modules.items !== false && flags.items !== false,
     },
     {
       section: "expenses",
-      resourceKey: "expenses:sortField=created_at&sortDirection=desc&page=1&limit=25",
-      url: `/api/v1/workspaces/${ws}/expenses?sortField=created_at&sortDirection=desc&page=1&limit=25`,
+      resourceKey: "expenses:sortField=created_at&sortDirection=desc&page=1&limit=10",
+      url: `/api/v1/workspaces/${ws}/expenses?sortField=created_at&sortDirection=desc&page=1&limit=10`,
       allowed:
         isFinancialStaff &&
         modules.expenses !== false &&
@@ -213,8 +213,8 @@ export function buildPreloadPlan(params: {
     },
     {
       section: "finance",
-      resourceKey: "finance:sortField=due_date&sortDirection=asc&page=1&limit=25",
-      url: `/api/v1/workspaces/${ws}/finances?sortField=due_date&sortDirection=asc&page=1&limit=25`,
+      resourceKey: "finance:sortField=due_date&sortDirection=asc&page=1&limit=10",
+      url: `/api/v1/workspaces/${ws}/finances?sortField=due_date&sortDirection=asc&page=1&limit=10`,
       allowed:
         isFinancialStaff &&
         modules.finance !== false &&

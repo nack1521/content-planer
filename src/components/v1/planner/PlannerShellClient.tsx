@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
 import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
 import { V1_PLATFORMS } from "@/lib/v1/dal/constants";
@@ -24,6 +25,11 @@ import {
   getCompactMilestoneSummary,
   type MilestoneStageKey,
 } from "@/lib/v1/ui/dates";
+import {
+  DEFAULT_UI_PAGE_SIZE,
+  parseUiPageSize,
+  type UiPageSize,
+} from "@/lib/v1/ui/pagination";
 
 type PlannerViewMode = "table" | "card" | "kanban";
 
@@ -45,6 +51,7 @@ interface PlannerShellClientProps {
   initialTotalCount: number;
   initialPage: number;
   initialTotalPages: number;
+  initialPageSize?: UiPageSize;
   initialFilters?: PlannerInitialFilters;
   initialDeepLinkItem?: ContentItemDto | null;
   pillars: ContentPillarDto[];
@@ -58,6 +65,7 @@ export function PlannerShellClient({
   initialTotalCount,
   initialPage,
   initialTotalPages,
+  initialPageSize = DEFAULT_UI_PAGE_SIZE,
   initialFilters,
   initialDeepLinkItem = null,
   pillars,
@@ -90,6 +98,9 @@ export function PlannerShellClient({
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [page, setPage] = useState(initialPage);
   const [totalPages, setTotalPages] = useState(initialTotalPages);
+  const [pageSize, setPageSize] = useState<UiPageSize>(() =>
+    parseUiPageSize(initialPageSize)
+  );
   const [loading, setLoading] = useState(false);
   const [fetchError, setFetchError] = useState<{
     code: string;
@@ -188,12 +199,17 @@ export function PlannerShellClient({
   }, [pillars, locale]);
 
   const fetchItems = useCallback(
-    async (opts?: { targetPage?: number; silent?: boolean }) => {
+    async (opts?: {
+      targetPage?: number;
+      targetLimit?: UiPageSize;
+      silent?: boolean;
+    }) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
       const targetPage = opts?.targetPage ?? page;
+      const targetLimit = opts?.targetLimit ?? pageSize;
       const [sortField, sortDirection] = sortKey.split(":");
       const qs = new URLSearchParams();
       if (search.trim()) qs.set("q", search.trim());
@@ -206,7 +222,7 @@ export function PlannerShellClient({
       if (sortField) qs.set("sortField", sortField);
       if (sortDirection) qs.set("sortDirection", sortDirection);
       qs.set("page", String(targetPage));
-      qs.set("limit", "25");
+      qs.set("limit", String(targetLimit));
 
       const cacheKey = `planner:${qs.toString()}`;
       const cached = !opts?.silent
@@ -280,6 +296,7 @@ export function PlannerShellClient({
     [
       workspace.id,
       page,
+      pageSize,
       sortKey,
       search,
       statusFilter,
@@ -295,9 +312,14 @@ export function PlannerShellClient({
   );
 
   const buildPlannerUrl = useCallback(
-    (overrides?: { targetPage?: number; detailKey?: string | null }) => {
+    (overrides?: {
+      targetPage?: number;
+      targetLimit?: UiPageSize;
+      detailKey?: string | null;
+    }) => {
       const nextParams = new URLSearchParams();
       const targetPage = overrides?.targetPage ?? page;
+      const targetLimit = overrides?.targetLimit ?? pageSize;
       const targetDetail =
         overrides && "detailKey" in overrides
           ? overrides.detailKey
@@ -312,6 +334,9 @@ export function PlannerShellClient({
       if (archivedFilter !== "active") nextParams.set("archived", archivedFilter);
       if (sortKey !== "created_at:desc") nextParams.set("sort", sortKey);
       if (targetPage > 1) nextParams.set("page", String(targetPage));
+      if (targetLimit !== DEFAULT_UI_PAGE_SIZE) {
+        nextParams.set("limit", String(targetLimit));
+      }
       if (targetDetail) nextParams.set("detail", targetDetail);
       const qStr = nextParams.toString();
       return qStr ? `${pathname}?${qStr}` : pathname;
@@ -328,6 +353,7 @@ export function PlannerShellClient({
       archivedFilter,
       sortKey,
       page,
+      pageSize,
       activeDetailKey,
     ]
   );
@@ -357,6 +383,7 @@ export function PlannerShellClient({
     archivedFilter,
     sortKey,
     page,
+    pageSize,
   ]);
 
   // Sync URL when viewMode or activeDetailKey changes without refetching list.
@@ -1216,30 +1243,19 @@ export function PlannerShellClient({
         </>
       )}
 
-      {/* Server pagination bar (25/page) */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between gap-3 pt-2">
-          <button
-            type="button"
-            disabled={page <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
-          >
-            {messages.app.prev}
-          </button>
-          <span className="v1-tabular text-sm text-[var(--v1-text-muted)]">
-            {messages.app.pageOf} {page} / {totalPages}
-          </span>
-          <button
-            type="button"
-            disabled={page >= totalPages}
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-            className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-4 text-sm font-medium text-[var(--v1-text)] disabled:opacity-50"
-          >
-            {messages.app.next}
-          </button>
-        </div>
-      )}
+      <V1PaginationBar
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalCount={totalCount}
+        loading={loading}
+        messages={messages}
+        onPageChange={(nextPage) => setPage(nextPage)}
+        onPageSizeChange={(nextSize) => {
+          setPageSize(nextSize);
+          setPage(1);
+        }}
+      />
 
       <ContentDetailDrawer
         open={

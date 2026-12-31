@@ -8,6 +8,7 @@ import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
 import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import {
   DERIVED_FINANCE_STATUSES,
@@ -31,6 +32,11 @@ import {
   parseThbToSatang,
   satangToThbInput,
 } from "@/lib/v1/ui/money";
+import {
+  DEFAULT_UI_PAGE_SIZE,
+  parseUiPageSize,
+  type UiPageSize,
+} from "@/lib/v1/ui/pagination";
 
 type FinanceViewMode = "table" | "card";
 
@@ -55,6 +61,7 @@ interface FinanceWorkspaceClientProps {
   initialTotalCount: number;
   initialPage: number;
   initialTotalPages: number;
+  initialPageSize?: UiPageSize;
   initialSummary: WorkspaceFinanceSummaryDto;
   initialQuota: { usedBytes: number; limitBytes: number };
   contentOptions: Array<{ id: string; code: string; title: string }>;
@@ -122,6 +129,7 @@ export function FinanceWorkspaceClient({
   initialTotalCount,
   initialPage,
   initialTotalPages,
+  initialPageSize = DEFAULT_UI_PAGE_SIZE,
   initialSummary,
   initialQuota,
   contentOptions,
@@ -167,6 +175,9 @@ export function FinanceWorkspaceClient({
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [page, setPage] = useState(initialPage);
   const [totalPages, setTotalPages] = useState(initialTotalPages);
+  const [pageSize, setPageSize] = useState<UiPageSize>(() =>
+    parseUiPageSize(initialPageSize)
+  );
   const [summary, setSummary] = useState<WorkspaceFinanceSummaryDto | null>(
     initialSummary
   );
@@ -357,6 +368,7 @@ export function FinanceWorkspaceClient({
   const buildFinanceUrl = useCallback(
     (overrides?: {
       targetPage?: number;
+      targetLimit?: UiPageSize;
       detailKey?: string | null;
       viewOverride?: FinanceViewMode;
       tabOverride?: "bills" | "transactions" | "documents";
@@ -372,6 +384,7 @@ export function FinanceWorkspaceClient({
         return `${pathname}?${next.toString()}`;
       }
       const targetPage = overrides?.targetPage ?? page;
+      const targetLimit = overrides?.targetLimit ?? pageSize;
       const targetView = overrides?.viewOverride ?? viewMode;
       const targetDetail =
         overrides && "detailKey" in overrides
@@ -391,6 +404,9 @@ export function FinanceWorkspaceClient({
       if (archivedFilter !== "active") next.set("archived", archivedFilter);
       if (sortKey !== "due_date:asc") next.set("sort", sortKey);
       if (targetPage > 1) next.set("page", String(targetPage));
+      if (targetLimit !== DEFAULT_UI_PAGE_SIZE) {
+        next.set("limit", String(targetLimit));
+      }
       if (targetDetail) next.set("detail", targetDetail);
       const qs = next.toString();
       return qs ? `${pathname}?${qs}` : pathname;
@@ -408,6 +424,7 @@ export function FinanceWorkspaceClient({
       archivedFilter,
       sortKey,
       page,
+      pageSize,
       activeDetailKey,
     ]
   );
@@ -422,12 +439,17 @@ export function FinanceWorkspaceClient({
   };
 
   const fetchFinances = useCallback(
-    async (opts?: { targetPage?: number; silent?: boolean }) => {
+    async (opts?: {
+      targetPage?: number;
+      targetLimit?: UiPageSize;
+      silent?: boolean;
+    }) => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
       const targetPage = opts?.targetPage ?? page;
+      const targetLimit = opts?.targetLimit ?? pageSize;
       const [sortField, sortDirection] = sortKey.split(":");
       const qs = new URLSearchParams();
       if (search.trim()) qs.set("q", search.trim());
@@ -440,7 +462,7 @@ export function FinanceWorkspaceClient({
       if (sortField) qs.set("sortField", sortField);
       if (sortDirection) qs.set("sortDirection", sortDirection);
       qs.set("page", String(targetPage));
-      qs.set("limit", "25");
+      qs.set("limit", String(targetLimit));
 
       const cacheKey = `finance:${qs.toString()}`;
       if (opts?.silent) {
@@ -456,7 +478,7 @@ export function FinanceWorkspaceClient({
         }>(cacheKey);
         if (cached?.items) {
           const total = cached.total ?? cached.items.length;
-          const limit = cached.limit ?? 25;
+          const limit = cached.limit ?? targetLimit;
           setItems(cached.items);
           setTotalCount(total);
           setPage(cached.page ?? targetPage);
@@ -509,7 +531,7 @@ export function FinanceWorkspaceClient({
         }
         writeWorkspaceCache(cacheKey, data);
         const total = data.total ?? 0;
-        const limit = data.limit ?? 25;
+        const limit = data.limit ?? targetLimit;
         setItems(data.items ?? []);
         setTotalCount(total);
         setPage(data.page ?? 1);
@@ -529,6 +551,7 @@ export function FinanceWorkspaceClient({
     [
       workspace.id,
       page,
+      pageSize,
       sortKey,
       search,
       statusFilter,
@@ -745,6 +768,15 @@ export function FinanceWorkspaceClient({
     setPage(nextPage);
     router.replace(buildFinanceUrl({ targetPage: nextPage }), { scroll: false });
     void fetchFinances({ targetPage: nextPage });
+  };
+
+  const handlePageSizeChange = (nextSize: UiPageSize) => {
+    setPageSize(nextSize);
+    setPage(1);
+    router.replace(buildFinanceUrl({ targetPage: 1, targetLimit: nextSize }), {
+      scroll: false,
+    });
+    void fetchFinances({ targetPage: 1, targetLimit: nextSize });
   };
 
   const handleClearFilters = () => {
@@ -1845,30 +1877,16 @@ export function FinanceWorkspaceClient({
         </div>
       )}
 
-      {/* Pagination */}
-      {totalPages > 1 && (
-        <div className="flex items-center justify-between gap-2 pt-2">
-          <button
-            type="button"
-            disabled={page <= 1}
-            onClick={() => handlePageChange(page - 1)}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3.5 text-sm font-medium text-[var(--v1-text)] disabled:opacity-45"
-          >
-            {messages.app.prev}
-          </button>
-          <span className="v1-tabular text-sm text-[var(--v1-text-muted)]">
-            {messages.app.pageOf} {page} / {totalPages}
-          </span>
-          <button
-            type="button"
-            disabled={page >= totalPages}
-            onClick={() => handlePageChange(page + 1)}
-            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3.5 text-sm font-medium text-[var(--v1-text)] disabled:opacity-45"
-          >
-            {messages.app.next}
-          </button>
-        </div>
-      )}
+      <V1PaginationBar
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalCount={totalCount}
+        loading={loading}
+        messages={messages}
+        onPageChange={handlePageChange}
+        onPageSizeChange={handlePageSizeChange}
+      />
 
       {/* Create / Detail Drawer */}
       <V1DetailDrawer

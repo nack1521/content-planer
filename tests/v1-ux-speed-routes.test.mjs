@@ -9,7 +9,15 @@ import {
   buildWorkspacePath,
   replaceLocaleInV1Path,
 } from "../src/lib/v1/i18n.ts";
+import {
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+} from "../src/lib/v1/dal/query.ts";
 import { buildSafeWorkspaceNextPath } from "../src/lib/v1/shell/workspace-page-guard.ts";
+import {
+  DEFAULT_UI_PAGE_SIZE,
+  parseUiPageSize,
+} from "../src/lib/v1/ui/pagination.ts";
 import {
   buildPreloadPlan,
   buildWorkspaceCacheKey,
@@ -270,4 +278,55 @@ test("buildPreloadPlan enforces role, module, flag gating and skips activeSectio
   assert.ok(!gatedSections.includes("jobs"));
   assert.ok(!gatedSections.includes("expenses"));
   assert.ok(gatedSections.includes("items"));
+});
+
+test("pagination defaults use 10/page (max 100) and preload list targets use limit=10 (T-060)", () => {
+  assert.equal(DEFAULT_PAGE_SIZE, 10);
+  assert.equal(MAX_PAGE_SIZE, 100);
+  assert.equal(DEFAULT_UI_PAGE_SIZE, 10);
+
+  assert.equal(parseUiPageSize(undefined), 10);
+  assert.equal(parseUiPageSize(null), 10);
+  assert.equal(parseUiPageSize(""), 10);
+  assert.equal(parseUiPageSize("10"), 10);
+  assert.equal(parseUiPageSize(10), 10);
+  assert.equal(parseUiPageSize("25"), 25);
+  assert.equal(parseUiPageSize(25), 25);
+  assert.equal(parseUiPageSize("50"), 10);
+  assert.equal(parseUiPageSize(0), 10);
+  assert.equal(parseUiPageSize("invalid"), 10);
+
+  const plan = buildPreloadPlan({
+    workspaceId: "ws_1",
+    role: "owner",
+    modules: {
+      planner: true,
+      summary: true,
+      tasks: true,
+      calendar: true,
+      ideas: true,
+      jobs: true,
+      items: true,
+      expenses: true,
+      finance: true,
+    },
+    flags: {
+      jobs: true,
+      items: true,
+      expenses: true,
+      finance: true,
+      kanban: true,
+      uploads: true,
+    },
+    activeSection: "calendar",
+  });
+
+  const listTargets = plan.filter((t) => t.section !== "summary");
+  assert.ok(listTargets.length > 0);
+  for (const target of listTargets) {
+    assert.match(target.url, /[?&]limit=10(?:&|$)/);
+    assert.match(target.resourceKey, /limit=10(?:&|$)/);
+    assert.equal(target.url.includes("limit=25"), false);
+    assert.equal(target.url.includes("limit=50"), false);
+  }
 });

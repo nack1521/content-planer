@@ -1,30 +1,56 @@
 "use client";
 
+import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
+import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
 import type { ContentItemDto } from "@/lib/v1/dal/dto";
 import { V1_PLATFORMS, type V1Platform } from "@/lib/v1/dal/constants";
 import type { ReferenceAccountDto } from "@/lib/v1/dal/references";
 import type { ContentPillarDto } from "@/lib/v1/dal/workspace-settings";
+import {
+  DEFAULT_UI_PAGE_SIZE,
+  parseUiPageSize,
+  type UiPageSize,
+} from "@/lib/v1/ui/pagination";
 
 interface IdeasWorkspaceClientProps {
+  initialTab?: "ideas" | "references";
   initialIdeas: ContentItemDto[];
+  initialIdeasTotalCount?: number;
+  initialIdeasPage?: number;
+  initialIdeasTotalPages?: number;
   initialReferences: ReferenceAccountDto[];
+  initialReferencesTotalCount?: number;
+  initialReferencesPage?: number;
+  initialReferencesTotalPages?: number;
+  initialPageSize?: UiPageSize;
   pillars: ContentPillarDto[];
 }
 
 export function IdeasWorkspaceClient({
+  initialTab = "ideas",
   initialIdeas,
+  initialIdeasTotalCount = initialIdeas.length,
+  initialIdeasPage = 1,
+  initialIdeasTotalPages = 1,
   initialReferences,
+  initialReferencesTotalCount = initialReferences.length,
+  initialReferencesPage = 1,
+  initialReferencesTotalPages = 1,
+  initialPageSize = DEFAULT_UI_PAGE_SIZE,
   pillars,
 }: IdeasWorkspaceClientProps) {
+  const router = useRouter();
+  const pathname = usePathname();
   const {
     messages,
     workspace,
     role,
+    readWorkspaceCache,
     writeWorkspaceCache,
     invalidateWorkspaceCache,
     clearWorkspaceClientState,
@@ -34,10 +60,31 @@ export function IdeasWorkspaceClient({
   const canWrite =
     role === "owner" || role === "manager" || role === "secretary";
 
-  const [tab, setTab] = useState<"ideas" | "references">("ideas");
+  const [tab, setTab] = useState<"ideas" | "references">(initialTab);
+  const [pageSize, setPageSize] = useState<UiPageSize>(() =>
+    parseUiPageSize(initialPageSize)
+  );
   const [ideas, setIdeas] = useState<ContentItemDto[]>(initialIdeas);
+  const [ideasTotalCount, setIdeasTotalCount] = useState(
+    initialIdeasTotalCount
+  );
+  const [ideasPage, setIdeasPage] = useState(initialIdeasPage);
+  const [ideasTotalPages, setIdeasTotalPages] = useState(
+    initialIdeasTotalPages
+  );
+  const [ideasLoading, setIdeasLoading] = useState(false);
+
   const [references, setReferences] =
     useState<ReferenceAccountDto[]>(initialReferences);
+  const [referencesTotalCount, setReferencesTotalCount] = useState(
+    initialReferencesTotalCount
+  );
+  const [referencesPage, setReferencesPage] = useState(initialReferencesPage);
+  const [referencesTotalPages, setReferencesTotalPages] = useState(
+    initialReferencesTotalPages
+  );
+  const [referencesLoading, setReferencesLoading] = useState(false);
+
   const [quickTitle, setQuickTitle] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -57,69 +104,210 @@ export function IdeasWorkspaceClient({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const clearedEpochRef = useRef(workspaceClearedEpoch);
 
+  const buildIdeasUrl = useCallback(
+    (
+      nextTab: "ideas" | "references",
+      nextPage: number,
+      nextLimit: UiPageSize
+    ) => {
+      const qs = new URLSearchParams();
+      if (nextTab === "references") qs.set("tab", "references");
+      if (nextPage > 1) qs.set("page", String(nextPage));
+      if (nextLimit !== DEFAULT_UI_PAGE_SIZE) {
+        qs.set("limit", String(nextLimit));
+      }
+      const qStr = qs.toString();
+      return qStr ? `${pathname}?${qStr}` : pathname;
+    },
+    [pathname]
+  );
+
+  const clearLocalLists = useCallback(() => {
+    setIdeas([]);
+    setIdeasTotalCount(0);
+    setIdeasPage(1);
+    setIdeasTotalPages(1);
+    setReferences([]);
+    setReferencesTotalCount(0);
+    setReferencesPage(1);
+    setReferencesTotalPages(1);
+    setActiveIdeaId(null);
+    setRefDrawerOpen(false);
+    setEditingRef(null);
+  }, []);
+
   useEffect(() => {
     if (workspaceClearedEpoch === clearedEpochRef.current) {
       return;
     }
     clearedEpochRef.current = workspaceClearedEpoch;
-    setIdeas([]);
-    setReferences([]);
-    setActiveIdeaId(null);
-    setRefDrawerOpen(false);
-    setEditingRef(null);
-  }, [workspaceClearedEpoch]);
+    clearLocalLists();
+  }, [workspaceClearedEpoch, clearLocalLists]);
 
-  const reloadIdeas = useCallback(async () => {
-    const res = await fetch(
-      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content?unscheduled=1&limit=50`,
-      { method: "GET", cache: "no-store", credentials: "same-origin" }
-    );
-    const data = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      items?: ContentItemDto[];
-    } | null;
-    if (res.status === 401 || res.status === 403 || res.status === 404) {
-      clearWorkspaceClientState();
-      setIdeas([]);
-      setReferences([]);
-      setActiveIdeaId(null);
-      setRefDrawerOpen(false);
-      setEditingRef(null);
-      return;
-    }
-    if (res.ok && data?.ok) {
-      writeWorkspaceCache("ideas:default", data);
-      setIdeas(data.items ?? []);
-    }
-  }, [workspace.id, clearWorkspaceClientState, writeWorkspaceCache]);
+  const reloadIdeas = useCallback(
+    async (opts?: { targetPage?: number; targetLimit?: UiPageSize }) => {
+      const targetPage = opts?.targetPage ?? ideasPage;
+      const targetLimit = opts?.targetLimit ?? pageSize;
+      const qs = `unscheduled=1&page=${targetPage}&limit=${targetLimit}`;
+      const cacheKey = `ideas:${qs}`;
+      const cached = readWorkspaceCache<{
+        items?: ContentItemDto[];
+        totalCount?: number;
+        page?: number;
+        totalPages?: number;
+      }>(cacheKey);
+      if (cached?.items) {
+        setIdeas(cached.items);
+        setIdeasTotalCount(cached.totalCount ?? cached.items.length);
+        setIdeasPage(cached.page ?? targetPage);
+        setIdeasTotalPages(cached.totalPages ?? 1);
+      } else {
+        setIdeasLoading(true);
+      }
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/content?${qs}`,
+          { method: "GET", cache: "no-store", credentials: "same-origin" }
+        );
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          items?: ContentItemDto[];
+          totalCount?: number;
+          page?: number;
+          totalPages?: number;
+        } | null;
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+          clearLocalLists();
+          return;
+        }
+        if (res.ok && data?.ok) {
+          writeWorkspaceCache(cacheKey, data);
+          setIdeas(data.items ?? []);
+          setIdeasTotalCount(data.totalCount ?? 0);
+          setIdeasPage(data.page ?? targetPage);
+          setIdeasTotalPages(data.totalPages ?? 1);
+        }
+      } finally {
+        setIdeasLoading(false);
+      }
+    },
+    [
+      workspace.id,
+      ideasPage,
+      pageSize,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      clearWorkspaceClientState,
+      clearLocalLists,
+    ]
+  );
 
   useEffect(() => {
-    writeWorkspaceCache("ideas:default", { ok: true, items: initialIdeas });
+    writeWorkspaceCache(
+      `ideas:unscheduled=1&page=${initialIdeasPage}&limit=${initialPageSize}`,
+      {
+        ok: true,
+        items: initialIdeas,
+        totalCount: initialIdeasTotalCount,
+        page: initialIdeasPage,
+        totalPages: initialIdeasTotalPages,
+      }
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace.id]);
 
-  const reloadReferences = useCallback(async () => {
-    const res = await fetch(
-      `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/references?limit=50`,
-      { method: "GET", cache: "no-store", credentials: "same-origin" }
-    );
-    if (res.status === 401 || res.status === 403 || res.status === 404) {
-      clearWorkspaceClientState();
-      setIdeas([]);
-      setReferences([]);
-      setActiveIdeaId(null);
-      setRefDrawerOpen(false);
-      setEditingRef(null);
-      return;
-    }
-    const data = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      items?: ReferenceAccountDto[];
-    } | null;
-    if (res.ok && data?.ok) {
-      setReferences(data.items ?? []);
-    }
-  }, [workspace.id, clearWorkspaceClientState]);
+  const reloadReferences = useCallback(
+    async (opts?: { targetPage?: number; targetLimit?: UiPageSize }) => {
+      const targetPage = opts?.targetPage ?? referencesPage;
+      const targetLimit = opts?.targetLimit ?? pageSize;
+      const qs = `page=${targetPage}&limit=${targetLimit}`;
+      const cacheKey = `references:${qs}`;
+      const cached = readWorkspaceCache<{
+        items?: ReferenceAccountDto[];
+        totalCount?: number;
+        page?: number;
+        totalPages?: number;
+      }>(cacheKey);
+      if (cached?.items) {
+        setReferences(cached.items);
+        setReferencesTotalCount(cached.totalCount ?? cached.items.length);
+        setReferencesPage(cached.page ?? targetPage);
+        setReferencesTotalPages(cached.totalPages ?? 1);
+      } else {
+        setReferencesLoading(true);
+      }
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/references?${qs}`,
+          { method: "GET", cache: "no-store", credentials: "same-origin" }
+        );
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearWorkspaceClientState();
+          clearLocalLists();
+          return;
+        }
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          items?: ReferenceAccountDto[];
+          totalCount?: number;
+          page?: number;
+          totalPages?: number;
+        } | null;
+        if (res.ok && data?.ok) {
+          writeWorkspaceCache(cacheKey, data);
+          setReferences(data.items ?? []);
+          setReferencesTotalCount(data.totalCount ?? 0);
+          setReferencesPage(data.page ?? targetPage);
+          setReferencesTotalPages(data.totalPages ?? 1);
+        }
+      } finally {
+        setReferencesLoading(false);
+      }
+    },
+    [
+      workspace.id,
+      referencesPage,
+      pageSize,
+      readWorkspaceCache,
+      writeWorkspaceCache,
+      clearWorkspaceClientState,
+      clearLocalLists,
+    ]
+  );
+
+  const handleTabChange = (nextTab: "ideas" | "references") => {
+    setTab(nextTab);
+    const nextPage = nextTab === "ideas" ? ideasPage : referencesPage;
+    router.replace(buildIdeasUrl(nextTab, nextPage, pageSize), {
+      scroll: false,
+    });
+  };
+
+  const handleIdeasPageChange = (nextPage: number) => {
+    setIdeasPage(nextPage);
+    router.replace(buildIdeasUrl("ideas", nextPage, pageSize), {
+      scroll: false,
+    });
+    void reloadIdeas({ targetPage: nextPage });
+  };
+
+  const handleReferencesPageChange = (nextPage: number) => {
+    setReferencesPage(nextPage);
+    router.replace(buildIdeasUrl("references", nextPage, pageSize), {
+      scroll: false,
+    });
+    void reloadReferences({ targetPage: nextPage });
+  };
+
+  const handlePageSizeChange = (nextSize: UiPageSize) => {
+    setPageSize(nextSize);
+    setIdeasPage(1);
+    setReferencesPage(1);
+    router.replace(buildIdeasUrl(tab, 1, nextSize), { scroll: false });
+    void reloadIdeas({ targetPage: 1, targetLimit: nextSize });
+    void reloadReferences({ targetPage: 1, targetLimit: nextSize });
+  };
 
   const handleQuickCapture = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,7 +334,8 @@ export function IdeasWorkspaceClient({
         setQuickTitle("");
         invalidateWorkspaceCache("ideas:");
         invalidateWorkspaceCache("planner:");
-        await reloadIdeas();
+        setIdeasPage(1);
+        await reloadIdeas({ targetPage: 1 });
       } else {
         setErrorBanner(messages.app.genericError);
       }
@@ -206,6 +395,7 @@ export function IdeasWorkspaceClient({
         return;
       }
       setRefDrawerOpen(false);
+      invalidateWorkspaceCache("references:");
       await reloadReferences();
     } finally {
       setSubmitting(false);
@@ -227,6 +417,7 @@ export function IdeasWorkspaceClient({
       );
       if (res.ok) {
         setRefDrawerOpen(false);
+        invalidateWorkspaceCache("references:");
         await reloadReferences();
       } else {
         setErrorBanner(messages.app.genericError);
@@ -257,28 +448,28 @@ export function IdeasWorkspaceClient({
             role="tab"
             aria-selected={tab === "ideas"}
             data-v1-ideas-tab="ideas"
-            onClick={() => setTab("ideas")}
+            onClick={() => handleTabChange("ideas")}
             className={`inline-flex min-h-[44px] items-center rounded-[6px] px-3 text-sm font-medium ${
               tab === "ideas"
                 ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                 : "text-[var(--v1-text-muted)]"
             }`}
           >
-            {messages.ideas.tabIdeas} ({ideas.length})
+            {messages.ideas.tabIdeas} ({ideasTotalCount})
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "references"}
             data-v1-ideas-tab="references"
-            onClick={() => setTab("references")}
+            onClick={() => handleTabChange("references")}
             className={`inline-flex min-h-[44px] items-center rounded-[6px] px-3 text-sm font-medium ${
               tab === "references"
                 ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                 : "text-[var(--v1-text-muted)]"
             }`}
           >
-            {messages.ideas.tabReferences} ({references.length})
+            {messages.ideas.tabReferences} ({referencesTotalCount})
           </button>
         </div>
       </div>
@@ -357,6 +548,18 @@ export function IdeasWorkspaceClient({
               ))}
             </ul>
           )}
+
+          <V1PaginationBar
+            dataPrefix="ideas"
+            page={ideasPage}
+            totalPages={ideasTotalPages}
+            pageSize={pageSize}
+            totalCount={ideasTotalCount}
+            loading={ideasLoading}
+            messages={messages}
+            onPageChange={handleIdeasPageChange}
+            onPageSizeChange={handlePageSizeChange}
+          />
         </div>
       )}
 
@@ -420,6 +623,18 @@ export function IdeasWorkspaceClient({
               ))}
             </ul>
           )}
+
+          <V1PaginationBar
+            dataPrefix="references"
+            page={referencesPage}
+            totalPages={referencesTotalPages}
+            pageSize={pageSize}
+            totalCount={referencesTotalCount}
+            loading={referencesLoading}
+            messages={messages}
+            onPageChange={handleReferencesPageChange}
+            onPageSizeChange={handlePageSizeChange}
+          />
         </div>
       )}
 
@@ -431,6 +646,8 @@ export function IdeasWorkspaceClient({
         onClose={() => setActiveIdeaId(null)}
         onSaved={() => {
           setActiveIdeaId(null);
+          invalidateWorkspaceCache("ideas:");
+          invalidateWorkspaceCache("planner:");
           void reloadIdeas();
         }}
         returnFocusToRef={returnFocusRef}

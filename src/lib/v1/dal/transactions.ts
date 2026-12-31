@@ -24,7 +24,10 @@ import {
   checkIdempotencyReplay,
   resolveIdempotencyConflict,
 } from "@/lib/v1/dal/idempotency";
-import { assertActiveParentInWorkspace } from "@/lib/v1/dal/query";
+import {
+  assertActiveParentInWorkspace,
+  DEFAULT_PAGE_SIZE,
+} from "@/lib/v1/dal/query";
 import {
   assertValidScope,
   type Scope,
@@ -347,7 +350,7 @@ export async function listScopedTransactions(
   await assertTransactionsModuleAndRole(scope);
 
   const page = params?.page ?? 1;
-  const limit = params?.limit ?? 25;
+  const limit = params?.limit ?? DEFAULT_PAGE_SIZE;
   if (
     !Number.isInteger(page) ||
     page < 1 ||

@@ -1,15 +1,22 @@
 "use client";
 
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   bpsToPercentString,
   formatBillingApiError,
   parsePercentToBps,
 } from "@/components/v1/billing/billing-helpers";
+import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
 import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import type { BillingClientDto, BillingEntityType } from "@/lib/v1/dal/billing";
 import type { V1Messages } from "@/lib/v1/i18n";
 import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
+import {
+  DEFAULT_UI_PAGE_SIZE,
+  parseUiPageSize,
+  type UiPageSize,
+} from "@/lib/v1/ui/pagination";
 
 interface ClientBookPanelProps {
   workspaceId: string;
@@ -65,9 +72,13 @@ export function ClientBookPanel({
   onClientsChanged,
   onAccessDenied,
 }: ClientBookPanelProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const b = messages.billing;
   const idPrefix = useId();
   const [clients, setClients] = useState<BillingClientDto[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [refreshSeq, setRefreshSeq] = useState(0);
   const [search, setSearch] = useState("");
@@ -75,6 +86,9 @@ export function ClientBookPanel({
     "active" | "archived" | "all"
   >("active");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<UiPageSize>(() =>
+    parseUiPageSize(searchParams?.get("limit"))
+  );
   const [totalPages, setTotalPages] = useState(1);
   const [errorBanner, setErrorBanner] = useState<{
     text: string;
@@ -94,8 +108,20 @@ export function ClientBookPanel({
   const abortRef = useRef<AbortController | null>(null);
   const idemRef = useRef(createIdempotencyKeyManager());
 
-  const requestKey = `${workspaceId}|${archivedFilter}|${search}|${page}|${refreshSeq}`;
+  const requestKey = `${workspaceId}|${archivedFilter}|${search}|${page}|${pageSize}|${refreshSeq}`;
   const loading = loadedKey !== requestKey;
+
+  const syncClientsLimitUrl = useCallback(
+    (nextLimit: UiPageSize) => {
+      const next = new URLSearchParams();
+      next.set("tab", "documents");
+      if (nextLimit !== DEFAULT_UI_PAGE_SIZE) {
+        next.set("limit", String(nextLimit));
+      }
+      router.replace(`${pathname}?${next.toString()}`, { scroll: false });
+    },
+    [pathname, router]
+  );
 
   const fetchClients = useCallback((targetPage?: number) => {
     if (typeof targetPage === "number") {
@@ -115,7 +141,7 @@ export function ClientBookPanel({
         if (search.trim()) qs.set("q", search.trim());
         qs.set("archived", archivedFilter);
         qs.set("page", String(page));
-        qs.set("limit", "25");
+        qs.set("limit", String(pageSize));
 
         const res = await fetch(
           `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/clients?${qs.toString()}`,
@@ -124,6 +150,7 @@ export function ClientBookPanel({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: BillingClientDto[];
+          total?: number;
           page?: number;
           totalPages?: number;
           code?: string;
@@ -136,11 +163,13 @@ export function ClientBookPanel({
           const err = formatBillingApiError(res.status, data, messages);
           setErrorBanner({ text: err.text, requestId: err.requestId });
           setClients([]);
+          setTotalCount(0);
           setLoadedKey(requestKey);
           return;
         }
         setErrorBanner(null);
         setClients(data.items);
+        setTotalCount(data.total ?? data.items.length);
         setTotalPages(data.totalPages ?? 1);
         setLoadedKey(requestKey);
       } catch (e) {
@@ -160,6 +189,7 @@ export function ClientBookPanel({
     messages,
     onAccessDenied,
     page,
+    pageSize,
     refreshSeq,
     requestKey,
     search,
@@ -627,31 +657,21 @@ export function ClientBookPanel({
         </div>
       )}
 
-      {totalPages > 1 && (
-        <div className="bt-section-bar">
-          <span className="bt-tabular text-[13.5px] text-[var(--bt-muted)]">
-            {messages.app.pageOf} {page} / {totalPages}
-          </span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              className="bt-btn"
-              disabled={page <= 1}
-              onClick={() => void fetchClients(page - 1)}
-            >
-              {messages.app.prev}
-            </button>
-            <button
-              type="button"
-              className="bt-btn"
-              disabled={page >= totalPages}
-              onClick={() => void fetchClients(page + 1)}
-            >
-              {messages.app.next}
-            </button>
-          </div>
-        </div>
-      )}
+      <V1PaginationBar
+        variant="billing"
+        page={page}
+        totalPages={totalPages}
+        pageSize={pageSize}
+        totalCount={totalCount}
+        loading={loading}
+        messages={messages}
+        onPageChange={(nextPage) => void fetchClients(nextPage)}
+        onPageSizeChange={(nextSize) => {
+          setPageSize(nextSize);
+          setPage(1);
+          syncClientsLimitUrl(nextSize);
+        }}
+      />
 
       {/* Confirm archive dialog */}
       {confirmArchive && (

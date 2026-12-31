@@ -71,6 +71,8 @@
     "next": "ถัดไป",
     "today": "วันนี้",
     "pageOf": "หน้า",
+    "rowsPerPage": "จำนวนรายการต่อหน้า",
+    "perPageUnit": "หน้า",
     "requestRef": "รหัสอ้างอิง",
     "readOnly": "สิทธิ์อ่านอย่างเดียว",
     "offlineUnsaved": "ออฟไลน์ มีข้อมูลยังไม่บันทึก",

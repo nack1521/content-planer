@@ -25,6 +25,7 @@ import {
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
+import { parseUiPageSize } from "@/lib/v1/ui/pagination";
 
 export const dynamic = "force-dynamic";
 
@@ -128,6 +129,8 @@ function parseFinanceSearchParams(sp: RawSearchParams) {
       ? parsedPage
       : 1;
 
+  const limit = parseUiPageSize(pickSearchParam(sp, "limit"));
+
   const detail = pickSearchParam(sp, "detail")?.trim() || null;
 
   return {
@@ -145,6 +148,7 @@ function parseFinanceSearchParams(sp: RawSearchParams) {
     sortDirection,
     sortKey: `${sortField}:${sortDirection}`,
     page,
+    limit,
     detail,
   };
 }
@@ -270,8 +274,8 @@ export default async function V1FinancePage({
         archived: parsed.archived,
         sortField: parsed.sortField,
         sortDirection: parsed.sortDirection,
-        page: parsed.page,
-        limit: DEFAULT_PAGE_SIZE,
+        page: parsed.tab === "bills" ? parsed.page : 1,
+        limit: parsed.tab === "bills" ? parsed.limit : DEFAULT_PAGE_SIZE,
       }),
       getScopedWorkspaceFinanceSummary(scope),
       getWorkspaceStorageQuota(scope),
@@ -282,8 +286,8 @@ export default async function V1FinancePage({
         () => [] as StakeholderDto[]
       ),
       listScopedTransactions(scope, {
-        page: 1,
-        limit: DEFAULT_PAGE_SIZE,
+        page: parsed.tab === "transactions" ? parsed.page : 1,
+        limit: parsed.tab === "transactions" ? parsed.limit : DEFAULT_PAGE_SIZE,
       }).catch(() => EMPTY_TRANSACTIONS),
     ]);
 
@@ -333,6 +337,7 @@ export default async function V1FinancePage({
         initialTotalCount={totalCount}
         initialPage={page}
         initialTotalPages={totalPages}
+        initialPageSize={parsed.limit}
         initialSummary={summary}
         initialQuota={quota}
         contentOptions={contentOptions}

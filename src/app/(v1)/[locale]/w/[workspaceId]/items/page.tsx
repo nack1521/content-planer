@@ -7,7 +7,6 @@ import {
 } from "@/components/v1/ui/ModuleStateCard";
 import {
   DalError,
-  DEFAULT_PAGE_SIZE,
   getScopedItemDetail,
   getWorkspaceStorageQuota,
   ITEM_LIST_SORT_ALLOWLIST,
@@ -19,6 +18,7 @@ import {
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
+import { parseUiPageSize } from "@/lib/v1/ui/pagination";
 
 export const dynamic = "force-dynamic";
 
@@ -99,6 +99,8 @@ function parseItemsSearchParams(sp: RawSearchParams) {
       ? parsedPage
       : 1;
 
+  const limit = parseUiPageSize(pickSearchParam(sp, "limit"));
+
   const detail = pickSearchParam(sp, "detail")?.trim() || null;
 
   return {
@@ -110,6 +112,7 @@ function parseItemsSearchParams(sp: RawSearchParams) {
     sortDirection,
     sortKey: `${sortField}:${sortDirection}`,
     page,
+    limit,
     detail,
   };
 }
@@ -181,7 +184,7 @@ export default async function V1ItemsPage({
         sortField: parsed.sortField,
         sortDirection: parsed.sortDirection,
         page: parsed.page,
-        limit: DEFAULT_PAGE_SIZE,
+        limit: parsed.limit,
       }),
       getWorkspaceStorageQuota(scope),
       canWrite
@@ -241,6 +244,7 @@ export default async function V1ItemsPage({
         initialTotalCount={totalCount}
         initialPage={page}
         initialTotalPages={totalPages}
+        initialPageSize={parsed.limit}
         initialQuota={quota}
         initialFilters={{
           view: parsed.view,

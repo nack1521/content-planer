@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { IdeasWorkspaceClient } from "@/components/v1/ideas/IdeasWorkspaceClient";
 import {
   V1ModuleDisabledCard,
@@ -11,8 +12,22 @@ import {
 } from "@/lib/v1/dal";
 import { getV1Messages, isV1Locale } from "@/lib/v1/i18n";
 import { guardWorkspacePage } from "@/lib/v1/shell/workspace-page-guard";
+import { parseUiPageSize } from "@/lib/v1/ui/pagination";
 
 export const dynamic = "force-dynamic";
+
+type RawSearchParams = Record<string, string | string[] | undefined>;
+
+function pickSearchParam(
+  sp: RawSearchParams,
+  key: string
+): string | undefined {
+  const raw = sp[key];
+  if (Array.isArray(raw)) {
+    return typeof raw[0] === "string" ? raw[0] : undefined;
+  }
+  return typeof raw === "string" ? raw : undefined;
+}
 
 export async function generateMetadata({
   params,
@@ -29,12 +44,23 @@ export default async function V1IdeasPage({
   searchParams,
 }: {
   params: Promise<{ locale: string; workspaceId: string }>;
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
+  searchParams: Promise<RawSearchParams>;
 }) {
   const [{ locale, workspaceId }, resolvedSearchParams] = await Promise.all([
     params,
     searchParams,
   ]);
+  const rawTab = pickSearchParam(resolvedSearchParams, "tab")?.trim();
+  const initialTab: "ideas" | "references" =
+    rawTab === "references" ? "references" : "ideas";
+  const pageRaw = pickSearchParam(resolvedSearchParams, "page")?.trim();
+  const parsedPage = pageRaw ? Number(pageRaw) : 1;
+  const page =
+    Number.isInteger(parsedPage) && parsedPage >= 1 && parsedPage <= 10000
+      ? parsedPage
+      : 1;
+  const limit = parseUiPageSize(pickSearchParam(resolvedSearchParams, "limit"));
+
   const guard = await guardWorkspacePage({
     rawLocale: locale,
     workspaceId,
@@ -82,16 +108,33 @@ export default async function V1IdeasPage({
   }
 
   const [ideasRes, refsRes, pillars] = await Promise.all([
-    listContentItemsFiltered(guard.scope, { unscheduledOnly: true, limit: 50 }),
-    listScopedReferenceAccounts(guard.scope, { limit: 50 }),
+    listContentItemsFiltered(guard.scope, {
+      unscheduledOnly: true,
+      page: initialTab === "ideas" ? page : 1,
+      limit,
+    }),
+    listScopedReferenceAccounts(guard.scope, {
+      page: initialTab === "references" ? page : 1,
+      limit,
+    }),
     listScopedPillars(guard.scope),
   ]);
 
   return (
-    <IdeasWorkspaceClient
-      initialIdeas={ideasRes.items}
-      initialReferences={refsRes.items}
-      pillars={pillars}
-    />
+    <Suspense fallback={null}>
+      <IdeasWorkspaceClient
+        initialTab={initialTab}
+        initialIdeas={ideasRes.items}
+        initialIdeasTotalCount={ideasRes.totalCount}
+        initialIdeasPage={ideasRes.page}
+        initialIdeasTotalPages={ideasRes.totalPages}
+        initialReferences={refsRes.items}
+        initialReferencesTotalCount={refsRes.totalCount}
+        initialReferencesPage={refsRes.page}
+        initialReferencesTotalPages={refsRes.totalPages}
+        initialPageSize={limit}
+        pillars={pillars}
+      />
+    </Suspense>
   );
 }

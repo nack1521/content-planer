@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "@/components/v1/billing/billing.css";
 import {
@@ -17,6 +18,7 @@ import {
 import { IssuerProfilePanel } from "@/components/v1/billing/IssuerProfilePanel";
 import { PrintSheet } from "@/components/v1/billing/PrintSheet";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
 import {
   V1DrawerSkeleton,
   V1InlineTableSkeleton,
@@ -33,6 +35,11 @@ import type {
 import type { FinanceItemDto } from "@/lib/v1/dal/finances";
 import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
 import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
+import {
+  DEFAULT_UI_PAGE_SIZE,
+  parseUiPageSize,
+  type UiPageSize,
+} from "@/lib/v1/ui/pagination";
 
 type BillingSubTab = "documents" | "clients" | "issuer";
 
@@ -120,6 +127,9 @@ function BillingWorkspaceInner({
   stakeholders,
   onRefreshFinances,
 }: BillingWorkspaceProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const {
     locale,
     messages,
@@ -142,14 +152,19 @@ function BillingWorkspaceInner({
   const [profile, setProfile] = useState<BillingProfileDto | null>(null);
   const [profileLoading, setProfileLoading] = useState(canAccess);
   const [clients, setClients] = useState<BillingClientDto[]>([]);
+  const [activeFinances, setActiveFinances] = useState<FinanceItemDto[]>([]);
 
   const [documents, setDocuments] = useState<BillingDocumentDto[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [loadedDocsKey, setLoadedDocsKey] = useState<string | null>(null);
   const [docsRefreshSeq, setDocsRefreshSeq] = useState(0);
   const [docTypeFilter, setDocTypeFilter] = useState<"" | BillingDocType>("");
   const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<UiPageSize>(() =>
+    parseUiPageSize(searchParams?.get("limit"))
+  );
   const [totalPages, setTotalPages] = useState(1);
 
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
@@ -186,7 +201,9 @@ function BillingWorkspaceInner({
     idemRef.current.clearAll();
     setProfile(null);
     setClients([]);
+    setActiveFinances([]);
     setDocuments([]);
+    setTotalCount(0);
     setSelectedDocId(null);
     setSelectedDetail(null);
     setActiveQr(null);
@@ -215,13 +232,17 @@ function BillingWorkspaceInner({
     async (signal?: AbortSignal) => {
       setProfileLoading(true);
       try {
-        const [profRes, clientRes] = await Promise.all([
+        const [profRes, clientRes, finRes] = await Promise.all([
           fetch(
             `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/profile`,
             { credentials: "same-origin", signal }
           ),
           fetch(
             `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/clients?archived=active&limit=100`,
+            { credentials: "same-origin", signal }
+          ),
+          fetch(
+            `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/finances?archived=active&limit=100`,
             { credentials: "same-origin", signal }
           ),
         ]);
@@ -231,7 +252,10 @@ function BillingWorkspaceInner({
           profRes.status === 404 ||
           clientRes.status === 401 ||
           clientRes.status === 403 ||
-          clientRes.status === 404
+          clientRes.status === 404 ||
+          finRes.status === 401 ||
+          finRes.status === 403 ||
+          finRes.status === 404
         ) {
           handleAccessDenied();
           return;
@@ -248,6 +272,12 @@ function BillingWorkspaceInner({
           } | null;
           setClients(cData?.items ?? []);
         }
+        if (finRes.ok) {
+          const fData = (await finRes.json().catch(() => null)) as {
+            items?: FinanceItemDto[];
+          } | null;
+          setActiveFinances(fData?.items ?? []);
+        }
       } catch (e) {
         if ((e as Error)?.name === "AbortError") return;
       } finally {
@@ -257,9 +287,21 @@ function BillingWorkspaceInner({
     [handleAccessDenied, workspaceId]
   );
 
-  const docsRequestKey = `${workspaceId}|${docTypeFilter}|${statusFilter}|${search}|${page}|${docsRefreshSeq}`;
+  const docsRequestKey = `${workspaceId}|${docTypeFilter}|${statusFilter}|${search}|${page}|${pageSize}|${docsRefreshSeq}`;
   const docsLoading =
     canAccess && !accessDenied && loadedDocsKey !== docsRequestKey;
+
+  const syncDocumentsLimitUrl = useCallback(
+    (nextLimit: UiPageSize) => {
+      const next = new URLSearchParams();
+      next.set("tab", "documents");
+      if (nextLimit !== DEFAULT_UI_PAGE_SIZE) {
+        next.set("limit", String(nextLimit));
+      }
+      router.replace(`${pathname}?${next.toString()}`, { scroll: false });
+    },
+    [pathname, router]
+  );
 
   const loadDocuments = useCallback(async (targetPage?: number) => {
     if (typeof targetPage === "number") {
@@ -372,13 +414,17 @@ function BillingWorkspaceInner({
     const ctrl = new AbortController();
     const run = async () => {
       try {
-        const [profRes, clientRes] = await Promise.all([
+        const [profRes, clientRes, finRes] = await Promise.all([
           fetch(
             `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/profile`,
             { credentials: "same-origin", signal: ctrl.signal }
           ),
           fetch(
             `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/clients?archived=active&limit=100`,
+            { credentials: "same-origin", signal: ctrl.signal }
+          ),
+          fetch(
+            `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/finances?archived=active&limit=100`,
             { credentials: "same-origin", signal: ctrl.signal }
           ),
         ]);
@@ -389,7 +435,10 @@ function BillingWorkspaceInner({
           profRes.status === 404 ||
           clientRes.status === 401 ||
           clientRes.status === 403 ||
-          clientRes.status === 404
+          clientRes.status === 404 ||
+          finRes.status === 401 ||
+          finRes.status === 403 ||
+          finRes.status === 404
         ) {
           handleAccessDenied();
           return;
@@ -405,6 +454,12 @@ function BillingWorkspaceInner({
             items?: BillingClientDto[];
           } | null;
           setClients(cData?.items ?? []);
+        }
+        if (finRes.ok) {
+          const fData = (await finRes.json().catch(() => null)) as {
+            items?: FinanceItemDto[];
+          } | null;
+          setActiveFinances(fData?.items ?? []);
         }
       } catch (e) {
         if ((e as Error)?.name === "AbortError") return;
@@ -436,7 +491,7 @@ function BillingWorkspaceInner({
         if (statusFilter) qs.set("status", statusFilter);
         if (search.trim()) qs.set("q", search.trim());
         qs.set("page", String(page));
-        qs.set("limit", "25");
+        qs.set("limit", String(pageSize));
 
         const res = await fetch(
           `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/documents?${qs.toString()}`,
@@ -445,6 +500,7 @@ function BillingWorkspaceInner({
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
           items?: BillingDocumentDto[];
+          total?: number;
           page?: number;
           totalPages?: number;
           code?: string;
@@ -460,11 +516,13 @@ function BillingWorkspaceInner({
           const err = formatBillingApiError(res.status, data, messages);
           setNotice({ kind: "error", text: err.text, requestId: err.requestId });
           setDocuments([]);
+          setTotalCount(0);
           setLoadedDocsKey(docsRequestKey);
           return;
         }
 
         setDocuments(data.items);
+        setTotalCount(data.total ?? data.items.length);
         setTotalPages(data.totalPages ?? 1);
         setLoadedDocsKey(docsRequestKey);
       } catch (e) {
@@ -488,6 +546,7 @@ function BillingWorkspaceInner({
     handleAccessDenied,
     messages,
     page,
+    pageSize,
     search,
     statusFilter,
     workspaceId,
@@ -871,7 +930,7 @@ function BillingWorkspaceInner({
             seed={editorSeed}
             profile={profile}
             clients={clients}
-            finances={finances}
+            finances={activeFinances.length > 0 ? activeFinances : finances}
             onSaved={(savedDetail) => {
               setEditorSeed(null);
               setSelectedDocId(savedDetail.document.id);
@@ -1040,31 +1099,21 @@ function BillingWorkspaceInner({
                 </div>
               )}
 
-              {totalPages > 1 && (
-                <div className="bt-section-bar">
-                  <span className="bt-tabular text-[13.5px] text-[var(--bt-muted)]">
-                    {messages.app.pageOf} {page} / {totalPages}
-                  </span>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      className="bt-btn"
-                      disabled={page <= 1}
-                      onClick={() => void loadDocuments(page - 1)}
-                    >
-                      {messages.app.prev}
-                    </button>
-                    <button
-                      type="button"
-                      className="bt-btn"
-                      disabled={page >= totalPages}
-                      onClick={() => void loadDocuments(page + 1)}
-                    >
-                      {messages.app.next}
-                    </button>
-                  </div>
-                </div>
-              )}
+              <V1PaginationBar
+                variant="billing"
+                page={page}
+                totalPages={totalPages}
+                pageSize={pageSize}
+                totalCount={totalCount}
+                loading={docsLoading}
+                messages={messages}
+                onPageChange={(nextPage) => void loadDocuments(nextPage)}
+                onPageSizeChange={(nextSize) => {
+                  setPageSize(nextSize);
+                  setPage(1);
+                  syncDocumentsLimitUrl(nextSize);
+                }}
+              />
             </div>
 
             {/* Right: Full Lifecycle Detail Workbench */}
