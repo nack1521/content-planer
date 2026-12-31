@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import "@/components/v1/billing/billing.css";
 import {
+  doesProfileMatchPaymentSnapshot,
   formatBillingApiError,
   formatSatangBaht,
+  isQuotationExpiredByDate,
 } from "@/components/v1/billing/billing-helpers";
 import { ClientBookPanel } from "@/components/v1/billing/ClientBookPanel";
 import { DocumentDetailPanel } from "@/components/v1/billing/DocumentDetailPanel";
@@ -82,6 +84,22 @@ async function waitForPrintSheetAssets(): Promise<void> {
   );
 }
 
+function resolveSelectedQrInstId(
+  detail: BillingDocumentDetailDto | null,
+  currentInstId: string
+): string {
+  if (!detail) return "";
+  const open = detail.installments.filter(
+    (i) =>
+      (i.status === "planned" || i.status === "receivable_created") &&
+      i.netTransferSatang > 0
+  );
+  if (currentInstId && open.some((i) => i.id === currentInstId)) {
+    return currentInstId;
+  }
+  return open[0]?.id ?? "";
+}
+
 export function BillingWorkspace(props: BillingWorkspaceProps) {
   const { workspace, role } = useV1Shell();
   // Keying by workspace + role immediately unmounts, aborts, and purges all sensitive billing state on switch
@@ -129,6 +147,7 @@ function BillingWorkspaceInner({
   const [activeQr, setActiveQr] = useState<InstallmentPromptPayQrDto | null>(
     null
   );
+  const [selectedQrInstId, setSelectedQrInstId] = useState<string>("");
   const [printing, setPrinting] = useState(false);
 
   const [editorSeed, setEditorSeed] = useState<DraftEditorSeed | null>(null);
@@ -142,6 +161,7 @@ function BillingWorkspaceInner({
 
   const abortRef = useRef<AbortController | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
+  const printQrAbortRef = useRef<AbortController | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const idemRef = useRef(createIdempotencyKeyManager());
 
@@ -149,6 +169,7 @@ function BillingWorkspaceInner({
   const purgeAllState = useCallback(() => {
     abortRef.current?.abort();
     detailAbortRef.current?.abort();
+    printQrAbortRef.current?.abort();
     idemRef.current.clearAll();
     setProfile(null);
     setClients([]);
@@ -156,6 +177,7 @@ function BillingWorkspaceInner({
     setSelectedDocId(null);
     setSelectedDetail(null);
     setActiveQr(null);
+    setSelectedQrInstId("");
     setEditorSeed(null);
     setShowIssueConfirm(false);
     setNotice(null);
@@ -216,16 +238,48 @@ function BillingWorkspaceInner({
     setDocsRefreshSeq((s) => s + 1);
   }, []);
 
+  const refreshProfile = useCallback(async (): Promise<BillingProfileDto | null> => {
+    try {
+      const res = await fetch(
+        `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/profile`,
+        { credentials: "same-origin" }
+      );
+      if (res.status === 403) {
+        handleAccessDenied();
+        return null;
+      }
+      if (!res.ok) return profile;
+      const pData = (await res.json().catch(() => null)) as {
+        profile?: BillingProfileDto | null;
+      } | null;
+      const next = pData?.profile ?? null;
+      setProfile(next);
+      return next;
+    } catch {
+      return profile;
+    }
+  }, [handleAccessDenied, profile, workspaceId]);
+
   const loadDocumentDetail = useCallback(
-    async (docId: string): Promise<BillingDocumentDetailDto | null> => {
+    async (
+      docId: string,
+      opts?: { silent?: boolean }
+    ): Promise<BillingDocumentDetailDto | null> => {
+      const silent = opts?.silent === true;
       detailAbortRef.current?.abort();
       const ctrl = new AbortController();
       detailAbortRef.current = ctrl;
 
-      setSelectedDocId(docId);
-      setActiveQr(null);
-      setDetailLoading(true);
-      setNotice(null);
+      if (!silent) {
+        const isSwitchingDoc = docId !== selectedDocId;
+        setSelectedDocId(docId);
+        if (isSwitchingDoc) {
+          setActiveQr(null);
+          setSelectedQrInstId("");
+        }
+        setDetailLoading(true);
+        setNotice(null);
+      }
       try {
         const res = await fetch(
           `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/documents/${encodeURIComponent(docId)}`,
@@ -246,7 +300,9 @@ function BillingWorkspaceInner({
           }
           const err = formatBillingApiError(res.status, data, messages);
           setNotice({ kind: "error", text: err.text, requestId: err.requestId });
-          setSelectedDetail(null);
+          if (!silent) {
+            setSelectedDetail(null);
+          }
           return null;
         }
         const loaded: BillingDocumentDetailDto = {
@@ -255,16 +311,30 @@ function BillingWorkspaceInner({
           installments: data.installments,
         };
         setSelectedDetail(loaded);
+        setSelectedQrInstId((prev) =>
+          resolveSelectedQrInstId(
+            loaded,
+            silent || docId === selectedDocId ? prev : ""
+          )
+        );
         return loaded;
       } catch (e) {
         if ((e as Error)?.name === "AbortError") return null;
         setNotice({ kind: "error", text: b.errorServiceUnavailable });
         return null;
       } finally {
-        setDetailLoading(false);
+        if (!silent) {
+          setDetailLoading(false);
+        }
       }
     },
-    [b.errorServiceUnavailable, handleAccessDenied, messages, workspaceId]
+    [
+      b.errorServiceUnavailable,
+      handleAccessDenied,
+      messages,
+      selectedDocId,
+      workspaceId,
+    ]
   );
 
   useEffect(() => {
@@ -312,6 +382,7 @@ function BillingWorkspaceInner({
       ctrl.abort();
       abortRef.current?.abort();
       detailAbortRef.current?.abort();
+      printQrAbortRef.current?.abort();
     };
   }, [canAccess, handleAccessDenied, workspaceId]);
 
@@ -556,19 +627,96 @@ function BillingWorkspaceInner({
     }
   };
 
-  // Reload latest document, await fonts & images, then invoke browser A4 print (never re-issues)
+  // Silently reload latest document + profile, await fresh QR for selected installment, then invoke browser A4 print (T-047)
   const handlePrintRequested = useCallback(async () => {
     if (!selectedDocId || printing) return;
     setPrinting(true);
     try {
-      await loadDocumentDetail(selectedDocId);
-      await new Promise((r) => window.setTimeout(r, 80));
+      const [freshDetail, freshProfile] = await Promise.all([
+        loadDocumentDetail(selectedDocId, { silent: true }),
+        refreshProfile(),
+      ]);
+      if (!freshDetail) return;
+
+      const targetInstId = resolveSelectedQrInstId(
+        freshDetail,
+        selectedQrInstId
+      );
+      setSelectedQrInstId(targetInstId);
+
+      const doc = freshDetail.document;
+      const targetInst =
+        freshDetail.installments.find(
+          (i) =>
+            i.id === targetInstId &&
+            (i.status === "planned" || i.status === "receivable_created") &&
+            i.netTransferSatang > 0
+        ) ?? null;
+
+      const qrEligible =
+        targetInst !== null &&
+        doc.docType === "QT" &&
+        (doc.status === "issued" ||
+          doc.status === "accepted" ||
+          doc.status === "partially_paid") &&
+        !isQuotationExpiredByDate(doc) &&
+        doesProfileMatchPaymentSnapshot(freshProfile, doc.paymentSnapshot);
+
+      if (qrEligible && targetInst) {
+        printQrAbortRef.current?.abort();
+        const ctrl = new AbortController();
+        printQrAbortRef.current = ctrl;
+        try {
+          const res = await fetch(
+            `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/installments/${encodeURIComponent(targetInst.id)}/promptpay-qr`,
+            { credentials: "same-origin", signal: ctrl.signal }
+          );
+          if (ctrl.signal.aborted) return;
+          if (res.status === 403) {
+            handleAccessDenied();
+            return;
+          }
+          const data = (await res.json().catch(() => null)) as {
+            ok?: boolean;
+            qr?: InstallmentPromptPayQrDto;
+          } | null;
+          if (
+            res.ok &&
+            data?.qr &&
+            data.qr.installmentId === targetInst.id &&
+            data.qr.amountSatang === targetInst.netTransferSatang
+          ) {
+            setActiveQr(data.qr);
+          } else {
+            setActiveQr(null);
+          }
+        } catch (e) {
+          if ((e as Error)?.name === "AbortError") return;
+          setActiveQr(null);
+        }
+      } else {
+        setActiveQr(null);
+      }
+
+      await new Promise<void>((resolve) =>
+        window.requestAnimationFrame(() =>
+          window.requestAnimationFrame(() => resolve())
+        )
+      );
       await waitForPrintSheetAssets();
       window.print();
     } finally {
       setPrinting(false);
     }
-  }, [loadDocumentDetail, printing, selectedDocId]);
+  }, [
+    handleAccessDenied,
+    loadDocumentDetail,
+    printing,
+    refreshProfile,
+    selectedDocId,
+    selectedQrInstId,
+    workspaceId,
+  ]);
 
   if (accessDenied || !canAccess) {
     return (
@@ -904,10 +1052,16 @@ function BillingWorkspaceInner({
                     mutating={mutating}
                     notice={notice}
                     activeQr={activeQr}
+                    selectedQrInstId={selectedQrInstId}
+                    onSelectedQrInstIdChange={setSelectedQrInstId}
                     onQrChange={setActiveQr}
                     onDetailUpdated={(next) => {
+                      const sameDoc = next.document.id === selectedDocId;
                       setSelectedDocId(next.document.id);
                       setSelectedDetail(next);
+                      setSelectedQrInstId((prev) =>
+                        resolveSelectedQrInstId(next, sameDoc ? prev : "")
+                      );
                       setActiveQr(null);
                     }}
                     onSelectDocument={(docId) => void loadDocumentDetail(docId)}
@@ -933,9 +1087,11 @@ function BillingWorkspaceInner({
                       setSelectedDocId(null);
                       setSelectedDetail(null);
                       setActiveQr(null);
+                      setSelectedQrInstId("");
                       returnFocusRef.current?.focus();
                     }}
                     onRefreshList={() => loadDocuments(page)}
+                    onRefreshProfile={refreshProfile}
                     onRefreshFinances={onRefreshFinances}
                     onAccessDenied={handleAccessDenied}
                     onPrintRequested={handlePrintRequested}

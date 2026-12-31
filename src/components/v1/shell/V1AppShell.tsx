@@ -148,6 +148,7 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
       seg === "items" ||
       seg === "expenses" ||
       seg === "finance" ||
+      seg === "playground" ||
       seg === "settings"
     ) {
       return seg;
@@ -492,7 +493,10 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
                 onClick={() => {
                   setSwitcherOpen(false);
                   setTabletOverlayOpen(false);
-                  switchWorkspace(ws.id);
+                  switchWorkspace(
+                    ws.id,
+                    activeSection === "playground" ? "playground" : "planner"
+                  );
                 }}
                 className={`flex min-h-[44px] w-full items-center justify-between gap-2 rounded-[var(--v1-radius-control)] px-2.5 text-left text-sm transition-colors ${
                   selected

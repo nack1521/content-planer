@@ -5,12 +5,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   billingFileReadUrl,
   bpsToPercentString,
+  doesProfileMatchPaymentSnapshot,
   formatBangkokTimestamp,
   formatBillingApiError,
   formatQtyX1000,
   formatSatangBaht,
   formatSignedSatangBaht,
   getTodayBangkokDate,
+  isQuotationExpiredByDate,
   svgToSafeDataUri,
   uploadBillingFileFlow,
 } from "@/components/v1/billing/billing-helpers";
@@ -23,6 +25,7 @@ import type {
   BillingWhtCertStatus,
   InstallmentPromptPayQrDto,
 } from "@/lib/v1/dal/billing";
+import type { FinanceReceiptDto } from "@/lib/v1/dal/finances";
 import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
 import type { V1Locale, V1Messages } from "@/lib/v1/i18n";
 import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
@@ -39,6 +42,8 @@ interface DocumentDetailPanelProps {
   mutating: boolean;
   notice: { kind: "ok" | "error" | "info"; text: string; requestId?: string | null } | null;
   activeQr: InstallmentPromptPayQrDto | null;
+  selectedQrInstId: string;
+  onSelectedQrInstIdChange: (instId: string) => void;
   onQrChange: (qr: InstallmentPromptPayQrDto | null) => void;
   onDetailUpdated: (detail: BillingDocumentDetailDto) => void;
   onSelectDocument: (docId: string) => void;
@@ -49,6 +54,7 @@ interface DocumentDetailPanelProps {
   onReissueFromVoid: (voided: BillingDocumentDetailDto) => void;
   onClose: () => void;
   onRefreshList: () => Promise<void> | void;
+  onRefreshProfile: () => Promise<BillingProfileDto | null>;
   onRefreshFinances?: () => Promise<void> | void;
   onAccessDenied: () => void;
   onPrintRequested: () => Promise<void>;
@@ -88,30 +94,6 @@ function getWhtCertStatusLabel(
   }
 }
 
-function doesProfileMatchPaymentSnapshot(
-  profile: BillingProfileDto | null,
-  paymentSnapshot: Record<string, unknown>
-): boolean {
-  if (!profile || profile.promptpayVerifiedAt === null) {
-    return false;
-  }
-  const snapType = paymentSnapshot.promptpayProxyType ?? null;
-  const snapValue = paymentSnapshot.promptpayProxyValue ?? null;
-  const snapName = paymentSnapshot.promptpayDisplayName ?? null;
-  const snapVerifiedAt = paymentSnapshot.promptpayVerifiedAt ?? null;
-  // If snapshot had no PromptPay at issuance time, allow current verified profile only when snapshot was empty;
-  // if snapshot locked PromptPay details, require exact match so QR never silently switches accounts.
-  if (snapType === null && snapValue === null && snapName === null) {
-    return true;
-  }
-  return (
-    snapType === profile.promptpayProxyType &&
-    snapValue === profile.promptpayProxyValue &&
-    snapName === profile.promptpayDisplayName &&
-    (snapVerifiedAt === null || Number(snapVerifiedAt) === profile.promptpayVerifiedAt)
-  );
-}
-
 export function DocumentDetailPanel({
   workspaceId,
   locale,
@@ -123,6 +105,8 @@ export function DocumentDetailPanel({
   mutating,
   notice,
   activeQr,
+  selectedQrInstId,
+  onSelectedQrInstIdChange,
   onQrChange,
   onDetailUpdated,
   onSelectDocument,
@@ -133,6 +117,7 @@ export function DocumentDetailPanel({
   onReissueFromVoid,
   onClose,
   onRefreshList,
+  onRefreshProfile,
   onRefreshFinances,
   onAccessDenied,
   onPrintRequested,
@@ -149,12 +134,17 @@ export function DocumentDetailPanel({
     requestId?: string | null;
   } | null>(null);
 
-  // Match payment inline state
+  // Match payment inline state (T-042 & T-043)
   const [matchingInstId, setMatchingInstId] = useState<string | null>(null);
   const [matchReceivedThb, setMatchReceivedThb] = useState("");
   const [matchWhtThb, setMatchWhtThb] = useState("");
   const [matchDate, setMatchDate] = useState(getTodayBangkokDate);
   const [matchPayerId, setMatchPayerId] = useState("");
+  const [availableReceipts, setAvailableReceipts] = useState<
+    FinanceReceiptDto[]
+  >([]);
+  const [receiptsLoading, setReceiptsLoading] = useState(false);
+  const [selectedReceiptId, setSelectedReceiptId] = useState<string>("");
 
   // 50 Tawi inline state per installment (initialized from current detail; parent keys component by doc.id:version)
   const [whtDrafts, setWhtDrafts] = useState<
@@ -184,10 +174,12 @@ export function DocumentDetailPanel({
     null
   );
 
-  // Issue RC dialog
-  const [issueRcInst, setIssueRcInst] = useState<BillingInstallmentDto | null>(
-    null
-  );
+  // Issue / Reissue RC dialog target (works from QT installment row or voided installment RC)
+  const [issueRcTarget, setIssueRcTarget] = useState<{
+    id: string;
+    label: string;
+    actualReceivedSatang: number;
+  } | null>(null);
 
   // Void dialog
   const [showVoidDialog, setShowVoidDialog] = useState(false);
@@ -203,36 +195,42 @@ export function DocumentDetailPanel({
       ),
     [installments]
   );
-  const [selectedQrInstId, setSelectedQrInstId] = useState<string>(
-    () => openInstallments[0]?.id ?? ""
-  );
   const [qrRefreshSeq, setQrRefreshSeq] = useState(0);
   const [loadedQrKey, setLoadedQrKey] = useState<string | null>(null);
   const [qrError, setQrError] = useState<string | null>(null);
 
   const qrAbortRef = useRef<AbortController | null>(null);
+  const receiptsAbortRef = useRef<AbortController | null>(null);
   const qrReqSeqRef = useRef(0);
   const idemRef = useRef(createIdempotencyKeyManager());
   const whtFileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    return () => {
+      receiptsAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (showVoidDialog) {
         setShowVoidDialog(false);
-      } else if (issueRcInst) {
-        setIssueRcInst(null);
+      } else if (issueRcTarget) {
+        setIssueRcTarget(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [issueRcInst, showVoidDialog]);
+  }, [issueRcTarget, showVoidDialog]);
 
-  const isDocEligibleForQr =
+  const isExpiredByDate = isQuotationExpiredByDate(doc);
+  const isDocActiveQtForQr =
     doc.docType === "QT" &&
     (doc.status === "issued" ||
       doc.status === "accepted" ||
       doc.status === "partially_paid");
+  const isDocEligibleForQr = isDocActiveQtForQr && !isExpiredByDate;
 
   const profileVerified = profile !== null && profile.promptpayVerifiedAt !== null;
   const snapshotMatchesProfile = useMemo(
@@ -240,9 +238,16 @@ export function DocumentDetailPanel({
     [doc.paymentSnapshot, profile]
   );
 
+  const effectiveQrInstId = useMemo(() => {
+    if (openInstallments.some((x) => x.id === selectedQrInstId)) {
+      return selectedQrInstId;
+    }
+    return openInstallments[0]?.id ?? "";
+  }, [openInstallments, selectedQrInstId]);
+
   const selectedQrInst = useMemo(
-    () => openInstallments.find((x) => x.id === selectedQrInstId) ?? null,
-    [openInstallments, selectedQrInstId]
+    () => openInstallments.find((x) => x.id === effectiveQrInstId) ?? null,
+    [effectiveQrInstId, openInstallments]
   );
 
   const canFetchQr = Boolean(
@@ -252,7 +257,7 @@ export function DocumentDetailPanel({
       snapshotMatchesProfile
   );
   const qrRequestKey = canFetchQr
-    ? `${workspaceId}|${doc.id}|${selectedQrInst?.id ?? ""}|${selectedQrInst?.netTransferSatang ?? 0}|${qrRefreshSeq}`
+    ? `${workspaceId}|${doc.id}|${selectedQrInst?.id ?? ""}|${selectedQrInst?.netTransferSatang ?? 0}|${profile?.promptpayVerifiedAt ?? ""}|${qrRefreshSeq}`
     : null;
   const qrLoading = qrRequestKey !== null && loadedQrKey !== qrRequestKey;
 
@@ -284,10 +289,11 @@ export function DocumentDetailPanel({
         if (!res.ok || !data?.qr) {
           if (res.status === 403) onAccessDenied();
           onQrChange(null);
-          if (res.status !== 409) {
-            setQrError(formatBillingApiError(res.status, data, messages).text);
+          if (res.status === 409) {
+            setQrError(b.qrUnavailableConflict);
+            void onRefreshProfile();
           } else {
-            setQrError(null);
+            setQrError(formatBillingApiError(res.status, data, messages).text);
           }
           setLoadedQrKey(qrRequestKey);
           return;
@@ -320,25 +326,30 @@ export function DocumentDetailPanel({
     };
   }, [
     b.errorServiceUnavailable,
+    b.qrUnavailableConflict,
     canFetchQr,
     messages,
     onAccessDenied,
     onQrChange,
+    onRefreshProfile,
     qrRequestKey,
     selectedQrInst,
     workspaceId,
   ]);
 
-  // Re-check QR eligibility when returning to tab
+  // Re-check profile & QR eligibility when returning to tab (T-044)
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === "visible" && canFetchQr) {
-        setQrRefreshSeq((s) => s + 1);
+      if (document.visibilityState === "visible" && isDocActiveQtForQr) {
+        onQrChange(null);
+        void onRefreshProfile().then(() => {
+          setQrRefreshSeq((s) => s + 1);
+        });
       }
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [canFetchQr]);
+  }, [isDocActiveQtForQr, onQrChange, onRefreshProfile]);
 
   // Reverse check computation for net_after_wht documents
   const reverseCheck = useMemo(() => {
@@ -363,16 +374,98 @@ export function DocumentDetailPanel({
   }, [doc, items]);
 
   const openMatchForm = (inst: BillingInstallmentDto) => {
+    receiptsAbortRef.current?.abort();
     setMatchingInstId(inst.id);
     setMatchReceivedThb(satangToThbInput(inst.netTransferSatang));
     setMatchWhtThb(satangToThbInput(inst.whtSatang));
     setMatchDate(getTodayBangkokDate());
     setMatchPayerId("");
+    setAvailableReceipts([]);
+    setSelectedReceiptId("");
     setLocalNotice(null);
+
+    if (!inst.financeId) {
+      setReceiptsLoading(false);
+      return;
+    }
+
+    const ctrl = new AbortController();
+    receiptsAbortRef.current = ctrl;
+    setReceiptsLoading(true);
+
+    const linkedOnOtherInst = new Set(
+      installments
+        .filter(
+          (other) =>
+            other.id !== inst.id &&
+            other.status !== "void" &&
+            other.financeReceiptId !== null
+        )
+        .map((other) => other.financeReceiptId as string)
+    );
+
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/finances/${encodeURIComponent(inst.financeId!)}`,
+          { credentials: "same-origin", signal: ctrl.signal }
+        );
+        if (ctrl.signal.aborted) return;
+        if (res.status === 403) {
+          onAccessDenied();
+          return;
+        }
+        const data = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          receipts?: FinanceReceiptDto[];
+        } | null;
+        if (!res.ok || !Array.isArray(data?.receipts)) {
+          return;
+        }
+        const unlinked = data.receipts
+          .filter((r) => r.voidedAt === null && !linkedOnOtherInst.has(r.id))
+          .sort((a, c) => c.createdAt - a.createdAt);
+
+        setAvailableReceipts(unlinked);
+        if (unlinked.length > 0) {
+          const preferred =
+            unlinked.find((r) => r.amountSatang === inst.netTransferSatang) ??
+            unlinked[0];
+          setSelectedReceiptId(preferred.id);
+          setMatchReceivedThb(satangToThbInput(preferred.amountSatang));
+          setMatchDate(preferred.receivedDate);
+          setMatchPayerId("");
+        }
+      } catch (e) {
+        if ((e as Error)?.name === "AbortError") return;
+      } finally {
+        if (!ctrl.signal.aborted) {
+          setReceiptsLoading(false);
+        }
+      }
+    })();
+  };
+
+  const handleSelectMatchReceipt = (
+    inst: BillingInstallmentDto,
+    receiptId: string
+  ) => {
+    setSelectedReceiptId(receiptId);
+    if (!receiptId) {
+      setMatchReceivedThb(satangToThbInput(inst.netTransferSatang));
+      setMatchDate(getTodayBangkokDate());
+      return;
+    }
+    const found = availableReceipts.find((r) => r.id === receiptId);
+    if (found) {
+      setMatchReceivedThb(satangToThbInput(found.amountSatang));
+      setMatchDate(found.receivedDate);
+      setMatchPayerId("");
+    }
   };
 
   const handleConfirmMatchPayment = async (inst: BillingInstallmentDto) => {
-    if (localBusy) return;
+    if (localBusy || receiptsLoading) return;
     const actualReceivedSatang = parseThbToSatang(matchReceivedThb);
     const actualWhtSatang = parseThbToSatang(matchWhtThb, { allowZero: true });
     if (
@@ -383,12 +476,21 @@ export function DocumentDetailPanel({
       setLocalNotice({ kind: "error", text: b.errorInvalidInput });
       return;
     }
+    if (actualWhtSatang > inst.grossAmountSatang) {
+      setLocalNotice({ kind: "error", text: b.paymentExcessWhtError });
+      return;
+    }
+    if (actualReceivedSatang + actualWhtSatang < inst.grossAmountSatang) {
+      setLocalNotice({ kind: "error", text: b.paymentUnderpayError });
+      return;
+    }
 
     const payload: Record<string, unknown> = {
       actualReceivedSatang,
       actualWhtSatang,
       receivedDate: matchDate.trim(),
-      payerStakeholderId: matchPayerId || null,
+      financeReceiptId: selectedReceiptId || null,
+      payerStakeholderId: selectedReceiptId ? null : matchPayerId || null,
       expectedVersion: inst.version,
     };
     const idemScope = `billing:inst:match:${workspaceId}:${inst.id}`;
@@ -529,17 +631,76 @@ export function DocumentDetailPanel({
     }
   };
 
+  const handleOpenReissueFromVoid = async () => {
+    // T-045: Voided installment RC must reissue via POST .../installments/:instId/issue-rc, not standalone draft
+    if (doc.docType === "RC" && doc.status === "void" && doc.parentQtId) {
+      let targetInstId = doc.parentInstallmentId;
+      let targetLabel = doc.docNo ?? b.docTypeRC;
+      let targetAmount = doc.netPayableSatang;
+
+      if (!targetInstId) {
+        setLocalBusy(true);
+        setLocalNotice(null);
+        try {
+          const res = await fetch(
+            `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/documents/${encodeURIComponent(doc.parentQtId)}`,
+            { credentials: "same-origin" }
+          );
+          const data = (await res.json().catch(() => null)) as
+            | ({ ok?: boolean; code?: string; requestId?: string } & Partial<BillingDocumentDetailDto>)
+            | null;
+          if (res.status === 403) {
+            onAccessDenied();
+            return;
+          }
+          if (res.ok && data?.installments) {
+            const matched =
+              data.installments.find((i) => i.rcDocumentId === doc.id) ??
+              (doc.financeId
+                ? data.installments.find((i) => i.financeId === doc.financeId)
+                : undefined);
+            if (matched) {
+              targetInstId = matched.id;
+              targetLabel = matched.label;
+              targetAmount =
+                matched.actualReceivedSatang ?? matched.netTransferSatang;
+            }
+          }
+        } catch {
+          setLocalNotice({ kind: "error", text: b.errorServiceUnavailable });
+          return;
+        } finally {
+          setLocalBusy(false);
+        }
+      }
+
+      if (!targetInstId) {
+        setLocalNotice({ kind: "error", text: b.errorNotFound });
+        return;
+      }
+
+      setIssueRcTarget({
+        id: targetInstId,
+        label: targetLabel,
+        actualReceivedSatang: targetAmount,
+      });
+      return;
+    }
+
+    onReissueFromVoid(detail);
+  };
+
   const handleConfirmIssueRc = async () => {
-    if (!issueRcInst || localBusy) return;
+    if (!issueRcTarget || localBusy) return;
     const payload = { issueDate: getTodayBangkokDate() };
-    const idemScope = `billing:inst:issue_rc:${workspaceId}:${issueRcInst.id}`;
+    const idemScope = `billing:inst:issue_rc:${workspaceId}:${issueRcTarget.id}`;
     const idempotencyKey = idemRef.current.getOrCreateKey(idemScope, payload);
 
     setLocalBusy(true);
     setLocalNotice(null);
     try {
       const res = await fetch(
-        `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/installments/${encodeURIComponent(issueRcInst.id)}/issue-rc`,
+        `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/billing/installments/${encodeURIComponent(issueRcTarget.id)}/issue-rc`,
         {
           method: "POST",
           credentials: "same-origin",
@@ -566,7 +727,7 @@ export function DocumentDetailPanel({
       }
 
       idemRef.current.clear(idemScope);
-      setIssueRcInst(null);
+      setIssueRcTarget(null);
       onQrChange(null);
       onDetailUpdated(data.receiptDocument);
       await onRefreshList();
@@ -781,8 +942,9 @@ export function DocumentDetailPanel({
           <button
             type="button"
             data-v1-billing-reissue="true"
+            disabled={mutating || localBusy}
             className="bt-btn bt-btn-primary"
-            onClick={() => onReissueFromVoid(detail)}
+            onClick={() => void handleOpenReissueFromVoid()}
           >
             {b.reissueButton}
           </button>
@@ -891,12 +1053,40 @@ export function DocumentDetailPanel({
             const canMatch =
               (doc.status === "accepted" || doc.status === "partially_paid") &&
               (inst.status === "planned" || inst.status === "receivable_created");
-            const canIssueRc = inst.status === "paid" && inst.rcDocumentId === null;
+            const canIssueRc =
+              inst.status === "paid" &&
+              (inst.rcDocumentId === null || inst.rcDocumentStatus === "void");
             const parsedMatchAmt = parseThbToSatang(matchReceivedThb);
-            const showDiffWarning =
-              matchingInstId === inst.id &&
+            const parsedMatchWht = parseThbToSatang(matchWhtThb, {
+              allowZero: true,
+            });
+            const isMatchingThis = matchingInstId === inst.id;
+            const isExcessWht =
+              isMatchingThis &&
+              parsedMatchWht !== null &&
+              parsedMatchWht > inst.grossAmountSatang;
+            const isUnderpaid =
+              isMatchingThis &&
+              !isExcessWht &&
               parsedMatchAmt !== null &&
-              parsedMatchAmt !== inst.netTransferSatang;
+              parsedMatchWht !== null &&
+              parsedMatchAmt + parsedMatchWht < inst.grossAmountSatang;
+            const isMatchConfirmDisabled =
+              localBusy ||
+              receiptsLoading ||
+              parsedMatchAmt === null ||
+              parsedMatchWht === null ||
+              !matchDate.trim() ||
+              isExcessWht ||
+              isUnderpaid;
+            const showDiffWarning =
+              isMatchingThis &&
+              !isExcessWht &&
+              !isUnderpaid &&
+              parsedMatchAmt !== null &&
+              parsedMatchWht !== null &&
+              (parsedMatchAmt !== inst.netTransferSatang ||
+                parsedMatchWht !== inst.whtSatang);
 
             return (
               <div
@@ -978,9 +1168,18 @@ export function DocumentDetailPanel({
                       type="button"
                       data-v1-billing-open-issue-rc={inst.id}
                       className="bt-btn bt-btn-ok"
-                      onClick={() => setIssueRcInst(inst)}
+                      onClick={() =>
+                        setIssueRcTarget({
+                          id: inst.id,
+                          label: inst.label,
+                          actualReceivedSatang:
+                            inst.actualReceivedSatang ?? inst.netTransferSatang,
+                        })
+                      }
                     >
-                      {b.issueRcButton}
+                      {inst.rcDocumentStatus === "void"
+                        ? b.reissueRcButton
+                        : b.issueRcButton}
                     </button>
                   )}
 
@@ -990,7 +1189,9 @@ export function DocumentDetailPanel({
                       className="bt-btn"
                       onClick={() => onSelectDocument(inst.rcDocumentId!)}
                     >
-                      {b.openRcButton}
+                      {inst.rcDocumentStatus === "void"
+                        ? `${b.openVoidedRcButton}${inst.rcDocNo ? ` (${inst.rcDocNo})` : ""}`
+                        : b.openRcButton}
                     </button>
                   )}
                 </div>
@@ -998,6 +1199,43 @@ export function DocumentDetailPanel({
                 {/* Inline Match Payment form */}
                 {matchingInstId === inst.id && (
                   <div className="bt-rail space-y-3 border border-[var(--bt-rule)] border-l-[3px] border-l-[var(--bt-accent)]">
+                    {inst.financeId && (
+                      <div className="space-y-1.5">
+                        <label className="bt-label">{b.receiptSourceLabel}</label>
+                        {receiptsLoading ? (
+                          <p className="text-[13.5px] text-[var(--bt-muted)]">
+                            {b.receiptSourceLoading}
+                          </p>
+                        ) : (
+                          <>
+                            <select
+                              data-v1-billing-match-receipt-select={inst.id}
+                              aria-label={b.receiptSourceLabel}
+                              className="bt-select"
+                              value={selectedReceiptId}
+                              onChange={(e) =>
+                                handleSelectMatchReceipt(inst, e.target.value)
+                              }
+                            >
+                              {availableReceipts.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {r.receivedDate} ·{" "}
+                                  {formatSatangBaht(r.amountSatang, locale)} (
+                                  {r.id.slice(0, 8)})
+                                </option>
+                              ))}
+                              <option value="">{b.receiptSourceCreateNew}</option>
+                            </select>
+                            {availableReceipts.length > 0 && (
+                              <p className="text-[13px] text-[var(--bt-muted)]">
+                                {b.receiptSourceExistingHint}
+                              </p>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                       <div>
                         <label className="bt-label">
@@ -1006,6 +1244,8 @@ export function DocumentDetailPanel({
                         <input
                           type="text"
                           inputMode="decimal"
+                          readOnly={selectedReceiptId !== ""}
+                          disabled={selectedReceiptId !== ""}
                           className="bt-input bt-tabular"
                           value={matchReceivedThb}
                           onChange={(e) => setMatchReceivedThb(e.target.value)}
@@ -1025,27 +1265,47 @@ export function DocumentDetailPanel({
                         <label className="bt-label">{b.receivedDateLabel}</label>
                         <input
                           type="date"
+                          readOnly={selectedReceiptId !== ""}
+                          disabled={selectedReceiptId !== ""}
                           className="bt-input bt-tabular"
                           value={matchDate}
                           onChange={(e) => setMatchDate(e.target.value)}
                         />
                       </div>
-                      <div>
-                        <label className="bt-label">{b.payerLabel}</label>
-                        <select
-                          className="bt-select"
-                          value={matchPayerId}
-                          onChange={(e) => setMatchPayerId(e.target.value)}
-                        >
-                          <option value="">{messages.app.none}</option>
-                          {stakeholders.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      {selectedReceiptId === "" && (
+                        <div>
+                          <label className="bt-label">{b.payerLabel}</label>
+                          <select
+                            className="bt-select"
+                            value={matchPayerId}
+                            onChange={(e) => setMatchPayerId(e.target.value)}
+                          >
+                            <option value="">{messages.app.none}</option>
+                            {stakeholders.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                     </div>
+                    {isExcessWht && (
+                      <div
+                        role="alert"
+                        className="bt-notice bt-notice-error text-[13.5px]"
+                      >
+                        {b.paymentExcessWhtError}
+                      </div>
+                    )}
+                    {isUnderpaid && (
+                      <div
+                        role="alert"
+                        className="bt-notice bt-notice-error text-[13.5px]"
+                      >
+                        {b.paymentUnderpayError}
+                      </div>
+                    )}
                     {showDiffWarning && (
                       <div className="bt-notice bt-notice-warn text-[13.5px]">
                         {b.paymentDiffWarning}
@@ -1055,14 +1315,17 @@ export function DocumentDetailPanel({
                       <button
                         type="button"
                         className="bt-btn"
-                        onClick={() => setMatchingInstId(null)}
+                        onClick={() => {
+                          receiptsAbortRef.current?.abort();
+                          setMatchingInstId(null);
+                        }}
                       >
                         {messages.app.cancel}
                       </button>
                       <button
                         type="button"
                         data-v1-billing-confirm-match={inst.id}
-                        disabled={localBusy}
+                        disabled={isMatchConfirmDisabled}
                         className="bt-btn bt-btn-primary"
                         onClick={() => void handleConfirmMatchPayment(inst)}
                       >
@@ -1179,21 +1442,21 @@ export function DocumentDetailPanel({
         </div>
       )}
 
-      {/* PromptPay QR Panel (only for eligible issued/accepted/partially_paid QT) */}
-      {isDocEligibleForQr && openInstallments.length > 0 && (
+      {/* PromptPay QR Panel (only for active issued/accepted/partially_paid QT) */}
+      {isDocActiveQtForQr && openInstallments.length > 0 && (
         <div className="space-y-3 p-4" data-v1-billing-qr-panel="true">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[15px] font-bold text-[var(--bt-ink)]">
               {b.qrSectionTitle}
             </h3>
-            {openInstallments.length > 1 && (
+            {!isExpiredByDate && openInstallments.length > 1 && (
               <select
                 aria-label={b.installmentsSectionTitle}
                 className="bt-select w-auto min-w-[160px]"
-                value={selectedQrInstId}
+                value={effectiveQrInstId}
                 onChange={(e) => {
                   onQrChange(null);
-                  setSelectedQrInstId(e.target.value);
+                  onSelectedQrInstIdChange(e.target.value);
                 }}
               >
                 {openInstallments.map((inst) => (
@@ -1205,7 +1468,11 @@ export function DocumentDetailPanel({
             )}
           </div>
 
-          {!profileVerified ? (
+          {isExpiredByDate ? (
+            <div className="bt-notice bt-notice-warn" role="status">
+              {b.qrHiddenExpired}
+            </div>
+          ) : !profileVerified ? (
             <div className="bt-notice bt-notice-warn" role="status">
               {b.qrHiddenUnverified}
             </div>
@@ -1264,8 +1531,8 @@ export function DocumentDetailPanel({
         </div>
       )}
 
-      {/* Issue RC Confirmation Dialog */}
-      {issueRcInst && (
+      {/* Issue / Reissue RC Confirmation Dialog */}
+      {issueRcTarget && (
         <div
           className="bt-dialog-backdrop"
           role="dialog"
@@ -1281,7 +1548,7 @@ export function DocumentDetailPanel({
                 <span className="text-[var(--bt-muted)]">
                   {b.installmentLabelField}
                 </span>
-                <strong>{issueRcInst.label}</strong>
+                <strong>{issueRcTarget.label}</strong>
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-[var(--bt-muted)]">
@@ -1289,8 +1556,7 @@ export function DocumentDetailPanel({
                 </span>
                 <strong className="bt-tabular">
                   {formatSatangBaht(
-                    issueRcInst.actualReceivedSatang ??
-                      issueRcInst.netTransferSatang,
+                    issueRcTarget.actualReceivedSatang,
                     locale
                   )}
                 </strong>
@@ -1304,7 +1570,7 @@ export function DocumentDetailPanel({
               <button
                 type="button"
                 className="bt-btn"
-                onClick={() => setIssueRcInst(null)}
+                onClick={() => setIssueRcTarget(null)}
               >
                 {messages.app.cancel}
               </button>

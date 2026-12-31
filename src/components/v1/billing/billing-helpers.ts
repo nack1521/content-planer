@@ -1,5 +1,9 @@
 import { MAX_QTY_X1000 } from "@/lib/v1/billing/money-tax";
 import type {
+  BillingDocumentDto,
+  BillingProfileDto,
+} from "@/lib/v1/dal/billing";
+import type {
   BillingUploadableFilePurpose,
   ScopedBillingFileDto,
 } from "@/lib/v1/dal/billing-files";
@@ -19,6 +23,74 @@ export function getTodayBangkokDate(): string {
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
+}
+
+export function isQuotationExpiredByDate(
+  doc: Pick<BillingDocumentDto, "docType" | "validUntilDate">
+): boolean {
+  return (
+    doc.docType === "QT" &&
+    doc.validUntilDate !== null &&
+    doc.validUntilDate < getTodayBangkokDate()
+  );
+}
+
+/**
+ * Mirrors server-side T-044 rule in getScopedInstallmentPromptPayQr:
+ * rejects if snapshot lacks PromptPay details, if proxy/name changed, or if
+ * a locked promptpayVerifiedAt timestamp no longer matches the current profile.
+ */
+export function doesProfileMatchPaymentSnapshot(
+  profile: BillingProfileDto | null,
+  paymentSnapshot: Record<string, unknown>
+): boolean {
+  if (
+    !profile ||
+    profile.promptpayVerifiedAt === null ||
+    !profile.promptpayProxyType ||
+    !profile.promptpayProxyValue ||
+    !profile.promptpayDisplayName
+  ) {
+    return false;
+  }
+  const snapType =
+    typeof paymentSnapshot.promptpayProxyType === "string" &&
+    paymentSnapshot.promptpayProxyType
+      ? paymentSnapshot.promptpayProxyType
+      : null;
+  const snapValue =
+    typeof paymentSnapshot.promptpayProxyValue === "string" &&
+    paymentSnapshot.promptpayProxyValue
+      ? paymentSnapshot.promptpayProxyValue
+      : null;
+  const snapName =
+    typeof paymentSnapshot.promptpayDisplayName === "string" &&
+    paymentSnapshot.promptpayDisplayName
+      ? paymentSnapshot.promptpayDisplayName
+      : null;
+  const snapVerifiedAt =
+    paymentSnapshot.promptpayVerifiedAt !== null &&
+    paymentSnapshot.promptpayVerifiedAt !== undefined
+      ? Number(paymentSnapshot.promptpayVerifiedAt)
+      : null;
+
+  if (snapType === null || snapValue === null || snapName === null) {
+    return false;
+  }
+  if (
+    snapType !== profile.promptpayProxyType ||
+    snapValue !== profile.promptpayProxyValue ||
+    snapName !== profile.promptpayDisplayName
+  ) {
+    return false;
+  }
+  if (
+    snapVerifiedAt !== null &&
+    snapVerifiedAt !== profile.promptpayVerifiedAt
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**

@@ -3,8 +3,10 @@
 import {
   billingFileReadUrl,
   bpsToPercentString,
+  doesProfileMatchPaymentSnapshot,
   formatQtyX1000,
   formatSatangBaht,
+  isQuotationExpiredByDate,
   svgToSafeDataUri,
 } from "@/components/v1/billing/billing-helpers";
 import type {
@@ -101,6 +103,8 @@ export function PrintSheet({
     (doc.status === "issued" ||
       doc.status === "accepted" ||
       doc.status === "partially_paid") &&
+    !isQuotationExpiredByDate(doc) &&
+    doesProfileMatchPaymentSnapshot(profile, doc.paymentSnapshot) &&
     installments.some(
       (i) =>
         i.id === activeQr.installmentId &&
