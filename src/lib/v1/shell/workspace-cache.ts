@@ -9,6 +9,28 @@ export function isWorkspaceAccessLossStatus(status: number): boolean {
   return status === 401 || status === 403 || status === 404;
 }
 
+export function buildUrlWithoutDetailParam(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl, "http://gridq.local");
+    parsed.searchParams.delete("detail");
+    parsed.searchParams.delete("item");
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return rawUrl;
+  }
+}
+
+export function stripDetailParamFromHistory(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const nextUrl = buildUrlWithoutDetailParam(window.location.href);
+  const currentUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (nextUrl !== currentUrl) {
+    window.history.replaceState(null, "", nextUrl);
+  }
+}
+
 export interface WorkspaceCacheScopeKey {
   userId: string;
   workspaceId: string;

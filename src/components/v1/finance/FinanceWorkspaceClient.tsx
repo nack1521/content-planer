@@ -5,7 +5,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { BillingWorkspace } from "@/components/v1/billing/BillingWorkspace";
 import { TransactionsLedgerPanel } from "@/components/v1/finance/TransactionsLedgerPanel";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
-import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
+import {
+  isWorkspaceAccessLossStatus,
+  stripDetailParamFromHistory,
+} from "@/lib/v1/shell/workspace-cache";
 import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
@@ -166,6 +169,8 @@ export function FinanceWorkspaceClient({
   >(initialTab === "documents" && !canSeeDocuments ? "bills" : initialTab);
   const [stakeholders, setStakeholders] =
     useState<StakeholderDto[]>(initialStakeholders);
+  const [availableContentOptions, setAvailableContentOptions] =
+    useState(contentOptions);
   const handleStakeholderCreated = useCallback((created: StakeholderDto) => {
     setStakeholders((prev) =>
       prev.some((s) => s.id === created.id) ? prev : [...prev, created]
@@ -258,6 +263,7 @@ export function FinanceWorkspaceClient({
   const receiptSlipInputRef = useRef<HTMLInputElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const accessLostRef = useRef(false);
   const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
@@ -289,6 +295,7 @@ export function FinanceWorkspaceClient({
   }, []);
 
   const resetLocalFinanceState = useCallback(() => {
+    accessLostRef.current = true;
     drawerSessionTokenRef.current += 1;
     activeFinanceIdRef.current = null;
     abortRef.current?.abort();
@@ -299,6 +306,15 @@ export function FinanceWorkspaceClient({
     setTotalPages(1);
     setSummary(null);
     setQuota({ usedBytes: 0, limitBytes: 100 * 1024 * 1024 });
+    setStakeholders([]);
+    setAvailableContentOptions([]);
+    setSearch("");
+    setStatusFilter("");
+    setDueFromFilter("");
+    setDueToFilter("");
+    setReceivedFromFilter("");
+    setReceivedToFilter("");
+    setArchivedFilter("active");
     setActiveDetailKey(null);
     setActiveDetail(null);
     setBaseline(blank);
@@ -461,11 +477,9 @@ export function FinanceWorkspaceClient({
               : "NOT_FOUND"),
         requestId: requestId ?? "-",
       });
-      // Keep lastSyncedDetailRef unchanged so urlDetailParam effect does not re-open
-      // the drawer before router.replace strips ?detail= from searchParams.
-      router.replace(buildFinanceUrl({ detailKey: null }), { scroll: false });
+      stripDetailParamFromHistory();
     },
-    [resetLocalFinanceState, clearWorkspaceClientState, router, buildFinanceUrl]
+    [resetLocalFinanceState, clearWorkspaceClientState]
   );
 
   const handleTabChange = (
@@ -563,6 +577,7 @@ export function FinanceWorkspaceClient({
           });
           return;
         }
+        accessLostRef.current = false;
         writeWorkspaceCache(cacheKey, data);
         const total = data.total ?? 0;
         const limit = data.limit ?? targetLimit;
@@ -694,6 +709,9 @@ export function FinanceWorkspaceClient({
       didMountFiltersRef.current = true;
       return;
     }
+    if (accessLostRef.current) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       router.replace(buildFinanceUrl({ targetPage: 1 }), { scroll: false });
       void fetchFinances({ targetPage: 1 });
@@ -712,6 +730,10 @@ export function FinanceWorkspaceClient({
   ]);
 
   useEffect(() => {
+    if (accessLostRef.current) {
+      lastSyncedDetailRef.current = urlDetailParam;
+      return;
+    }
     if (urlDetailParam === lastSyncedDetailRef.current) {
       return;
     }
@@ -1564,7 +1586,7 @@ export function FinanceWorkspaceClient({
         <TransactionsLedgerPanel
           initialData={initialTransactionsData}
           stakeholders={stakeholders}
-          contentOptions={contentOptions}
+          contentOptions={availableContentOptions}
           onStakeholderCreated={handleStakeholderCreated}
         />
       ) : (
@@ -1593,7 +1615,7 @@ export function FinanceWorkspaceClient({
       </section>
 
       {/* Quota strip */}
-      {!(summary === null && fetchError !== null) && (
+      {summary !== null && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-4 py-2.5 text-sm">
           <span className="font-medium text-[var(--v1-text)]">
             {messages.finance.quotaLabel}
@@ -2074,7 +2096,7 @@ export function FinanceWorkspaceClient({
                   <option value="">
                     {messages.finance.selectContentPlaceholder}
                   </option>
-                  {contentOptions.map((c) => (
+                  {availableContentOptions.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.code} · {c.title}
                     </option>

@@ -627,6 +627,11 @@ export function V1ShellProvider({
     [initial.locale]
   );
 
+  const visibleFavourites = useMemo(
+    () => (workspaceClearedEpoch > 0 ? [] : initial.favourites),
+    [workspaceClearedEpoch, initial.favourites]
+  );
+
   const value = useMemo<V1ShellContextValue>(
     () => ({
       locale: initial.locale,
@@ -639,7 +644,7 @@ export function V1ShellProvider({
       role: initial.role,
       modules: initial.modules,
       flags: initial.flags,
-      favourites: initial.favourites,
+      favourites: visibleFavourites,
       sidebarCollapsed,
       commandPaletteOpen,
       commandPaletteTriggerRef,
@@ -673,7 +678,7 @@ export function V1ShellProvider({
       initial.role,
       initial.modules,
       initial.flags,
-      initial.favourites,
+      visibleFavourites,
       sidebarCollapsed,
       commandPaletteOpen,
       openCommandPalette,

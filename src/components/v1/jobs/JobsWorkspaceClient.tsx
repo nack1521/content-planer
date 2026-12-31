@@ -4,7 +4,10 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
-import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
+import {
+  isWorkspaceAccessLossStatus,
+  stripDetailParamFromHistory,
+} from "@/lib/v1/shell/workspace-cache";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
@@ -231,6 +234,11 @@ export function JobsWorkspaceClient({
   const canDecideOrAssign = isOwnerOrManager;
   const canSeeBudgetAndPrivate = isOwnerOrManager || isSecretary;
 
+  const [availableMembers, setAvailableMembers] = useState(members);
+  const [availableJobTemplates, setAvailableJobTemplates] =
+    useState(jobTemplates);
+  const [availableContentTemplates, setAvailableContentTemplates] =
+    useState(contentTemplates);
   const [items, setItems] = useState<RoleScopedJobDto[]>(initialItems);
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [page, setPage] = useState(initialPage);
@@ -291,17 +299,31 @@ export function JobsWorkspaceClient({
 
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const accessLostRef = useRef(false);
   const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
 
   const resetLocalJobsState = useCallback(() => {
+    accessLostRef.current = true;
     abortRef.current?.abort();
     const blank = buildJobBaseline(null, canSeeBudgetAndPrivate);
     setItems([]);
     setTotalCount(0);
     setPage(1);
     setTotalPages(1);
+    setAvailableMembers([]);
+    setAvailableJobTemplates([]);
+    setAvailableContentTemplates([]);
+    setSearch("");
+    setStatusFilter("");
+    setModeFilter("");
+    setArchivedFilter("active");
+    setAssignUserId("");
+    setAssignFeeBaht("0");
+    setDelivTemplateId("");
+    setDelivAssigneeId("");
+    setDelivPrefix("");
     setActiveDetailKey(null);
     setDetailData(null);
     setBaseline(blank);
@@ -434,11 +456,9 @@ export function JobsWorkspaceClient({
               : "NOT_FOUND"),
         requestId: requestId ?? "-",
       });
-      // Keep lastSyncedDetailRef unchanged so urlDetailParam effect does not re-open
-      // the drawer before router.replace strips ?detail= from searchParams.
-      router.replace(buildJobsUrl({ detailKey: null }), { scroll: false });
+      stripDetailParamFromHistory();
     },
-    [resetLocalJobsState, clearWorkspaceClientState, router, buildJobsUrl]
+    [resetLocalJobsState, clearWorkspaceClientState]
   );
 
   const fetchJobs = useCallback(
@@ -516,6 +536,7 @@ export function JobsWorkspaceClient({
           });
           return;
         }
+        accessLostRef.current = false;
         writeWorkspaceCache(cacheKey, data);
         setItems(data.items ?? []);
         setTotalCount(data.totalCount ?? 0);
@@ -617,6 +638,9 @@ export function JobsWorkspaceClient({
       didMountFiltersRef.current = true;
       return;
     }
+    if (accessLostRef.current) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       router.replace(buildJobsUrl({ targetPage: 1 }), { scroll: false });
       void fetchJobs({ targetPage: 1 });
@@ -627,6 +651,10 @@ export function JobsWorkspaceClient({
 
   // Sync URL detail query when jumping from Cmd+K.
   useEffect(() => {
+    if (accessLostRef.current) {
+      lastSyncedDetailRef.current = urlDetailParam;
+      return;
+    }
     if (urlDetailParam === lastSyncedDetailRef.current) {
       return;
     }
@@ -1225,7 +1253,7 @@ export function JobsWorkspaceClient({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {canCreateOrEdit && jobTemplates.length > 0 && (
+          {canCreateOrEdit && availableJobTemplates.length > 0 && (
             <select
               aria-label={messages.jobs.applyTemplate}
               disabled={applyingTemplate}
@@ -1238,7 +1266,7 @@ export function JobsWorkspaceClient({
               className="v1-select"
             >
               <option value="">{messages.jobs.applyTemplate}</option>
-              {jobTemplates.map((tpl) => (
+              {availableJobTemplates.map((tpl) => (
                 <option key={tpl.id} value={tpl.id}>
                   {tpl.name}
                 </option>
@@ -2390,7 +2418,7 @@ export function JobsWorkspaceClient({
                           className="v1-select mt-1 w-full"
                         >
                           <option value="">{messages.app.none}</option>
-                          {members.map((m) => (
+                          {availableMembers.map((m) => (
                             <option key={m.userId} value={m.userId}>
                               {m.displayName} ({messages.roles[m.role]})
                             </option>
@@ -2511,7 +2539,7 @@ export function JobsWorkspaceClient({
                           className="v1-select mt-1 w-full"
                         >
                           <option value="">{messages.app.none}</option>
-                          {contentTemplates.map((tpl) => (
+                          {availableContentTemplates.map((tpl) => (
                             <option key={tpl.id} value={tpl.id}>
                               {tpl.name}
                             </option>

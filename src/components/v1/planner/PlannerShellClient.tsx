@@ -4,7 +4,10 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
-import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
+import {
+  isWorkspaceAccessLossStatus,
+  stripDetailParamFromHistory,
+} from "@/lib/v1/shell/workspace-cache";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
 import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
@@ -95,6 +98,9 @@ export function PlannerShellClient({
   const canCreate = role === "owner" || role === "manager" || role === "secretary";
   const canManageShared = role === "owner" || role === "manager";
 
+  const [availablePillars, setAvailablePillars] = useState(pillars);
+  const [availableTemplates, setAvailableTemplates] =
+    useState(initialTemplates);
   const [items, setItems] = useState<ContentItemDto[]>(initialItems);
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [page, setPage] = useState(initialPage);
@@ -173,16 +179,32 @@ export function PlannerShellClient({
   const lastSyncedUrlDetailRef = useRef<string | null>(urlDetailParam);
   const returnFocusElRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const accessLostRef = useRef(false);
   const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const didMountUrlOnlyRef = useRef(false);
 
   const resetLocalPlannerState = useCallback(() => {
+    accessLostRef.current = true;
     abortRef.current?.abort();
     setItems([]);
     setTotalCount(0);
     setPage(1);
     setTotalPages(1);
+    setAvailablePillars([]);
+    setAvailableTemplates([]);
+    setSavedViews([]);
+    setActiveViewId("");
+    setSaveViewOpen(false);
+    setNewViewName("");
+    setFavContentIds(new Set());
+    setSearch("");
+    setStatusFilter("");
+    setPlatformFilter("");
+    setPillarFilter("");
+    setFormatFilter("");
+    setGoalFilter("");
+    setArchivedFilter("active");
     setActiveDetailKey(null);
     setDeepLinkItem(null);
   }, []);
@@ -197,11 +219,11 @@ export function PlannerShellClient({
 
   const pillarNameMap = useMemo(() => {
     const map = new Map<string, string>();
-    for (const p of pillars) {
+    for (const p of availablePillars) {
       map.set(p.id, locale === "th" ? p.nameTh : p.nameEn);
     }
     return map;
-  }, [pillars, locale]);
+  }, [availablePillars, locale]);
 
   const fetchItems = useCallback(
     async (opts?: {
@@ -280,6 +302,7 @@ export function PlannerShellClient({
                   : "NOT_FOUND"),
             requestId: data?.requestId ?? "-",
           });
+          stripDetailParamFromHistory();
           return;
         }
 
@@ -291,6 +314,7 @@ export function PlannerShellClient({
           return;
         }
 
+        accessLostRef.current = false;
         writeWorkspaceCache(cacheKey, data);
         setItems(data.items ?? []);
         setTotalCount(data.totalCount ?? 0);
@@ -377,6 +401,9 @@ export function PlannerShellClient({
       didMountFiltersRef.current = true;
       return;
     }
+    if (accessLostRef.current) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       lastSyncedUrlDetailRef.current = activeDetailKey;
       router.replace(buildPlannerUrl(), { scroll: false });
@@ -405,6 +432,9 @@ export function PlannerShellClient({
       didMountUrlOnlyRef.current = true;
       return;
     }
+    if (accessLostRef.current) {
+      return;
+    }
     lastSyncedUrlDetailRef.current = activeDetailKey;
     router.replace(buildPlannerUrl(), { scroll: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -412,6 +442,10 @@ export function PlannerShellClient({
 
   // Sync external URL navigation (e.g., CommandPalette deep link or browser back/forward).
   useEffect(() => {
+    if (accessLostRef.current) {
+      lastSyncedUrlDetailRef.current = urlDetailParam;
+      return;
+    }
     if (urlDetailParam !== lastSyncedUrlDetailRef.current) {
       lastSyncedUrlDetailRef.current = urlDetailParam;
       setActiveDetailKey(urlDetailParam);
@@ -432,11 +466,9 @@ export function PlannerShellClient({
               : "NOT_FOUND"),
         requestId: requestId ?? "-",
       });
-      // Keep lastSyncedUrlDetailRef unchanged so urlDetailParam sync does not re-open
-      // the drawer before router.replace strips ?detail= from searchParams.
-      router.replace(buildPlannerUrl({ detailKey: null }), { scroll: false });
+      stripDetailParamFromHistory();
     },
-    [resetLocalPlannerState, clearWorkspaceClientState, router, buildPlannerUrl]
+    [resetLocalPlannerState, clearWorkspaceClientState]
   );
 
   // Client-side deep-link loader when target item is outside the current page.
@@ -823,7 +855,7 @@ export function PlannerShellClient({
             ))}
           </div>
 
-          {canCreate && initialTemplates.length > 0 && (
+          {canCreate && availableTemplates.length > 0 && (
             <select
               aria-label={messages.views.applyTemplate}
               disabled={applyingTemplate}
@@ -833,7 +865,7 @@ export function PlannerShellClient({
               className="v1-select"
             >
               <option value="">{messages.views.applyTemplate}</option>
-              {initialTemplates.map((tpl) => (
+              {availableTemplates.map((tpl) => (
                 <option key={tpl.id} value={tpl.id}>
                   {tpl.name}
                 </option>
@@ -920,7 +952,7 @@ export function PlannerShellClient({
             <option value="">
               {messages.planner.filterPillar}: {messages.app.all}
             </option>
-            {pillars.map((p) => (
+            {availablePillars.map((p) => (
               <option key={p.id} value={p.id}>
                 {locale === "th" ? p.nameTh : p.nameEn}
               </option>
@@ -1328,7 +1360,7 @@ export function PlannerShellClient({
         }
         draftKey={activeDetailKey}
         item={activeItem}
-        pillars={pillars}
+        pillars={availablePillars}
         isFavourited={activeItem ? favContentIds.has(activeItem.id) : false}
         onToggleFavourite={handleToggleFavourite}
         onClose={closeDrawer}

@@ -81,6 +81,8 @@ export function TasksWorkspaceClient({
   const isKol = role === "kol";
   const canCreate = role === "owner" || role === "manager" || role === "secretary";
 
+  const [availableMembers, setAvailableMembers] = useState(members);
+  const [availableTemplates, setAvailableTemplates] = useState(templates);
   const [tasks, setTasks] = useState<ScopedTaskDto[]>(initialTasks);
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [page, setPage] = useState(initialPage);
@@ -128,18 +130,30 @@ export function TasksWorkspaceClient({
   const descriptionId = useId();
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const accessLostRef = useRef(false);
   const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const didMountViewRef = useRef(false);
 
   const resetLocalTasksState = useCallback(() => {
+    accessLostRef.current = true;
     abortRef.current?.abort();
     setTasks([]);
     setTotalCount(0);
     setPage(1);
     setTotalPages(1);
+    setAvailableMembers([]);
+    setAvailableTemplates([]);
+    setSearch("");
+    setStatusFilter("");
+    setPriorityFilter("");
     setDrawerOpen(false);
     setEditingTask(null);
+    setTitle("");
+    setDescription("");
+    setAssignedTo("");
+    setContentId("");
+    setContentSearch("");
     setContentOptions([]);
   }, []);
 
@@ -233,6 +247,7 @@ export function TasksWorkspaceClient({
           return;
         }
         if (res.ok && data?.ok) {
+          accessLostRef.current = false;
           writeWorkspaceCache(cacheKey, data);
           const resolvedPage = data.page ?? 1;
           setTasks(data.items ?? []);
@@ -292,6 +307,9 @@ export function TasksWorkspaceClient({
       didMountFiltersRef.current = true;
       return;
     }
+    if (accessLostRef.current) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       router.replace(buildTasksUrl(page), { scroll: false });
       void fetchTasks();
@@ -303,6 +321,9 @@ export function TasksWorkspaceClient({
   useEffect(() => {
     if (!didMountViewRef.current) {
       didMountViewRef.current = true;
+      return;
+    }
+    if (accessLostRef.current) {
       return;
     }
     router.replace(buildTasksUrl(page), { scroll: false });
@@ -615,7 +636,7 @@ export function TasksWorkspaceClient({
             ))}
           </div>
 
-          {canCreate && templates.length > 0 && (
+          {canCreate && availableTemplates.length > 0 && (
             <select
               aria-label={messages.views.applyTemplate}
               value=""
@@ -623,7 +644,7 @@ export function TasksWorkspaceClient({
               className="v1-select"
             >
               <option value="">{messages.views.applyTemplate}</option>
-              {templates.map((t) => (
+              {availableTemplates.map((t) => (
                 <option key={t.id} value={t.id}>
                   {t.name}
                 </option>
@@ -1050,7 +1071,7 @@ export function TasksWorkspaceClient({
             </div>
           )}
 
-          {canCreate && members.length > 0 && (
+          {canCreate && availableMembers.length > 0 && (
             <div>
               <label
                 htmlFor={assigneeId}
@@ -1065,7 +1086,7 @@ export function TasksWorkspaceClient({
                 className="v1-select mt-1 w-full"
               >
                 <option value="">{messages.app.none}</option>
-                {members.map((m) => (
+                {availableMembers.map((m) => (
                   <option key={m.userId} value={m.userId}>
                     {m.displayName}
                   </option>

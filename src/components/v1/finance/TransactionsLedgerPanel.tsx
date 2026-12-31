@@ -126,6 +126,7 @@ export function TransactionsLedgerPanel({
     initialData.summary
   );
   const [loading, setLoading] = useState(false);
+  const [accessLost, setAccessLost] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportNotice, setExportNotice] = useState<{
     kind: "error" | "warning";
@@ -166,6 +167,7 @@ export function TransactionsLedgerPanel({
 
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const accessLostRef = useRef(false);
   const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountRef = useRef(false);
 
@@ -179,13 +181,23 @@ export function TransactionsLedgerPanel({
   }, []);
 
   const resetLocalTransactionsState = useCallback(() => {
+    accessLostRef.current = true;
     abortRef.current?.abort();
     const blank = buildTxBaseline(null);
+    setAccessLost(true);
     setItems([]);
     setTotal(0);
     setPage(1);
     setTotalPages(1);
     setSummary(null);
+    setExportNotice(null);
+    setSearch("");
+    setDirectionFilter("");
+    setPayerFilter("");
+    setSettlementFilter("");
+    setFromDate("");
+    setToDate("");
+    setIncludeVoided(false);
     setDrawerOpen(false);
     setActiveTx(null);
     setBaseline(blank);
@@ -334,6 +346,8 @@ export function TransactionsLedgerPanel({
           });
           return;
         }
+        accessLostRef.current = false;
+        setAccessLost(false);
         setItems(data.items);
         setTotal(data.total);
         setPage(data.page);
@@ -354,6 +368,9 @@ export function TransactionsLedgerPanel({
   useEffect(() => {
     if (!didMountRef.current) {
       didMountRef.current = true;
+      return;
+    }
+    if (accessLostRef.current) {
       return;
     }
     const timer = window.setTimeout(() => {
@@ -767,6 +784,9 @@ export function TransactionsLedgerPanel({
     }
   };
 
+  const visibleStakeholders = accessLost ? [] : stakeholders;
+  const visibleContentOptions = accessLost ? [] : contentOptions;
+
   const hasActiveFilters = Boolean(
     search.trim() ||
       directionFilter ||
@@ -1057,7 +1077,7 @@ export function TransactionsLedgerPanel({
               {messages.transactions.filterPayer}: {messages.app.all}
             </option>
             <option value="none">{messages.stakeholders.unassignedPayer}</option>
-            {stakeholders.map((stk) => (
+            {visibleStakeholders.map((stk) => (
               <option key={stk.id} value={stk.id}>
                 {stk.name}
               </option>
@@ -1631,7 +1651,7 @@ export function TransactionsLedgerPanel({
             noneLabel={messages.stakeholders.unassignedPayer}
             value={form.payerStakeholderId}
             disabled={isVoided}
-            stakeholders={stakeholders}
+            stakeholders={visibleStakeholders}
             onChange={(val) =>
               setForm((f) => ({
                 ...f,
@@ -1701,7 +1721,7 @@ export function TransactionsLedgerPanel({
               className="v1-select w-full"
             >
               <option value="">{messages.app.none}</option>
-              {contentOptions.map((c) => (
+              {visibleContentOptions.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.code} · {c.title}
                 </option>

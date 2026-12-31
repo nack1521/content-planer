@@ -4,7 +4,10 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
-import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
+import {
+  isWorkspaceAccessLossStatus,
+  stripDetailParamFromHistory,
+} from "@/lib/v1/shell/workspace-cache";
 import { StakeholderQuickSelect } from "@/components/v1/stakeholders/StakeholderQuickSelect";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
@@ -181,6 +184,11 @@ export function ExpensesWorkspaceClient({
   const isOwner = role === "owner";
   const uploadsEnabled = flags.uploads !== false;
 
+  const [availableEligibleMembers, setAvailableEligibleMembers] =
+    useState(eligibleMembers);
+  const [availableContentOptions, setAvailableContentOptions] =
+    useState(contentOptions);
+  const [accessLost, setAccessLost] = useState(false);
   const [items, setItems] = useState<ExpenseDto[]>(initialItems);
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [page, setPage] = useState(initialPage);
@@ -277,6 +285,7 @@ export function ExpensesWorkspaceClient({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const slotsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const accessLostRef = useRef(false);
   const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
@@ -291,16 +300,35 @@ export function ExpensesWorkspaceClient({
   }, []);
 
   const resetLocalExpensesState = useCallback(() => {
+    accessLostRef.current = true;
     abortRef.current?.abort();
     const blank = buildExpenseBaseline(null);
+    setAccessLost(true);
     setItems([]);
     setTotalCount(0);
     setPage(1);
     setTotalPages(1);
+    setQuota({ usedBytes: 0, limitBytes: 100 * 1024 * 1024 });
+    setStakeholders([]);
+    setAvailableEligibleMembers([]);
+    setAvailableContentOptions([]);
+    setSlots([]);
+    setSlotsConfigured(false);
+    setSlotsDrawerOpen(false);
+    setSlot1Primary("");
+    setSlot1Backup("");
+    setSlot2Primary("");
+    setSlot2Backup("");
+    setSlotsFeedback(null);
+    setSearch("");
+    setStatusFilter("");
+    setCategoryFilter("");
+    setPayerFilter("");
+    setPendingMineOnly(false);
+    setArchivedFilter("active");
     setActiveDetailKey(null);
     setActiveDetail(null);
     setSignedSlipUrl(null);
-    setSlots([]);
     setBaseline(blank);
     setForm(blank);
     setDecisionComment("");
@@ -419,11 +447,9 @@ export function ExpensesWorkspaceClient({
               : "NOT_FOUND"),
         requestId: requestId ?? "-",
       });
-      // Keep lastSyncedDetailRef unchanged so urlDetailParam effect does not re-open
-      // the drawer before router.replace strips ?detail= from searchParams.
-      router.replace(buildExpensesUrl({ detailKey: null }), { scroll: false });
+      stripDetailParamFromHistory();
     },
-    [resetLocalExpensesState, clearWorkspaceClientState, router, buildExpensesUrl]
+    [resetLocalExpensesState, clearWorkspaceClientState]
   );
 
   const fetchExpenses = useCallback(
@@ -506,6 +532,8 @@ export function ExpensesWorkspaceClient({
           });
           return;
         }
+        accessLostRef.current = false;
+        setAccessLost(false);
         writeWorkspaceCache(cacheKey, data);
         const total = data.total ?? 0;
         const limit = data.limit ?? targetLimit;
@@ -702,6 +730,9 @@ export function ExpensesWorkspaceClient({
       didMountFiltersRef.current = true;
       return;
     }
+    if (accessLostRef.current) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       router.replace(buildExpensesUrl({ targetPage: 1 }), { scroll: false });
       void fetchExpenses({ targetPage: 1 });
@@ -719,6 +750,10 @@ export function ExpensesWorkspaceClient({
   ]);
 
   useEffect(() => {
+    if (accessLostRef.current) {
+      lastSyncedDetailRef.current = urlDetailParam;
+      return;
+    }
     if (urlDetailParam === lastSyncedDetailRef.current) {
       return;
     }
@@ -1552,6 +1587,7 @@ export function ExpensesWorkspaceClient({
       )}
 
       {/* Storage quota and Team slot readiness strip */}
+      {!accessLost && (
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-4 py-3 text-sm">
         <div className="flex flex-wrap items-center gap-3">
           <span className="font-medium text-[var(--v1-text)]">
@@ -1576,6 +1612,7 @@ export function ExpensesWorkspaceClient({
           </span>
         )}
       </div>
+      )}
 
       {/* Filter toolbar */}
       <div className="grid grid-cols-1 gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
@@ -2008,7 +2045,7 @@ export function ExpensesWorkspaceClient({
                     <option value="">
                       {messages.expenses.selectMemberPlaceholder}
                     </option>
-                    {eligibleMembers.map((m) => (
+                    {availableEligibleMembers.map((m) => (
                       <option key={m.userId} value={m.userId}>
                         {m.displayName} ({messages.roles[m.role]})
                       </option>
@@ -2029,7 +2066,7 @@ export function ExpensesWorkspaceClient({
                     className="v1-select w-full"
                   >
                     <option value="">{messages.expenses.noBackupOption}</option>
-                    {eligibleMembers.map((m) => (
+                    {availableEligibleMembers.map((m) => (
                       <option key={m.userId} value={m.userId}>
                         {m.displayName} ({messages.roles[m.role]})
                       </option>
@@ -2058,7 +2095,7 @@ export function ExpensesWorkspaceClient({
                     <option value="">
                       {messages.expenses.selectMemberPlaceholder}
                     </option>
-                    {eligibleMembers.map((m) => (
+                    {availableEligibleMembers.map((m) => (
                       <option key={m.userId} value={m.userId}>
                         {m.displayName} ({messages.roles[m.role]})
                       </option>
@@ -2079,7 +2116,7 @@ export function ExpensesWorkspaceClient({
                     className="v1-select w-full"
                   >
                     <option value="">{messages.expenses.noBackupOption}</option>
-                    {eligibleMembers.map((m) => (
+                    {availableEligibleMembers.map((m) => (
                       <option key={m.userId} value={m.userId}>
                         {m.displayName} ({messages.roles[m.role]})
                       </option>
@@ -2283,7 +2320,7 @@ export function ExpensesWorkspaceClient({
                 className="v1-select w-full"
               >
                 <option value="">{messages.expenses.unlinkedOverhead}</option>
-                {contentOptions.map((c) => (
+                {availableContentOptions.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.code} · {c.title}
                   </option>

@@ -65,6 +65,7 @@ export function IdeasWorkspaceClient({
   const [pageSize, setPageSize] = useState<UiPageSize>(() =>
     parseUiPageSize(initialPageSize)
   );
+  const [availablePillars, setAvailablePillars] = useState(pillars);
   const [ideas, setIdeas] = useState<ContentItemDto[]>(initialIdeas);
   const [ideasTotalCount, setIdeasTotalCount] = useState(
     initialIdeasTotalCount
@@ -132,6 +133,11 @@ export function IdeasWorkspaceClient({
     setReferencesTotalCount(0);
     setReferencesPage(1);
     setReferencesTotalPages(1);
+    setAvailablePillars([]);
+    setQuickTitle("");
+    setRefLabel("");
+    setRefUrl("");
+    setRefNotes("");
     setActiveIdeaId(null);
     setRefDrawerOpen(false);
     setEditingRef(null);
@@ -665,7 +671,7 @@ export function IdeasWorkspaceClient({
         open={activeIdea !== null}
         draftKey={activeIdea ? `idea:${activeIdea.id}` : null}
         item={activeIdea}
-        pillars={pillars}
+        pillars={availablePillars}
         onClose={() => setActiveIdeaId(null)}
         onSaved={() => {
           setActiveIdeaId(null);

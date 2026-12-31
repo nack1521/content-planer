@@ -79,6 +79,9 @@
     "moduleDisabledTitle": "โมดูลนี้ถูกปิดใช้งาน",
     "moduleDisabledBody": "ผู้ดูแลพื้นที่ทำงานปิดการใช้งานโมดูลนี้ไว้",
     "backToPlanner": "กลับไปหน้าวางแผน",
+    "workspaceNotFoundTitle": "ไม่พบหน้านี้",
+    "workspaceNotFoundBody": "พื้นที่ทำงานนี้ไม่พร้อมใช้งาน หรือคุณไม่มีสิทธิ์เข้าถึงแล้ว",
+    "backToHome": "กลับหน้าแรก",
     "conflictError": "ข้อมูลถูกแก้ไขจากที่อื่นแล้ว กรุณาโหลดใหม่",
     "genericError": "ดำเนินการไม่สำเร็จ กรุณาลองใหม่"
   },

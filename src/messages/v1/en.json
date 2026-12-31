@@ -79,6 +79,9 @@
     "moduleDisabledTitle": "Module disabled",
     "moduleDisabledBody": "This module is turned off for this workspace.",
     "backToPlanner": "Back to Planner",
+    "workspaceNotFoundTitle": "Page not found",
+    "workspaceNotFoundBody": "This workspace is unavailable or you no longer have access.",
+    "backToHome": "Go to home",
     "conflictError": "This record changed elsewhere. Reload and try again.",
     "genericError": "Action failed. Try again."
   },

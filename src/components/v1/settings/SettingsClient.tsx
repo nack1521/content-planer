@@ -162,12 +162,24 @@ export function SettingsClient({
       return;
     }
     clearedEpochRef.current = workspaceClearedEpoch;
+    setWsName("");
     setPillars([]);
+    setPillarTh("");
+    setPillarEn("");
     setTemplates([]);
+    setTplName("");
+    setTplPrefix("");
     setMembers([]);
     setPendingInvites([]);
+    setInviteEmail("");
     setStakeholders([]);
+    setStkName("");
+    setStkRoleLabel("");
+    setStkNote("");
     setEditingStkId(null);
+    setEditStkName("");
+    setEditStkRole("");
+    setEditStkNote("");
   }, [workspaceClearedEpoch]);
 
   const handleWorkspaceAccessLoss = (status: number): boolean => {
@@ -175,12 +187,24 @@ export function SettingsClient({
       return false;
     }
     clearWorkspaceClientState();
+    setWsName("");
     setPillars([]);
+    setPillarTh("");
+    setPillarEn("");
     setTemplates([]);
+    setTplName("");
+    setTplPrefix("");
     setMembers([]);
     setPendingInvites([]);
+    setInviteEmail("");
     setStakeholders([]);
+    setStkName("");
+    setStkRoleLabel("");
+    setStkNote("");
     setEditingStkId(null);
+    setEditStkName("");
+    setEditStkRole("");
+    setEditStkNote("");
     setFeedback({ kind: "error", text: messages.settings.saveError });
     return true;
   };

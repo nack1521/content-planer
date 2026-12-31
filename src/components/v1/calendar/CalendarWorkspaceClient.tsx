@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ContentDetailDrawer } from "@/components/v1/planner/ContentDetailDrawer";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
+import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1InlineTableSkeleton } from "@/components/v1/ui/V1Skeleton";
 import {
@@ -90,6 +91,7 @@ export function CalendarWorkspaceClient({
 
   const [year, setYear] = useState(initialYear);
   const [month, setMonth] = useState(initialMonth);
+  const [availablePillars, setAvailablePillars] = useState(pillars);
   const [items, setItems] = useState<ContentItemDto[]>(initialItems);
   const [activeKinds, setActiveKinds] = useState<CalendarDateKind[]>([
     "accepted",
@@ -115,6 +117,7 @@ export function CalendarWorkspaceClient({
     }
     clearedEpochRef.current = workspaceClearedEpoch;
     setItems([]);
+    setAvailablePillars([]);
     setDrawerKey(null);
   }, [workspaceClearedEpoch]);
 
@@ -160,10 +163,13 @@ export function CalendarWorkspaceClient({
           `/api/v1/workspaces/${encodeURIComponent(workspace.id)}/calendar?startDate=${b.startDate}&endDate=${b.endDate}&dateKinds=${encodeURIComponent(kinds.join(","))}`,
           { method: "GET", cache: "no-store", credentials: "same-origin" }
         );
-        if (res.status === 401 || res.status === 403 || res.status === 404) {
+        if (isWorkspaceAccessLossStatus(res.status)) {
           clearWorkspaceClientState();
           setItems([]);
+          setAvailablePillars([]);
           setDrawerKey(null);
+          setErrorBanner(messages.app.genericError);
+          return;
         }
         const data = (await res.json().catch(() => null)) as {
           ok?: boolean;
@@ -538,7 +544,7 @@ export function CalendarWorkspaceClient({
         draftKey={drawerKey ? `cal:${drawerKey}` : null}
         item={activeItem}
         defaultPublishDate={createForDate}
-        pillars={pillars}
+        pillars={availablePillars}
         onClose={() => setDrawerKey(null)}
         onSaved={() => {
           setDrawerKey(null);

@@ -3,7 +3,10 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
-import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
+import {
+  isWorkspaceAccessLossStatus,
+  stripDetailParamFromHistory,
+} from "@/lib/v1/shell/workspace-cache";
 import { V1DetailDrawer } from "@/components/v1/ui/DetailDrawer";
 import { V1StatusBadge } from "@/components/v1/ui/StatusBadge";
 import { V1PaginationBar } from "@/components/v1/ui/V1PaginationBar";
@@ -113,6 +116,8 @@ export function ItemsWorkspaceClient({
   const isKol = role === "kol";
   const uploadsEnabled = flags.uploads !== false;
 
+  const [availableMembers, setAvailableMembers] = useState(members);
+  const [accessLost, setAccessLost] = useState(false);
   const [items, setItems] = useState<ScopedItemDto[]>(initialItems);
   const [totalCount, setTotalCount] = useState(initialTotalCount);
   const [page, setPage] = useState(initialPage);
@@ -165,17 +170,25 @@ export function ItemsWorkspaceClient({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const accessLostRef = useRef(false);
   const clearedEpochRef = useRef(workspaceClearedEpoch);
   const didMountFiltersRef = useRef(false);
   const lastSyncedDetailRef = useRef<string | null>(urlDetailParam);
 
   const resetLocalItemsState = useCallback(() => {
+    accessLostRef.current = true;
     abortRef.current?.abort();
     const blank = buildItemBaseline(null);
+    setAccessLost(true);
     setItems([]);
     setTotalCount(0);
     setPage(1);
     setTotalPages(1);
+    setAvailableMembers([]);
+    setQuota({ usedBytes: 0, limitBytes: 100 * 1024 * 1024 });
+    setSearch("");
+    setStatusFilter("");
+    setArchivedFilter("active");
     setActiveDetailKey(null);
     setActiveItem(null);
     setSignedImageUrl(null);
@@ -261,11 +274,9 @@ export function ItemsWorkspaceClient({
               : "NOT_FOUND"),
         requestId: requestId ?? "-",
       });
-      // Keep lastSyncedDetailRef unchanged so urlDetailParam effect does not re-open
-      // the drawer before router.replace strips ?detail= from searchParams.
-      router.replace(buildItemsUrl({ detailKey: null }), { scroll: false });
+      stripDetailParamFromHistory();
     },
-    [resetLocalItemsState, clearWorkspaceClientState, router, buildItemsUrl]
+    [resetLocalItemsState, clearWorkspaceClientState]
   );
 
   const fetchItems = useCallback(
@@ -342,6 +353,8 @@ export function ItemsWorkspaceClient({
           });
           return;
         }
+        accessLostRef.current = false;
+        setAccessLost(false);
         writeWorkspaceCache(cacheKey, data);
         setItems(data.items ?? []);
         setTotalCount(data.totalCount ?? 0);
@@ -512,6 +525,9 @@ export function ItemsWorkspaceClient({
       didMountFiltersRef.current = true;
       return;
     }
+    if (accessLostRef.current) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       router.replace(buildItemsUrl({ targetPage: 1 }), { scroll: false });
       void fetchItems({ targetPage: 1 });
@@ -522,6 +538,10 @@ export function ItemsWorkspaceClient({
 
   // Sync URL detail query when jumping from Cmd+K.
   useEffect(() => {
+    if (accessLostRef.current) {
+      lastSyncedDetailRef.current = urlDetailParam;
+      return;
+    }
     if (urlDetailParam === lastSyncedDetailRef.current) {
       return;
     }
@@ -972,7 +992,7 @@ export function ItemsWorkspaceClient({
       </div>
 
       {/* Private storage quota indicator */}
-      {!isKol && (
+      {!isKol && !accessLost && (
         <div
           data-v1-quota-bar="true"
           className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--v1-radius-control)] border border-[var(--v1-border)] bg-[var(--v1-surface)] px-3.5 py-2.5 text-sm"
@@ -1532,7 +1552,7 @@ export function ItemsWorkspaceClient({
                 className="v1-select mt-1 w-full"
               >
                 <option value="">{messages.app.none}</option>
-                {members.map((m) => (
+                {availableMembers.map((m) => (
                   <option key={m.userId} value={m.userId}>
                     {m.displayName}
                   </option>

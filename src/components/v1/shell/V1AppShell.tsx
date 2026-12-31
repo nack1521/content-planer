@@ -129,6 +129,7 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
     switchLocale,
     setSidebarCollapsed,
     switchWorkspace,
+    workspaceClearedEpoch,
   } = useV1Shell();
 
   const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
@@ -149,6 +150,21 @@ function V1AppShellInner({ children }: { children: React.ReactNode }) {
   }
   const pendingSection =
     pendingNav && pendingNav.fromPath === pathname ? pendingNav.section : null;
+
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    const timer = window.setTimeout(() => {
+      setSwitcherOpen(false);
+      setTabletOverlayOpen(false);
+      setMobileMoreOpen(false);
+      setPendingNav(null);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [workspaceClearedEpoch]);
 
   useEffect(() => {
     const clearOnPopState = () => setPendingNav(null);

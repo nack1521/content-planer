@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useV1Shell } from "@/components/v1/shell/V1ShellContext";
 import { isWorkspaceAccessLossStatus } from "@/lib/v1/shell/workspace-cache";
 import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
@@ -27,13 +27,29 @@ export function StakeholderQuickSelect({
   onChange,
   onStakeholderCreated,
 }: StakeholderQuickSelectProps) {
-  const { messages, workspace, clearWorkspaceClientState } = useV1Shell();
+  const {
+    messages,
+    workspace,
+    clearWorkspaceClientState,
+    workspaceClearedEpoch,
+  } = useV1Shell();
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickName, setQuickName] = useState("");
   const [quickRole, setQuickRole] = useState("");
   const [saving, setSaving] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [idemManager] = useState(() => createIdempotencyKeyManager());
+  const clearedEpochRef = useRef(workspaceClearedEpoch);
+
+  useEffect(() => {
+    if (workspaceClearedEpoch === clearedEpochRef.current) {
+      return;
+    }
+    clearedEpochRef.current = workspaceClearedEpoch;
+    setQuickOpen(false);
+    setQuickName("");
+    setQuickRole("");
+  }, [workspaceClearedEpoch]);
 
   const quickNameId = useId();
   const quickRoleId = useId();

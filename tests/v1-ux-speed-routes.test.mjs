@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 import {
   DEFAULT_V1_LOGIN_NEXT,
@@ -22,6 +24,7 @@ import {
 } from "../src/lib/v1/ui/pagination.ts";
 import {
   buildPreloadPlan,
+  buildUrlWithoutDetailParam,
   buildWorkspaceCacheKey,
   createWorkspaceMemoryCache,
   DEFAULT_CACHE_TTL_MS,
@@ -383,4 +386,68 @@ test("parseBillingSubTab and buildBillingSubTabUrl preserve subtab and limit acr
     }),
     "/en/w/ws_1/finance?tab=documents&subtab=clients&limit=25"
   );
+});
+
+test("buildUrlWithoutDetailParam strips detail and item params while keeping other queries and hash (T-059)", () => {
+  assert.equal(
+    buildUrlWithoutDetailParam(
+      "https://gridq-dev.costudio.live/en/w/ws_1/finance?tab=bills&detail=fin_1&page=2#top"
+    ),
+    "/en/w/ws_1/finance?tab=bills&page=2#top"
+  );
+  assert.equal(
+    buildUrlWithoutDetailParam(
+      "/th/w/ws_1/planner?view=kanban&item=cnt_9&detail=cnt_9"
+    ),
+    "/th/w/ws_1/planner?view=kanban"
+  );
+  assert.equal(
+    buildUrlWithoutDetailParam("/en/w/ws_1/expenses?detail=exp_1"),
+    "/en/w/ws_1/expenses"
+  );
+  assert.equal(
+    buildUrlWithoutDetailParam("/en/w/ws_1/finance?tab=transactions"),
+    "/en/w/ws_1/finance?tab=transactions"
+  );
+});
+
+test("revocation cleanup clears SSR lookup props, uses history.replaceState, and distinguishes workspace 404 copy (T-059)", () => {
+  const read = (rel) => readFileSync(resolve(process.cwd(), rel), "utf8");
+
+  const finance = read("src/components/v1/finance/FinanceWorkspaceClient.tsx");
+  assert.ok(finance.includes("setStakeholders([])"));
+  assert.ok(finance.includes("setAvailableContentOptions([])"));
+  const financeLossBlock = finance.match(
+    /const handleAccessOrResourceLoss = useCallback\([\s\S]*?\n  \);/
+  )?.[0];
+  assert.ok(financeLossBlock, "handleAccessOrResourceLoss must exist in Finance");
+  assert.ok(financeLossBlock.includes("stripDetailParamFromHistory()"));
+  assert.equal(financeLossBlock.includes("router.replace("), false);
+
+  const tx = read("src/components/v1/finance/TransactionsLedgerPanel.tsx");
+  assert.ok(tx.includes("const visibleStakeholders = accessLost ? [] : stakeholders;"));
+  assert.ok(tx.includes('setPayerFilter("")'));
+  assert.ok(tx.includes("if (accessLostRef.current)"));
+
+  for (const rel of [
+    "src/components/v1/expenses/ExpensesWorkspaceClient.tsx",
+    "src/components/v1/jobs/JobsWorkspaceClient.tsx",
+    "src/components/v1/items/ItemsWorkspaceClient.tsx",
+    "src/components/v1/planner/PlannerShellClient.tsx",
+  ]) {
+    const src = read(rel);
+    assert.ok(
+      src.includes("stripDetailParamFromHistory()"),
+      `${rel} must use stripDetailParamFromHistory() on access loss`
+    );
+  }
+
+  const shellCtx = read("src/components/v1/shell/V1ShellContext.tsx");
+  assert.ok(shellCtx.includes("workspaceClearedEpoch > 0 ? [] : initial.favourites"));
+
+  const notFound = read("src/app/(v1)/[locale]/w/[workspaceId]/not-found.tsx");
+  assert.ok(notFound.includes("const isModuleDisabled = shell !== null;"));
+  assert.ok(notFound.includes("messages.app.moduleDisabledTitle"));
+  assert.ok(notFound.includes("messages.app.workspaceNotFoundTitle"));
+  assert.ok(notFound.includes('data-v1-not-found="true"'));
 });
