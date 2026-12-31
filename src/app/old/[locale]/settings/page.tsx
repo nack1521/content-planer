@@ -199,7 +199,7 @@ export default function SettingsPage() {
 
         <div className="pt-2">
           <Link
-            href={`/${locale}/planner`}
+            href={`/old/${locale}/planner`}
             className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-[#2D2526] bg-[#FBF7F5] hover:bg-[#F5E4E8] border-[#E8CCD2] rounded-lg transition-colors cursor-pointer"
           >
             <IconPlanner className="w-4 h-4" size={16} />

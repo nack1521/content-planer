@@ -1,10 +1,9 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { isV1Locale } from "@/lib/v1/i18n";
-import { redirectToDefaultWorkspace } from "@/lib/v1/shell/workspace-page-guard";
 
 export const dynamic = "force-dynamic";
 
-export default async function V1LocaleRootPage({
+export default async function LegacyV1LocaleRedirect({
   params,
 }: {
   params: Promise<{ locale: string }>;
@@ -13,5 +12,5 @@ export default async function V1LocaleRootPage({
   if (!isV1Locale(locale)) {
     notFound();
   }
-  await redirectToDefaultWorkspace(locale);
+  redirect(`/${locale}`);
 }

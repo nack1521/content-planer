@@ -41,14 +41,21 @@ const nextConfig: NextConfig = {
     return config;
   },
   async headers() {
+    const privateNoStoreHeaders = [
+      { key: "Cache-Control", value: "private, no-store" },
+      { key: "Referrer-Policy", value: "no-referrer" },
+    ];
     return [
-      {
-        source: "/v1/:path*",
-        headers: [
-          { key: "Cache-Control", value: "private, no-store" },
-          { key: "Referrer-Policy", value: "no-referrer" },
-        ],
-      },
+      { source: "/", headers: privateNoStoreHeaders },
+      { source: "/login", headers: privateNoStoreHeaders },
+      { source: "/invites/:path*", headers: privateNoStoreHeaders },
+      { source: "/playground", headers: privateNoStoreHeaders },
+      { source: "/th", headers: privateNoStoreHeaders },
+      { source: "/th/:path*", headers: privateNoStoreHeaders },
+      { source: "/en", headers: privateNoStoreHeaders },
+      { source: "/en/:path*", headers: privateNoStoreHeaders },
+      { source: "/v1", headers: privateNoStoreHeaders },
+      { source: "/v1/:path*", headers: privateNoStoreHeaders },
     ];
   },
 };

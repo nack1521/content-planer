@@ -117,7 +117,6 @@ const LOGIN_COPY: Record<
     headingUnavailable: string;
     unavailableMessage: (code: string) => string;
     signedInAs: string;
-    verifiedMessage: string;
     continueLabel: string;
     signOut: string;
     signingOut: string;
@@ -134,13 +133,10 @@ const LOGIN_COPY: Record<
     codeExpires: (minutes: number) => string;
     changeEmail: string;
     otpLabel: string;
-    displayNameLabel: string;
-    displayNamePlaceholder: string;
     verifyCode: string;
     verifyingCode: string;
     googleContinue: string;
     googleRedirecting: string;
-    googleDisabled: string;
   }
 > = {
   th: {
@@ -151,7 +147,6 @@ const LOGIN_COPY: Record<
     unavailableMessage: (code: string) =>
       `ระบบยังไม่พร้อมให้บริการในขณะนี้ (${code})`,
     signedInAs: "บัญชีที่ใช้งาน",
-    verifiedMessage: "ยืนยันตัวตนสำเร็จแล้ว",
     continueLabel: "ดำเนินการต่อ",
     signOut: "ออกจากระบบ",
     signingOut: "กำลังออกจากระบบ...",
@@ -170,13 +165,10 @@ const LOGIN_COPY: Record<
     codeExpires: (minutes: number) => `หมดอายุใน ${minutes} นาที`,
     changeEmail: "เปลี่ยนอีเมล",
     otpLabel: "รหัส 6 หลัก",
-    displayNameLabel: "ชื่อที่แสดง (ไม่บังคับ)",
-    displayNamePlaceholder: "ชื่อของคุณ",
     verifyCode: "ยืนยันรหัส",
     verifyingCode: "กำลังยืนยัน...",
     googleContinue: "เข้าสู่ระบบด้วย Google",
     googleRedirecting: "กำลังเชื่อมต่อ Google...",
-    googleDisabled: "Google ยังไม่เปิดใช้งาน",
   },
   en: {
     languageGroupLabel: "Language",
@@ -186,7 +178,6 @@ const LOGIN_COPY: Record<
     unavailableMessage: (code: string) =>
       `Authentication is temporarily unavailable (${code}).`,
     signedInAs: "Signed in as",
-    verifiedMessage: "Verification complete.",
     continueLabel: "Continue",
     signOut: "Sign out",
     signingOut: "Signing out...",
@@ -205,13 +196,10 @@ const LOGIN_COPY: Record<
     codeExpires: (minutes: number) => `Expires in ${minutes} min`,
     changeEmail: "Change email",
     otpLabel: "6-digit code",
-    displayNameLabel: "Display name (optional)",
-    displayNamePlaceholder: "Your name",
     verifyCode: "Verify code",
     verifyingCode: "Verifying...",
     googleContinue: "Continue with Google",
     googleRedirecting: "Redirecting to Google...",
-    googleDisabled: "Google sign-in unavailable",
   },
 };
 
@@ -317,8 +305,8 @@ function V1CardHeader({
               onClick={() => onLocaleChange(option)}
               className={
                 active
-                  ? "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#768396] bg-[#E9EDF3] px-3 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color]"
-                  : "inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-transparent bg-transparent px-3 text-sm font-medium text-[#526174] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] hover:text-[#17212F] active:bg-[#E9EDF3]"
+                  ? "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border border-[#768396] bg-[#E9EDF3] px-3 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color]"
+                  : "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center rounded-lg border border-transparent bg-transparent px-3 text-sm font-medium text-[#526174] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] hover:text-[#17212F] active:bg-[#E9EDF3]"
               }
             >
               {option.toUpperCase()}
@@ -359,7 +347,7 @@ export function V1SignOutButton({
       });
       if (response.ok) {
         onSignedOut?.();
-        router.push("/v1/login");
+        router.push("/login");
         router.refresh();
         return;
       }
@@ -382,7 +370,7 @@ export function V1SignOutButton({
         type="button"
         onClick={handleSignOut}
         disabled={signingOut}
-        className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-[#768396] bg-white px-4 py-2.5 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] active:bg-[#E9EDF3] disabled:border-[#D8DEE8] disabled:bg-[#F7F8FA] disabled:text-[#526174]"
+        className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center rounded-lg border border-[#768396] bg-white px-4 py-2.5 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] active:bg-[#E9EDF3] disabled:cursor-not-allowed disabled:border-[#D8DEE8] disabled:bg-[#F7F8FA] disabled:text-[#526174]"
       >
         {signingOut ? copy.signingOut : copy.signOut}
       </button>
@@ -407,12 +395,7 @@ export interface LoginOtpClientProps {
   locale?: LoginLocale;
 }
 
-type LoginStep = "email" | "otp" | "verified";
-
-interface VerifiedSessionInfo {
-  email: string;
-  personalWorkspaceId: string;
-}
+type LoginStep = "email" | "otp";
 
 export function LoginOtpClient({
   turnstileSiteKey,
@@ -424,13 +407,11 @@ export function LoginOtpClient({
 }: LoginOtpClientProps) {
   const emailInputId = useId();
   const mockTokenInputId = useId();
-  const displayNameInputId = useId();
   const otpInputId = useId();
   const alertId = useId();
 
   const [step, setStep] = useState<LoginStep>("email");
   const [email, setEmail] = useState("");
-  const [displayName, setDisplayName] = useState("");
   const [otp, setOtp] = useState("");
   const [expiresInSeconds, setExpiresInSeconds] = useState(300);
   const [turnstileToken, setTurnstileToken] = useState("");
@@ -438,12 +419,12 @@ export function LoginOtpClient({
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(initialError);
-  const [verifiedInfo, setVerifiedInfo] = useState<VerifiedSessionInfo | null>(
-    null
-  );
 
   const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
+  const otpInputRef = useRef<HTMLInputElement | null>(null);
+  const submittingRef = useRef(false);
+  const lastAutoSubmittedOtpRef = useRef<string | null>(null);
 
   const copy = LOGIN_COPY[locale];
   const useRealTurnstile = Boolean(turnstileSiteKey);
@@ -534,9 +515,16 @@ export function LoginOtpClient({
     };
   }, [step, turnstileSiteKey]);
 
+  // Auto-focus OTP field as soon as OTP step opens (T-057)
+  useEffect(() => {
+    if (step === "otp") {
+      otpInputRef.current?.focus();
+    }
+  }, [step]);
+
   async function handleSendOtp(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || turnstileUnavailable) {
+    if (submittingRef.current || submitting || turnstileUnavailable) {
       return;
     }
 
@@ -551,6 +539,7 @@ export function LoginOtpClient({
       return;
     }
 
+    submittingRef.current = true;
     setSubmitting(true);
     setErrorCode(null);
 
@@ -581,6 +570,7 @@ export function LoginOtpClient({
             : 300
         );
         setOtp("");
+        lastAutoSubmittedOtpRef.current = null;
         setStep("otp");
         return;
       }
@@ -590,65 +580,65 @@ export function LoginOtpClient({
       setErrorCode("SERVICE_UNAVAILABLE");
     } finally {
       resetTurnstileState();
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
 
-  async function handleVerifyOtp(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (submitting) {
-      return;
-    }
-
-    const cleanedOtp = otp.replace(/\D/g, "").slice(0, 6);
-    if (!/^\d{6}$/.test(cleanedOtp)) {
-      setErrorCode("INVALID_INPUT");
-      return;
-    }
-
-    setSubmitting(true);
-    setErrorCode(null);
-
-    const payload: Record<string, string> = {
-      email: email.trim(),
-      otp: cleanedOtp,
-    };
-    const trimmedName = displayName.trim();
-    if (trimmedName.length > 0) {
-      payload.name = trimmedName;
-    }
-
-    try {
-      const response = await fetch("/api/v1/auth/otp/verify", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(payload),
-      });
-      const data = (await response.json().catch(() => null)) as {
-        ok?: boolean;
-        personalWorkspaceId?: string;
-        user?: { email?: string };
-        code?: string;
-      } | null;
-
-      if (response.ok && data?.ok && data.personalWorkspaceId) {
-        setVerifiedInfo({
-          email: data.user?.email ?? email.trim().toLowerCase(),
-          personalWorkspaceId: data.personalWorkspaceId,
-        });
-        setStep("verified");
+  const verifyOtpCode = useCallback(
+    async (rawCode: string) => {
+      if (submittingRef.current) {
         return;
       }
 
-      setErrorCode(data?.code ?? "INVALID_OTP");
-    } catch {
-      setErrorCode("SERVICE_UNAVAILABLE");
-    } finally {
-      setSubmitting(false);
-    }
+      const cleanedOtp = rawCode.replace(/\D/g, "").slice(0, 6);
+      if (!/^\d{6}$/.test(cleanedOtp)) {
+        setErrorCode("INVALID_INPUT");
+        return;
+      }
+
+      submittingRef.current = true;
+      setSubmitting(true);
+      setErrorCode(null);
+
+      try {
+        const response = await fetch("/api/v1/auth/otp/verify", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            email: email.trim(),
+            otp: cleanedOtp,
+          }),
+        });
+        const data = (await response.json().catch(() => null)) as {
+          ok?: boolean;
+          personalWorkspaceId?: string;
+          user?: { email?: string };
+          code?: string;
+        } | null;
+
+        if (response.ok && data?.ok && data.personalWorkspaceId) {
+          window.location.assign(nextPath);
+          return;
+        }
+
+        setErrorCode(data?.code ?? "INVALID_OTP");
+      } catch {
+        setErrorCode("SERVICE_UNAVAILABLE");
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+    },
+    [email, nextPath]
+  );
+
+  async function handleVerifyOtp(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    await verifyOtpCode(otp);
   }
 
   async function handleGoogleSignIn() {
@@ -668,7 +658,7 @@ export function LoginOtpClient({
         },
         body: JSON.stringify({
           callbackURL: nextPath,
-          errorCallbackURL: "/v1/login",
+          errorCallbackURL: "/login",
           disableRedirect: true,
         }),
       });
@@ -695,44 +685,6 @@ export function LoginOtpClient({
   }
 
   const errorMessage = errorCode ? getErrorCopy(errorCode, locale) : null;
-
-  if (step === "verified" && verifiedInfo) {
-    return (
-      <div
-        className="mt-6 space-y-4"
-        data-v1-login-state="verified"
-        data-v1-workspace-id={verifiedInfo.personalWorkspaceId}
-      >
-        <div
-          role="status"
-          className="rounded-lg border border-[#15803D] bg-[#F1FAF5] px-4 py-3 text-sm text-[#166534]"
-        >
-          <p className="font-semibold">{copy.verifiedMessage}</p>
-          <p className="mt-1 break-all text-[#17212F]">{verifiedInfo.email}</p>
-        </div>
-
-        <div className="space-y-3">
-          <Link
-            href={nextPath}
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white transition-[color,background-color,border-color] hover:bg-[#1E40AF] active:bg-[#1E3A8A]"
-          >
-            {copy.continueLabel}
-          </Link>
-
-          <V1SignOutButton
-            locale={locale}
-            onSignedOut={() => {
-              setVerifiedInfo(null);
-              setOtp("");
-              setStep("email");
-              setErrorCode(null);
-            }}
-          />
-        </div>
-      </div>
-    );
-  }
-
   const expiryMinutes = Math.max(1, Math.round(expiresInSeconds / 60));
 
   return (
@@ -844,7 +796,7 @@ export function LoginOtpClient({
               email.trim().length === 0 ||
               turnstileToken.trim().length === 0
             }
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white transition-[color,background-color,border-color] hover:bg-[#1E40AF] active:bg-[#1E3A8A] disabled:border disabled:border-[#D8DEE8] disabled:bg-[#E9EDF3] disabled:text-[#526174]"
+            className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white transition-[color,background-color,border-color] hover:bg-[#1E40AF] active:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:border disabled:border-[#D8DEE8] disabled:bg-[#E9EDF3] disabled:text-[#526174]"
           >
             {submitting ? copy.sendingCode : copy.sendCode}
           </button>
@@ -870,11 +822,12 @@ export function LoginOtpClient({
               onClick={() => {
                 setStep("email");
                 setOtp("");
+                lastAutoSubmittedOtpRef.current = null;
                 setErrorCode(null);
                 setTurnstileWidgetError(false);
                 resetTurnstileState();
               }}
-              className="inline-flex min-h-[44px] items-center rounded-lg text-sm font-medium text-[#1D4ED8] underline underline-offset-4 transition-[color,background-color,border-color] hover:text-[#1E40AF] active:text-[#1E3A8A]"
+              className="inline-flex min-h-[44px] cursor-pointer items-center rounded-lg text-sm font-medium text-[#1D4ED8] underline underline-offset-4 transition-[color,background-color,border-color] hover:text-[#1E40AF] active:text-[#1E3A8A]"
             >
               {copy.changeEmail}
             </button>
@@ -888,6 +841,7 @@ export function LoginOtpClient({
               {copy.otpLabel}
             </label>
             <input
+              ref={otpInputRef}
               id={otpInputId}
               name="otp"
               type="text"
@@ -907,63 +861,48 @@ export function LoginOtpClient({
                   : undefined
               }
               value={otp}
-              onChange={(event) =>
-                setOtp(event.target.value.replace(/\D/g, "").slice(0, 6))
-              }
+              onChange={(event) => {
+                const nextDigits = event.target.value
+                  .replace(/\D/g, "")
+                  .slice(0, 6);
+                setOtp(nextDigits);
+                if (nextDigits.length < 6) {
+                  lastAutoSubmittedOtpRef.current = null;
+                } else if (
+                  nextDigits.length === 6 &&
+                  lastAutoSubmittedOtpRef.current !== nextDigits
+                ) {
+                  lastAutoSubmittedOtpRef.current = nextDigits;
+                  void verifyOtpCode(nextDigits);
+                }
+              }}
               placeholder="000000"
               className="v1-input mt-1.5 block w-full bg-white text-center font-mono tabular-nums tracking-[0.3em] text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor={displayNameInputId}
-              className="block text-sm font-medium text-[#17212F]"
-            >
-              {copy.displayNameLabel}
-            </label>
-            <input
-              id={displayNameInputId}
-              name="displayName"
-              type="text"
-              autoComplete="name"
-              maxLength={120}
-              value={displayName}
-              onChange={(event) => setDisplayName(event.target.value)}
-              placeholder={copy.displayNamePlaceholder}
-              className="v1-input mt-1.5 block w-full bg-white text-[#17212F] placeholder:text-[#526174] focus:border-[#1D4ED8]"
             />
           </div>
 
           <button
             type="submit"
             disabled={submitting || otp.length !== 6}
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white transition-[color,background-color,border-color] hover:bg-[#1E40AF] active:bg-[#1E3A8A] disabled:border disabled:border-[#D8DEE8] disabled:bg-[#E9EDF3] disabled:text-[#526174]"
+            className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center rounded-lg bg-[#1D4ED8] px-4 py-2.5 text-sm font-semibold text-white transition-[color,background-color,border-color] hover:bg-[#1E40AF] active:bg-[#1E3A8A] disabled:cursor-not-allowed disabled:border disabled:border-[#D8DEE8] disabled:bg-[#E9EDF3] disabled:text-[#526174]"
           >
             {submitting ? copy.verifyingCode : copy.verifyCode}
           </button>
         </form>
       )}
 
-      <div className="border-t border-[#D8DEE8] pt-5">
-        {googleEnabled ? (
+      {googleEnabled && (
+        <div className="border-t border-[#D8DEE8] pt-5">
           <button
             type="button"
             onClick={handleGoogleSignIn}
             disabled={googleSubmitting}
-            className="inline-flex min-h-[44px] w-full items-center justify-center rounded-lg border border-[#768396] bg-white px-4 py-2.5 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] active:bg-[#E9EDF3] disabled:border-[#D8DEE8] disabled:bg-[#F7F8FA] disabled:text-[#526174]"
+            className="inline-flex min-h-[44px] w-full cursor-pointer items-center justify-center rounded-lg border border-[#768396] bg-white px-4 py-2.5 text-sm font-semibold text-[#17212F] transition-[color,background-color,border-color] hover:bg-[#F7F8FA] active:bg-[#E9EDF3] disabled:cursor-not-allowed disabled:border-[#D8DEE8] disabled:bg-[#F7F8FA] disabled:text-[#526174]"
           >
             {googleSubmitting ? copy.googleRedirecting : copy.googleContinue}
           </button>
-        ) : (
-          <p
-            className="text-center text-sm text-[#526174]"
-            data-v1-google-state="disabled"
-          >
-            {copy.googleDisabled}
-          </p>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

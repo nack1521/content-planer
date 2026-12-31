@@ -2416,9 +2416,9 @@ describe("U05 Part 1 — Role-Based Dashboard A1 (§7.3), Template Security (SEC
 
     // e) Static SSR page guard check: 0 direct DB calls & early restricted return in expenses/finance
     for (const relPath of [
-      "src/app/v1/[locale]/w/[workspaceId]/expenses/page.tsx",
-      "src/app/v1/[locale]/w/[workspaceId]/finance/page.tsx",
-      "src/app/v1/[locale]/w/[workspaceId]/summary/page.tsx",
+      "src/app/(v1)/[locale]/w/[workspaceId]/expenses/page.tsx",
+      "src/app/(v1)/[locale]/w/[workspaceId]/finance/page.tsx",
+      "src/app/(v1)/[locale]/w/[workspaceId]/summary/page.tsx",
     ]) {
       const pageSrc = readFileSync(resolve(process.cwd(), relPath), "utf8");
       assert.equal(
@@ -2428,7 +2428,7 @@ describe("U05 Part 1 — Role-Based Dashboard A1 (§7.3), Template Security (SEC
       );
     }
     const expPageSrc = readFileSync(
-      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/expenses/page.tsx"),
+      resolve(process.cwd(), "src/app/(v1)/[locale]/w/[workspaceId]/expenses/page.tsx"),
       "utf8"
     );
     assert.ok(
@@ -2437,7 +2437,7 @@ describe("U05 Part 1 — Role-Based Dashboard A1 (§7.3), Template Security (SEC
       "expenses/page.tsx must guard KOL/Viewer before calling listScopedExpenses"
     );
     const finPageSrc = readFileSync(
-      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/finance/page.tsx"),
+      resolve(process.cwd(), "src/app/(v1)/[locale]/w/[workspaceId]/finance/page.tsx"),
       "utf8"
     );
     assert.ok(
@@ -2937,9 +2937,9 @@ describe("U05 QA Regression Fixes (T-028 to T-032)", () => {
     );
 
     for (const relPath of [
-      "src/app/v1/[locale]/w/[workspaceId]/expenses/page.tsx",
-      "src/app/v1/[locale]/w/[workspaceId]/finance/page.tsx",
-      "src/app/v1/[locale]/w/[workspaceId]/summary/page.tsx",
+      "src/app/(v1)/[locale]/w/[workspaceId]/expenses/page.tsx",
+      "src/app/(v1)/[locale]/w/[workspaceId]/finance/page.tsx",
+      "src/app/(v1)/[locale]/w/[workspaceId]/summary/page.tsx",
     ]) {
       const src = readFileSync(resolve(process.cwd(), relPath), "utf8");
       assert.ok(
@@ -2949,7 +2949,7 @@ describe("U05 QA Regression Fixes (T-028 to T-032)", () => {
     }
 
     const notFoundSrc = readFileSync(
-      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/not-found.tsx"),
+      resolve(process.cwd(), "src/app/(v1)/[locale]/w/[workspaceId]/not-found.tsx"),
       "utf8"
     );
     assert.ok(notFoundSrc.includes("useOptionalV1Shell"));

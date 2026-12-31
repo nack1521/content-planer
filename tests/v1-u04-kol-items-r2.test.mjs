@@ -367,6 +367,7 @@ describe("U04 — Static §5 DAL Boundary & KV Feature Flags Fail-Closed (§6)",
   it("enforces zero direct bindings.db/.prepare( in app/v1, api/v1/workspaces, api/v1/files and zero scrypt in src/lib/v1", () => {
     const dirs = [
       resolve(process.cwd(), "src/app/v1"),
+      resolve(process.cwd(), "src/app/(v1)"),
       resolve(process.cwd(), "src/app/api/v1/workspaces"),
       resolve(process.cwd(), "src/app/api/v1/files"),
     ];
@@ -1906,11 +1907,11 @@ describe("U04 Part 2 — Items, Content-Item Relations & Private R2 File Pipelin
       "utf8"
     );
     const jobsPageSrc = readFileSync(
-      resolve(repoRoot, "src/app/v1/[locale]/w/[workspaceId]/jobs/page.tsx"),
+      resolve(repoRoot, "src/app/(v1)/[locale]/w/[workspaceId]/jobs/page.tsx"),
       "utf8"
     );
     const itemsPageSrc = readFileSync(
-      resolve(repoRoot, "src/app/v1/[locale]/w/[workspaceId]/items/page.tsx"),
+      resolve(repoRoot, "src/app/(v1)/[locale]/w/[workspaceId]/items/page.tsx"),
       "utf8"
     );
     const jobsClientSrc = readFileSync(

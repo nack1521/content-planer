@@ -1809,7 +1809,7 @@ describe("U02b — Workspaces, Invites (SEC20), Personal Isolation (SEC07), Remo
     const kolEmails = await readLocalMockEmailsForRecipient(db, kol.email);
     const inviteEmail = kolEmails.find((e) => e.kind === "workspace_invite");
     assert.ok(inviteEmail);
-    assert.ok(inviteEmail.url.startsWith(`${BASE_URL}/v1/invites/accept?token=`));
+    assert.ok(inviteEmail.url.startsWith(`${BASE_URL}/invites/accept?token=`));
     const rawInviteToken = extractTokenFromUrl(inviteEmail.url);
 
     const storedInvite = await db
@@ -2228,6 +2228,9 @@ describe("U02b — Minimal /v1/login Page (Sanitization, Fail-Closed Unavailable
       "/v1\\evil",
       "/v1evil",
       "/th/planner",
+      "/old",
+      "/old/th/planner",
+      "/login",
       "/v1/runtime-spike\nSet-Cookie: a=1",
       "javascript:alert(1)",
     ];
@@ -2239,6 +2242,13 @@ describe("U02b — Minimal /v1/login Page (Sanitization, Fail-Closed Unavailable
       );
     }
 
+    assert.equal(sanitizeV1LoginNext("/"), "/");
+    assert.equal(sanitizeV1LoginNext("/playground"), "/playground");
+    assert.equal(sanitizeV1LoginNext("/th/w/ws-1/planner"), "/th/w/ws-1/planner");
+    assert.equal(
+      sanitizeV1LoginNext("/invites/accept?token=abc123"),
+      "/invites/accept?token=abc123"
+    );
     assert.equal(sanitizeV1LoginNext("/v1"), "/v1");
     assert.equal(sanitizeV1LoginNext("/v1/runtime-spike"), "/v1/runtime-spike");
     assert.equal(
@@ -2246,8 +2256,8 @@ describe("U02b — Minimal /v1/login Page (Sanitization, Fail-Closed Unavailable
       "/v1/invites/accept?token=abc123"
     );
     assert.equal(
-      sanitizeV1LoginNext(["/v1/invites/accept?token=first", "//evil.example"]),
-      "/v1/invites/accept?token=first"
+      sanitizeV1LoginNext(["/invites/accept?token=first", "//evil.example"]),
+      "/invites/accept?token=first"
     );
 
     // 2) error parameter allowlist sanitization (never echo untrusted text/HTML)
@@ -2291,7 +2301,7 @@ describe("U02b — Minimal /v1/login Page (Sanitization, Fail-Closed Unavailable
       assert.equal(unauthState.isLocalMock, true);
       assert.equal(unauthState.googleEnabled, false);
       assert.equal(unauthState.initialError, null);
-      assert.equal(unauthState.nextPath, "/v1/runtime-spike");
+      assert.equal(unauthState.nextPath, "/");
       assert.equal("turnstileSecretKey" in unauthState, false);
       assert.equal("betterAuthSecret" in unauthState, false);
     }

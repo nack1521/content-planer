@@ -10,11 +10,12 @@ export default function V1WorkspaceNotFound() {
   const pathname = usePathname();
 
   const locale: V1Locale =
-    shell?.locale ?? (pathname?.startsWith("/v1/en") ? "en" : "th");
+    shell?.locale ??
+    (pathname?.startsWith("/en") || pathname?.startsWith("/v1/en") ? "en" : "th");
   const messages = shell?.messages ?? getV1Messages(locale);
   const backHref = shell
     ? buildWorkspacePath(locale, shell.workspace.id, "planner")
-    : `/v1/${locale}`;
+    : `/${locale}`;
 
   return (
     <section

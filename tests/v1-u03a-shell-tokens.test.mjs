@@ -245,15 +245,19 @@ describe("U03a — Dictionaries, Design Tokens, Contrast & Status Shapes", () =>
 
     assert.equal(
       buildWorkspacePath("th", "ws-1", "planner"),
-      "/v1/th/w/ws-1/planner"
+      "/th/w/ws-1/planner"
+    );
+    assert.equal(
+      replaceLocaleInV1Path("/th/w/ws-1/planner", "en", "detail=new"),
+      "/en/w/ws-1/planner?detail=new"
     );
     assert.equal(
       replaceLocaleInV1Path("/v1/th/w/ws-1/planner", "en", "detail=new"),
-      "/v1/en/w/ws-1/planner?detail=new"
+      "/en/w/ws-1/planner?detail=new"
     );
     assert.equal(
-      replaceLocaleInV1Path("/v1/en/w/ws-1/settings", "th"),
-      "/v1/th/w/ws-1/settings"
+      replaceLocaleInV1Path("/en/w/ws-1/settings", "th"),
+      "/th/w/ws-1/settings"
     );
   });
 
@@ -775,7 +779,10 @@ describe("U03a — Preferences APIs, Scoped Search (SEC02/03/05/07/08/10/21) & F
       return files;
     }
 
-    const v1AppFiles = walkFiles(resolve(process.cwd(), "src/app/v1"));
+    const v1AppFiles = [
+      ...walkFiles(resolve(process.cwd(), "src/app/v1")),
+      ...walkFiles(resolve(process.cwd(), "src/app/(v1)")),
+    ];
     assert.ok(v1AppFiles.length > 0, "Expected files under src/app/v1");
     for (const filePath of v1AppFiles) {
       const source = readFileSync(filePath, "utf8");

@@ -1,4 +1,4 @@
-import { V1LoginCard } from "@/app/v1/login/LoginOtpClient";
+import { V1LoginCard } from "@/components/v1/auth/LoginOtpClient";
 import type { V1LoginPageState } from "@/lib/v1/auth/login-page";
 
 export function V1LoginView({ state }: { state: V1LoginPageState }) {

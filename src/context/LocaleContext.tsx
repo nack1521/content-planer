@@ -61,9 +61,13 @@ export function LocaleProvider({
       // Smoothly update URL pathname to reflect new locale without hard page reload
       if (pathname) {
         const segments = pathname.split('/');
-        if (segments[1] === 'th' || segments[1] === 'en') {
+        if (segments[1] === 'old' && (segments[2] === 'th' || segments[2] === 'en')) {
+          segments[2] = newLocale;
+          const newPath = segments.join('/') || `/old/${newLocale}/planner`;
+          window.history.replaceState(null, '', newPath);
+        } else if (segments[1] === 'th' || segments[1] === 'en') {
           segments[1] = newLocale;
-          const newPath = segments.join('/') || `/${newLocale}/planner`;
+          const newPath = segments.join('/') || `/old/${newLocale}/planner`;
           window.history.replaceState(null, '', newPath);
         }
       }

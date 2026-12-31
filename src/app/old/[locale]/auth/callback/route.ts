@@ -20,13 +20,13 @@ export async function GET(
 
   // Restrict callback destinations to approved localized application routes
   const approvedDestinations = [
-    `/${locale}/planner`,
-    `/${locale}/calendar`,
-    `/${locale}/ideas`,
-    `/${locale}/settings`,
+    `/old/${locale}/planner`,
+    `/old/${locale}/calendar`,
+    `/old/${locale}/ideas`,
+    `/old/${locale}/settings`,
   ];
 
-  let safeNext = `/${locale}/planner`;
+  let safeNext = `/old/${locale}/planner`;
   if (nextParam && approvedDestinations.includes(nextParam)) {
     safeNext = nextParam;
   }
@@ -37,13 +37,13 @@ export async function GET(
 
     if (error || !data.user) {
       console.error('exchangeCodeForSession failed:', error?.message);
-      return NextResponse.redirect(new URL(`/${locale}/login?error=auth_failed`, request.url));
+      return NextResponse.redirect(new URL(`/old/${locale}/login?error=auth_failed`, request.url));
     }
 
     // Double check email authorization on server side
     if (!isAllowedEmail(data.user.email)) {
       await supabase.auth.signOut();
-      return NextResponse.redirect(new URL(`/${locale}/login?error=unauthorized`, request.url));
+      return NextResponse.redirect(new URL(`/old/${locale}/login?error=unauthorized`, request.url));
     }
 
     // Successfully authenticated owner
@@ -51,5 +51,5 @@ export async function GET(
   }
 
   // If no auth code was provided, redirect to login
-  return NextResponse.redirect(new URL(`/${locale}/login`, request.url));
+  return NextResponse.redirect(new URL(`/old/${locale}/login`, request.url));
 }

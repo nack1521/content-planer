@@ -16,7 +16,7 @@ export async function POST(
   const supabase = await createClient();
   await supabase.auth.signOut();
 
-  return NextResponse.redirect(new URL(`/${locale}/login`, request.url), {
+  return NextResponse.redirect(new URL(`/old/${locale}/login`, request.url), {
     status: 303,
   });
 }

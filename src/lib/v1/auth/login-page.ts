@@ -5,7 +5,7 @@ import {
   type RuntimeBindingResult,
 } from "@/lib/v1/runtime/cloudflare";
 
-export const DEFAULT_V1_LOGIN_NEXT = "/v1/runtime-spike";
+export const DEFAULT_V1_LOGIN_NEXT = "/";
 
 const LOGIN_ERROR_ALLOWLIST: Record<string, string> = {
   TURNSTILE_FAILED: "TURNSTILE_FAILED",
@@ -40,10 +40,11 @@ function firstParam(value: string | string[] | undefined): string | null {
 }
 
 /**
- * Sanitizes the post-login `next` query parameter for `/v1/login`.
- * Permits only single-slash relative paths under `/v1` (e.g. `/v1`, `/v1/runtime-spike`,
- * `/v1/invites/accept?token=...`) and rejects protocol-relative URLs (`//`),
- * backslashes (`/\`), external origins, and control characters.
+ * Sanitizes the post-login `next` query parameter for `/login`.
+ * Permits only single-slash relative paths for gridQ primary routes
+ * (`/`, `/playground`, `/invites/accept`, `/th`, `/en`, `/th/w/...`, `/en/w/...`)
+ * and legacy `/v1` routes, rejecting protocol-relative URLs (`//`),
+ * backslashes (`/\`), external origins, `/old`, `/login`, and control characters.
  */
 export function sanitizeV1LoginNext(
   raw: string | string[] | undefined
@@ -55,14 +56,11 @@ export function sanitizeV1LoginNext(
 
   if (
     candidate.length > 512 ||
+    !candidate.startsWith("/") ||
     candidate.startsWith("//") ||
     candidate.includes("\\") ||
     /[\u0000-\u001f\u007f]/.test(candidate)
   ) {
-    return DEFAULT_V1_LOGIN_NEXT;
-  }
-
-  if (!/^\/v1(?:$|[/?#])/.test(candidate)) {
     return DEFAULT_V1_LOGIN_NEXT;
   }
 
@@ -72,10 +70,32 @@ export function sanitizeV1LoginNext(
     if (parsed.origin !== sentinel) {
       return DEFAULT_V1_LOGIN_NEXT;
     }
-    if (parsed.pathname !== "/v1" && !parsed.pathname.startsWith("/v1/")) {
+    const p = parsed.pathname;
+    if (
+      p === "/login" ||
+      p.startsWith("/login/") ||
+      p === "/v1/login" ||
+      p.startsWith("/v1/login/") ||
+      p === "/old" ||
+      p.startsWith("/old/")
+    ) {
       return DEFAULT_V1_LOGIN_NEXT;
     }
-    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    const allowed =
+      p === "/" ||
+      p === "/playground" ||
+      p.startsWith("/playground/") ||
+      p === "/invites/accept" ||
+      p === "/th" ||
+      p === "/en" ||
+      p.startsWith("/th/w/") ||
+      p.startsWith("/en/w/") ||
+      p === "/v1" ||
+      p.startsWith("/v1/");
+    if (!allowed) {
+      return DEFAULT_V1_LOGIN_NEXT;
+    }
+    return `${p}${parsed.search}${parsed.hash}`;
   } catch {
     return DEFAULT_V1_LOGIN_NEXT;
   }

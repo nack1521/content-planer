@@ -659,7 +659,7 @@ export function SettingsClient({
       });
       if (res.ok) {
         clearAllClientSessionState();
-        router.push("/v1/login");
+        router.push("/login");
         router.refresh();
         return;
       }

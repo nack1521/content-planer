@@ -1696,14 +1696,14 @@ describe("U03b — Core Planner Parity, Tasks, Calendar, Ideas/References, Setti
 
     // Static check: planner/page.tsx reads searchParams + getScopedContentDetail; tasks/page.tsx uses 25/page (not 50)
     const plannerPageSrc = readFileSync(
-      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/planner/page.tsx"),
+      resolve(process.cwd(), "src/app/(v1)/[locale]/w/[workspaceId]/planner/page.tsx"),
       "utf8"
     );
     assert.match(plannerPageSrc, /searchParams/);
     assert.match(plannerPageSrc, /getScopedContentDetail/);
 
     const tasksPageSrc = readFileSync(
-      resolve(process.cwd(), "src/app/v1/[locale]/w/[workspaceId]/tasks/page.tsx"),
+      resolve(process.cwd(), "src/app/(v1)/[locale]/w/[workspaceId]/tasks/page.tsx"),
       "utf8"
     );
     assert.match(tasksPageSrc, /searchParams/);

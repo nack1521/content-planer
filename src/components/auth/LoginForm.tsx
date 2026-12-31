@@ -38,7 +38,7 @@ export function LoginForm() {
       if (method === 'password') {
         const result = await signInWithPasswordAction(trimmed, password);
         if (result.success) {
-          window.location.replace(`/${locale}/planner`);
+          window.location.replace(`/old/${locale}/planner`);
           return;
         }
         setClientError(result.error === 'invalid_credentials'

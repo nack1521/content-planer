@@ -17,7 +17,7 @@ export async function redirectToDefaultWorkspace(
   preferredLocale?: V1Locale
 ): Promise<never> {
   const requestHeaders = await headers();
-  const nextTarget = preferredLocale ? `/v1/${preferredLocale}` : "/v1";
+  const nextTarget = preferredLocale ? `/${preferredLocale}` : "/";
   const identityResult = await resolveVerifiedIdentity(requestHeaders, {
     mode: "strict",
   });
@@ -27,7 +27,7 @@ export async function redirectToDefaultWorkspace(
       identityResult.code === "UNAUTHENTICATED"
         ? ""
         : `&error=${encodeURIComponent(identityResult.code)}`;
-    redirect(`/v1/login?next=${encodeURIComponent(nextTarget)}${errorParam}`);
+    redirect(`/login?next=${encodeURIComponent(nextTarget)}${errorParam}`);
   }
 
   const requestId = crypto.randomUUID();
@@ -47,7 +47,7 @@ export async function redirectToDefaultWorkspace(
   const targetWorkspace =
     workspaces.find((w) => w.kind === "personal") ?? workspaces[0];
   if (!targetWorkspace) {
-    redirect(`/v1/login?next=${encodeURIComponent(nextTarget)}`);
+    redirect(`/login?next=${encodeURIComponent(nextTarget)}`);
   }
 
   const locale = preferredLocale ?? prefs.locale;
@@ -106,11 +106,11 @@ export async function guardWorkspacePage(params: {
   } catch (error) {
     if (error instanceof DalError) {
       if (error.status === 401) {
-        redirect(`/v1/login?next=${encodeURIComponent(currentPath)}`);
+        redirect(`/login?next=${encodeURIComponent(currentPath)}`);
       }
       if (error.code === "USER_SUSPENDED" || error.code === "EMAIL_UNVERIFIED") {
         redirect(
-          `/v1/login?next=${encodeURIComponent(currentPath)}&error=${encodeURIComponent(error.code)}`
+          `/login?next=${encodeURIComponent(currentPath)}&error=${encodeURIComponent(error.code)}`
         );
       }
       if (error.code === "MODULE_DISABLED") {

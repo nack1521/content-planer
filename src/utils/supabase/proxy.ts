@@ -14,14 +14,17 @@ export async function updateSession(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
 
-  // Extract locale from URL
+  // Extract locale from /old/(th|en)/... URL
   const segments = pathname.split('/');
-  const localeSegment = segments[1];
+  if (segments[1] !== 'old') {
+    return response;
+  }
+  const localeSegment = segments[2];
   const locale = localeSegment === 'en' ? 'en' : 'th';
 
   const isPublicAuthRoute =
-    pathname === `/${locale}/login` ||
-    pathname.startsWith(`/${locale}/auth/`);
+    pathname === `/old/${locale}/login` ||
+    pathname.startsWith(`/old/${locale}/auth/`);
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
@@ -29,9 +32,9 @@ export async function updateSession(request: NextRequest) {
 
   // FAIL CLOSED: If environment configuration is missing, protected routes must NEVER be exposed
   if (!supabaseUrl || !supabaseKey || !hasAuthConfig) {
-    if (!isPublicAuthRoute && pathname !== '/') {
+    if (!isPublicAuthRoute && pathname !== '/old') {
       if (localeSegment === 'th' || localeSegment === 'en') {
-        const loginUrl = new URL(`/${locale}/login?error=service_error`, request.url);
+        const loginUrl = new URL(`/old/${locale}/login?error=service_error`, request.url);
         return createRedirectResponse(loginUrl, response);
       }
     }
@@ -64,9 +67,9 @@ export async function updateSession(request: NextRequest) {
   const userEmail = (claims?.email as string | undefined) || null;
 
   // Protect unauthenticated requests to application routes
-  if (!isAuthenticated && !isPublicAuthRoute && pathname !== '/') {
+  if (!isAuthenticated && !isPublicAuthRoute && pathname !== '/old') {
     if (localeSegment === 'th' || localeSegment === 'en') {
-      const loginUrl = new URL(`/${locale}/login`, request.url);
+      const loginUrl = new URL(`/old/${locale}/login`, request.url);
       return createRedirectResponse(loginUrl, response);
     }
   }
@@ -76,15 +79,13 @@ export async function updateSession(request: NextRequest) {
     // If authenticated user does not match ALLOWED_EMAIL, sign out and clear session cookies
     if (!isAllowedEmail(userEmail)) {
       await supabase.auth.signOut();
-      const loginUrl = new URL(`/${locale}/login?error=unauthorized`, request.url);
-      // Preserving the cookies from response ensures the browser deletes the auth cookie,
-      // preventing an infinite redirect loop when the browser navigates to /login.
+      const loginUrl = new URL(`/old/${locale}/login?error=unauthorized`, request.url);
       return createRedirectResponse(loginUrl, response);
     }
 
     // If authenticated owner attempts to open login page, redirect to planner
-    if (pathname === `/${locale}/login`) {
-      const plannerUrl = new URL(`/${locale}/planner`, request.url);
+    if (pathname === `/old/${locale}/login`) {
+      const plannerUrl = new URL(`/old/${locale}/planner`, request.url);
       return createRedirectResponse(plannerUrl, response);
     }
   }

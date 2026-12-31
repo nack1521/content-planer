@@ -39,11 +39,11 @@ export default async function V1WorkspaceLayout({
   } catch (error) {
     if (error instanceof DalError) {
       if (error.status === 401) {
-        redirect(`/v1/login?next=${encodeURIComponent(nextPath)}`);
+        redirect(`/login?next=${encodeURIComponent(nextPath)}`);
       }
       if (error.code === "USER_SUSPENDED" || error.code === "EMAIL_UNVERIFIED") {
         redirect(
-          `/v1/login?next=${encodeURIComponent(nextPath)}&error=${encodeURIComponent(error.code)}`
+          `/login?next=${encodeURIComponent(nextPath)}&error=${encodeURIComponent(error.code)}`
         );
       }
       if (error.status === 404) {
@@ -58,7 +58,7 @@ export default async function V1WorkspaceLayout({
     bindings: scope.bindings,
   });
   if (!identityResult.ok) {
-    redirect(`/v1/login?next=${encodeURIComponent(nextPath)}`);
+    redirect(`/login?next=${encodeURIComponent(nextPath)}`);
   }
 
   const [workspaces, workspaceContext, userPrefs, favourites, effectiveFlags] =

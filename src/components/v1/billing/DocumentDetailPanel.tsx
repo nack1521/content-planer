@@ -27,7 +27,11 @@ import type {
 } from "@/lib/v1/dal/billing";
 import type { FinanceReceiptDto } from "@/lib/v1/dal/finances";
 import type { StakeholderDto } from "@/lib/v1/dal/stakeholders";
-import type { V1Locale, V1Messages } from "@/lib/v1/i18n";
+import {
+  buildWorkspacePath,
+  type V1Locale,
+  type V1Messages,
+} from "@/lib/v1/i18n";
 import { createIdempotencyKeyManager } from "@/lib/v1/ui/idempotency";
 import { parseThbToSatang, satangToThbInput } from "@/lib/v1/ui/money";
 
@@ -1122,7 +1126,7 @@ export function DocumentDetailPanel({
                       </span>
                       {inst.financeId && (
                         <Link
-                          href={`/v1/${locale}/w/${encodeURIComponent(workspaceId)}/finance?detail=${encodeURIComponent(inst.financeId)}`}
+                          href={`${buildWorkspacePath(locale, workspaceId, "finance")}?detail=${encodeURIComponent(inst.financeId)}`}
                           className="font-semibold text-[var(--bt-accent)] underline"
                         >
                           {b.openFinanceLink}

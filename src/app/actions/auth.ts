@@ -89,7 +89,7 @@ export async function sendMagicLinkAction(
     const { error } = await supabase.auth.signInWithOtp({
       email: normalized,
       options: {
-        emailRedirectTo: `${origin}/${safeLocale}/auth/callback?next=/${safeLocale}/planner`,
+        emailRedirectTo: `${origin}/old/${safeLocale}/auth/callback?next=/old/${safeLocale}/planner`,
       },
     });
 
@@ -118,5 +118,5 @@ export async function signOutAction(locale: Locale = 'th') {
     console.error('signOut error:', err);
   }
 
-  redirect(`/${safeLocale}/login`);
+  redirect(`/old/${safeLocale}/login`);
 }

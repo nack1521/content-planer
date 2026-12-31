@@ -388,12 +388,13 @@ async function main() {
     assert.match(ssrHtml, /data-runtime-spike-status="503"/);
     assert.match(ssrHtml, /data-runtime-spike-code="RUNTIME_BINDING_MISSING"/);
 
-    const loginUnavailableRes = await fetch(`${workerA.baseUrl}/v1/login`);
+    const loginUnavailableRes = await fetch(`${workerA.baseUrl}/login`);
     assert.equal(loginUnavailableRes.status, 200);
     assert.equal(
       loginUnavailableRes.headers.get("cache-control"),
       "private, no-store"
     );
+    assert.equal(loginUnavailableRes.headers.get("referrer-policy"), "no-referrer");
     const loginUnavailableHtml = await loginUnavailableRes.text();
     assert.match(loginUnavailableHtml, /data-v1-page="login"/);
     assert.match(loginUnavailableHtml, /data-v1-login-state="unavailable"/);
@@ -402,6 +403,15 @@ async function main() {
       /data-v1-login-code="RUNTIME_BINDING_MISSING"/
     );
     assert.doesNotMatch(loginUnavailableHtml, /data-v1-login-form=/);
+
+    const legacyLoginRedirect = await fetch(`${workerA.baseUrl}/v1/login?next=/playground`, {
+      redirect: "manual",
+    });
+    assert.equal(legacyLoginRedirect.status, 307);
+    assert.equal(
+      legacyLoginRedirect.headers.get("location"),
+      "/login?next=%2Fplayground"
+    );
 
     const actionMissing = await invokeSpikeServerAction(workerA.baseUrl, actionId, null);
     assert.equal(actionMissing.status, 200);
@@ -444,18 +454,29 @@ async function main() {
     assert.match(unauthHtml, /data-runtime-spike-status="401"/);
     assert.match(unauthHtml, /data-runtime-spike-code="UNAUTHENTICATED"/);
 
+    const rootUnauthRes = await fetch(`${baseUrlB}/`, { redirect: "manual" });
+    assert.equal(rootUnauthRes.status, 307);
+    assert.ok(
+      (rootUnauthRes.headers.get("location") ?? "").startsWith("/login?next="),
+      `Expected / to redirect 307 to /login, got ${rootUnauthRes.headers.get("location")}`
+    );
+    assert.equal(rootUnauthRes.headers.get("cache-control"), "private, no-store");
+    assert.equal(rootUnauthRes.headers.get("referrer-policy"), "no-referrer");
+
     const loginUnauthRes = await fetch(
-      `${baseUrlB}/v1/login?next=//evil.example&error=%3Cscript%3Ealert(1)%3C/script%3E`
+      `${baseUrlB}/login?next=//evil.example&error=%3Cscript%3Ealert(1)%3C/script%3E`
     );
     assert.equal(loginUnauthRes.status, 200);
     assert.equal(
       loginUnauthRes.headers.get("cache-control"),
       "private, no-store"
     );
+    assert.equal(loginUnauthRes.headers.get("referrer-policy"), "no-referrer");
     const loginUnauthHtml = await loginUnauthRes.text();
     assert.match(loginUnauthHtml, /data-v1-page="login"/);
     assert.match(loginUnauthHtml, /data-v1-login-state="unauthenticated"/);
     assert.doesNotMatch(loginUnauthHtml, /<script>alert\(1\)<\/script>/i);
+    assert.doesNotMatch(loginUnauthHtml, /data-v1-google-state="disabled"/);
 
     const unauthAction = await invokeSpikeServerAction(baseUrlB, actionId, null);
     assert.equal(unauthAction.status, 200);
@@ -582,9 +603,9 @@ async function main() {
     assert.match(verifiedHtml, /data-runtime-spike-state="verified"/);
     assert.match(verifiedHtml, new RegExp(testEmail));
 
-    const loginAuthNext = "/v1/invites/accept?token=secret-preview-token";
+    const loginAuthNext = "/invites/accept?token=secret-preview-token";
     const loginAuthRes = await fetch(
-      `${baseUrlB}/v1/login?next=${encodeURIComponent(loginAuthNext)}`,
+      `${baseUrlB}/login?next=${encodeURIComponent(loginAuthNext)}`,
       {
         headers: { Cookie: sessionCookie },
       }
@@ -600,11 +621,11 @@ async function main() {
     assert.match(loginAuthHtml, /data-v1-login-state="authenticated"/);
     assert.match(loginAuthHtml, new RegExp(testEmail));
     const continueLinkMatch = loginAuthHtml.match(
-      /<a\b[^>]*href="\/v1\/invites\/accept\?token=secret-preview-token"[^>]*>([\s\S]*?)<\/a>/
+      /<a\b[^>]*href="\/invites\/accept\?token=secret-preview-token"[^>]*>([\s\S]*?)<\/a>/
     );
     assert.ok(
       continueLinkMatch,
-      "Expected Continue link to preserve href=/v1/invites/accept?token=secret-preview-token"
+      "Expected Continue link to preserve href=/invites/accept?token=secret-preview-token"
     );
     const continueLinkText = continueLinkMatch[1]
       .replace(/<[^>]+>/g, "")
@@ -738,7 +759,7 @@ async function main() {
       "workspace_invite"
     );
     assert.ok(
-      inviteEmail.url.startsWith(`${baseUrlB}/v1/invites/accept?token=`),
+      inviteEmail.url.startsWith(`${baseUrlB}/invites/accept?token=`),
       `Unexpected invite URL: ${inviteEmail.url}`
     );
     const inviteToken = new URL(inviteEmail.url).searchParams.get("token");
@@ -970,24 +991,24 @@ async function main() {
     console.log("=== Case (h): U04 /jobs and /items SSR + unauthenticated 307 redirect ===");
     for (const section of ["jobs", "items"]) {
       const unauthPage = await fetch(
-        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        `${baseUrlB}/th/w/${smokeTeamId}/${section}`,
         { redirect: "manual" }
       );
       assert.equal(
         unauthPage.status,
         307,
-        `Unauthenticated /${section} must redirect 307 to /v1/login`
+        `Unauthenticated /${section} must redirect 307 to /login`
       );
       const loc = unauthPage.headers.get("location") ?? "";
       assert.ok(
-        loc.includes("/v1/login"),
-        `Expected /v1/login redirect on /${section}, got ${loc}`
+        loc.includes("/login"),
+        `Expected /login redirect on /${section}, got ${loc}`
       );
       assert.equal(unauthPage.headers.get("cache-control"), "private, no-store");
       assert.equal(unauthPage.headers.get("referrer-policy"), "no-referrer");
 
       const authPage = await fetch(
-        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        `${baseUrlB}/th/w/${smokeTeamId}/${section}`,
         { headers: { Cookie: ownerSession.cookie }, redirect: "manual" }
       );
       assert.equal(authPage.status, 200, `Authenticated /${section} must return 200`);
@@ -1067,23 +1088,23 @@ async function main() {
     ];
     for (const { section, marker } of u05PageMarkers) {
       const unauthPage = await fetch(
-        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        `${baseUrlB}/th/w/${smokeTeamId}/${section}`,
         { redirect: "manual" }
       );
       assert.equal(
         unauthPage.status,
         307,
-        `Unauthenticated /${section} must redirect 307 to /v1/login`
+        `Unauthenticated /${section} must redirect 307 to /login`
       );
       assert.ok(
-        (unauthPage.headers.get("location") ?? "").includes("/v1/login"),
-        `Expected /v1/login redirect on /${section}`
+        (unauthPage.headers.get("location") ?? "").includes("/login"),
+        `Expected /login redirect on /${section}`
       );
       assert.equal(unauthPage.headers.get("cache-control"), "private, no-store");
       assert.equal(unauthPage.headers.get("referrer-policy"), "no-referrer");
 
       const ownerPage = await fetch(
-        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        `${baseUrlB}/th/w/${smokeTeamId}/${section}`,
         { headers: { Cookie: ownerSession.cookie }, redirect: "manual" }
       );
       assert.equal(ownerPage.status, 200, `Owner /${section} must return 200`);
@@ -1099,7 +1120,7 @@ async function main() {
     // KOL direct URL access to /expenses and /finance -> restricted notice, zero financial workspace HTML
     for (const section of ["expenses", "finance"]) {
       const kolPage = await fetch(
-        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        `${baseUrlB}/th/w/${smokeTeamId}/${section}`,
         { headers: { Cookie: inviteeSession.cookie }, redirect: "manual" }
       );
       assert.equal(kolPage.status, 200);
@@ -1117,7 +1138,7 @@ async function main() {
 
     // KOL /summary renders My agreed fee + exact disclaimer and no received/outstanding KPI
     const kolSummaryRes = await fetch(
-      `${baseUrlB}/v1/th/w/${smokeTeamId}/summary`,
+      `${baseUrlB}/th/w/${smokeTeamId}/summary`,
       { headers: { Cookie: inviteeSession.cookie }, redirect: "manual" }
     );
     assert.equal(kolSummaryRes.status, 200);
@@ -1156,7 +1177,7 @@ async function main() {
     ]);
     for (const section of ["expenses", "finance", "summary"]) {
       const disabledSsrRes = await fetch(
-        `${baseUrlB}/v1/th/w/${smokeTeamId}/${section}`,
+        `${baseUrlB}/th/w/${smokeTeamId}/${section}`,
         { headers: { Cookie: ownerSession.cookie }, redirect: "manual" }
       );
       assert.equal(
@@ -1202,10 +1223,30 @@ async function main() {
     ]);
     console.log("PASS Case (k): Disabled /expenses, /finance, /summary SSR routes all returned real HTTP 404.");
 
-    // Bonus: Verify v0 route boots cleanly without touching v0 external services
-    const legacyLogin = await fetch(`${baseUrlB}/th/login`, { redirect: "manual" });
+    // Case (l): Legacy /v1/* 307 redirects + /old v0 isolation
+    const legacyChecks = [
+      { from: "/v1", to: "/" },
+      { from: "/v1/playground", to: "/playground" },
+      { from: "/v1/th", to: "/th" },
+      { from: "/v1/invites/accept?token=tok123", to: "/invites/accept?token=tok123" },
+      {
+        from: `/v1/th/w/${smokeTeamId}/finance?tab=documents`,
+        to: `/th/w/${smokeTeamId}/finance?tab=documents`,
+      },
+    ];
+    for (const { from, to } of legacyChecks) {
+      const r = await fetch(`${baseUrlB}${from}`, { redirect: "manual" });
+      assert.equal(r.status, 307, `Expected 307 on legacy ${from}, got ${r.status}`);
+      assert.equal(r.headers.get("location"), to, `Expected ${from} -> ${to}`);
+    }
+
+    const oldRoot = await fetch(`${baseUrlB}/old`, { redirect: "manual" });
+    assert.equal(oldRoot.status, 307);
+    assert.equal(oldRoot.headers.get("location"), "/old/th/planner");
+
+    const legacyLogin = await fetch(`${baseUrlB}/old/th/login`, { redirect: "manual" });
     assert.equal(legacyLogin.status, 200);
-    console.log("PASS Isolation: /th/login returned 200 without external v0 Supabase calls.");
+    console.log("PASS Case (l): Legacy /v1/* 307 redirects and /old/th/login isolation verified.");
   } finally {
     await stopWorker(workerB.child);
     if (createdDevVars) {

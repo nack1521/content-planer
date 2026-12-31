@@ -652,7 +652,7 @@ export async function createWorkspaceInvite(
   );
 
   const baseOrigin = new URL(scope.bindings.betterAuthUrl).origin;
-  const acceptUrl = `${baseOrigin}/v1/invites/accept?token=${encodeURIComponent(rawToken)}`;
+  const acceptUrl = `${baseOrigin}/invites/accept?token=${encodeURIComponent(rawToken)}`;
   const emailAdapter = params.emailAdapter ?? createEmailAdapter(scope.bindings);
   const sendResult = await emailAdapter.sendWorkspaceInviteEmail({
     to: emailNormalized,

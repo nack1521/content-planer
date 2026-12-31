@@ -1,28 +1,27 @@
-import type { Metadata } from "next";
-import { headers } from "next/headers";
-import { V1LoginView } from "@/app/v1/login/V1LoginView";
-import { resolveV1LoginPageState } from "@/lib/v1/auth/login-page";
+import { redirect } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: "เข้าสู่ระบบ",
-};
-
-interface V1LoginPageProps {
+interface LegacyLoginRedirectProps {
   searchParams: Promise<{
     next?: string | string[];
     error?: string | string[];
   }>;
 }
 
-export default async function V1LoginPage({ searchParams }: V1LoginPageProps) {
-  const [requestHeaders, params] = await Promise.all([headers(), searchParams]);
-  const state = await resolveV1LoginPageState({
-    requestHeaders,
-    rawNext: params.next,
-    rawError: params.error,
-  });
-
-  return <V1LoginView state={state} />;
+export default async function LegacyV1LoginRedirect({
+  searchParams,
+}: LegacyLoginRedirectProps) {
+  const params = await searchParams;
+  const qs = new URLSearchParams();
+  const nextVal = Array.isArray(params.next) ? params.next[0] : params.next;
+  const errorVal = Array.isArray(params.error) ? params.error[0] : params.error;
+  if (typeof nextVal === "string" && nextVal.trim()) {
+    qs.set("next", nextVal.trim());
+  }
+  if (typeof errorVal === "string" && errorVal.trim()) {
+    qs.set("error", errorVal.trim());
+  }
+  const suffix = qs.toString();
+  redirect(suffix ? `/login?${suffix}` : "/login");
 }

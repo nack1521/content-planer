@@ -41,22 +41,22 @@ export function buildWorkspacePath(
   workspaceId: string,
   section: V1WorkspaceSection = "planner"
 ): string {
-  return `/v1/${locale}/w/${encodeURIComponent(workspaceId)}/${section}`;
+  return `/${locale}/w/${encodeURIComponent(workspaceId)}/${section}`;
 }
 
 /**
- * Replaces only the `/v1/{locale}` prefix in a pathname while preserving
- * the active workspace and route segment (and optional query string).
+ * Replaces only the `/{locale}` (or legacy `/v1/{locale}`) prefix in a pathname
+ * while preserving the active workspace and route segment (and optional query string).
  */
 export function replaceLocaleInV1Path(
   pathname: string,
   nextLocale: V1Locale,
   search = ""
 ): string {
-  const match = pathname.match(/^\/v1\/(?:th|en)(\/.*)?$/);
+  const match = pathname.match(/^(?:\/v1)?\/(?:th|en)(\/.*)?$/);
   const nextPath = match
-    ? `/v1/${nextLocale}${match[1] ?? ""}`
-    : `/v1/${nextLocale}`;
+    ? `/${nextLocale}${match[1] ?? ""}`
+    : `/${nextLocale}`;
   if (!search) {
     return nextPath;
   }

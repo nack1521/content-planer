@@ -1,7 +1,7 @@
-import { redirectToDefaultWorkspace } from "@/lib/v1/shell/workspace-page-guard";
+import { redirect } from "next/navigation";
 
 export const dynamic = "force-dynamic";
 
-export default async function V1RootPage() {
-  await redirectToDefaultWorkspace();
+export default function LegacyV1RootRedirect() {
+  redirect("/");
 }
