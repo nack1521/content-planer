@@ -1079,33 +1079,30 @@ export function ContentDetailDrawer({
               />
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="min-w-0">
                 <label
                   htmlFor={statusId}
                   className="block text-sm font-medium text-[var(--v1-text)]"
                 >
                   {messages.drawer.statusLabel}
                 </label>
-                <div className="mt-1 flex items-center gap-2">
-                  <select
-                    id={statusId}
-                    disabled={isReadOnly}
-                    value={form.status}
-                    onChange={(e) => patchForm({ status: e.target.value })}
-                    className="v1-select min-w-0 flex-1"
-                  >
-                    {statusChoices.map((st) => (
-                      <option key={st} value={st}>
-                        {statusMap[st] ?? st}
-                      </option>
-                    ))}
-                  </select>
-                  <V1StatusBadge status={form.status} messages={messages} />
-                </div>
+                <select
+                  id={statusId}
+                  disabled={isReadOnly}
+                  value={form.status}
+                  onChange={(e) => patchForm({ status: e.target.value })}
+                  className="v1-select mt-1 w-full min-w-0"
+                >
+                  {statusChoices.map((st) => (
+                    <option key={st} value={st}>
+                      {statusMap[st] ?? st}
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label
                   htmlFor={pillarId}
                   className="block text-sm font-medium text-[var(--v1-text)]"
@@ -1117,7 +1114,7 @@ export function ContentDetailDrawer({
                   disabled={isReadOnly || isKol}
                   value={form.pillarId ?? ""}
                   onChange={(e) => patchForm({ pillarId: e.target.value })}
-                  className="v1-select mt-1 w-full"
+                  className="v1-select mt-1 w-full min-w-0"
                 >
                   <option value="">{messages.app.none}</option>
                   {pillars.map((p) => (
@@ -1186,11 +1183,11 @@ export function ContentDetailDrawer({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="min-w-0">
                   <label
                     htmlFor={acceptedDateId}
-                    className="block text-xs font-medium text-[var(--v1-text)]"
+                    className="block text-sm font-medium text-[var(--v1-text)]"
                   >
                     {messages.drawer.acceptedDateLabel}
                   </label>
@@ -1200,13 +1197,13 @@ export function ContentDetailDrawer({
                     disabled={isReadOnly || isKol}
                     value={form.acceptedDate ?? ""}
                     onChange={(e) => patchForm({ acceptedDate: e.target.value })}
-                    className="v1-input mt-1 w-full"
+                    className="v1-input mt-1 w-full min-w-0"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor={shootDateId}
-                    className="block text-xs font-medium text-[var(--v1-text)]"
+                    className="block text-sm font-medium text-[var(--v1-text)]"
                   >
                     {messages.drawer.shootDateLabel}
                   </label>
@@ -1216,13 +1213,13 @@ export function ContentDetailDrawer({
                     disabled={isReadOnly || isKol}
                     value={form.shootDate ?? ""}
                     onChange={(e) => patchForm({ shootDate: e.target.value })}
-                    className="v1-input mt-1 w-full"
+                    className="v1-input mt-1 w-full min-w-0"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor={editDateId}
-                    className="block text-xs font-medium text-[var(--v1-text)]"
+                    className="block text-sm font-medium text-[var(--v1-text)]"
                   >
                     {messages.drawer.editDateLabel}
                   </label>
@@ -1232,13 +1229,13 @@ export function ContentDetailDrawer({
                     disabled={isReadOnly || isKol}
                     value={form.editDate ?? ""}
                     onChange={(e) => patchForm({ editDate: e.target.value })}
-                    className="v1-input mt-1 w-full"
+                    className="v1-input mt-1 w-full min-w-0"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor={publishDateId}
-                    className="block text-xs font-medium text-[var(--v1-text)]"
+                    className="block text-sm font-medium text-[var(--v1-text)]"
                   >
                     {messages.drawer.publishShortLabel}
                   </label>
@@ -1255,7 +1252,7 @@ export function ContentDetailDrawer({
                           : {}),
                       })
                     }
-                    className="v1-input mt-1 w-full"
+                    className="v1-input mt-1 w-full min-w-0"
                   />
                 </div>
               </div>
@@ -1447,11 +1444,11 @@ export function ContentDetailDrawer({
 
         {tab === "production" && (
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="min-w-0">
                 <label
                   htmlFor={prodReceivedId}
-                  className="block text-xs font-medium text-[var(--v1-text)]"
+                  className="block text-sm font-medium text-[var(--v1-text)]"
                 >
                   {messages.drawer.productReceivedDateLabel}
                 </label>
@@ -1463,14 +1460,14 @@ export function ContentDetailDrawer({
                   onChange={(e) =>
                     patchForm({ productReceivedDate: e.target.value })
                   }
-                  className="v1-input mt-1 w-full"
+                  className="v1-input mt-1 w-full min-w-0"
                 />
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label
                   htmlFor={progressId}
-                  className="block text-xs font-medium text-[var(--v1-text)]"
+                  className="block text-sm font-medium text-[var(--v1-text)]"
                 >
                   {messages.drawer.progressLabel}
                 </label>
@@ -1489,7 +1486,7 @@ export function ContentDetailDrawer({
                       ),
                     })
                   }
-                  className="v1-input v1-tabular mt-1 w-32"
+                  className="v1-input v1-tabular mt-1 w-full min-w-0"
                 />
               </div>
             </div>
@@ -1613,7 +1610,7 @@ export function ContentDetailDrawer({
                       <button
                         type="button"
                         onClick={() => handleRemoveLink(idx)}
-                        className="inline-flex min-h-[40px] shrink-0 items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
+                        className="inline-flex min-h-[44px] shrink-0 items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-xs text-[var(--v1-danger)]"
                       >
                         {messages.app.remove}
                       </button>

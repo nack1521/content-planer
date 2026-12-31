@@ -1789,8 +1789,8 @@ export function JobsWorkspaceClient({
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
-                <div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="min-w-0">
                   <label
                     htmlFor={deadlineInputId}
                     className="block text-sm font-medium text-[var(--v1-text)]"
@@ -1805,10 +1805,10 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, deadlineDate: e.target.value }))
                     }
-                    className="v1-input mt-1 w-full"
+                    className="v1-input mt-1 w-full min-w-0"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor={clipInputId}
                     className="block text-sm font-medium text-[var(--v1-text)]"
@@ -1825,10 +1825,10 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, clipCount: e.target.value }))
                     }
-                    className="v1-input v1-tabular mt-1 w-full"
+                    className="v1-input v1-tabular mt-1 w-full min-w-0"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor={postInputId}
                     className="block text-sm font-medium text-[var(--v1-text)]"
@@ -1845,7 +1845,7 @@ export function JobsWorkspaceClient({
                     onChange={(e) =>
                       setForm((f) => ({ ...f, postCount: e.target.value }))
                     }
-                    className="v1-input v1-tabular mt-1 w-full"
+                    className="v1-input v1-tabular mt-1 w-full min-w-0"
                   />
                 </div>
               </div>
@@ -1858,11 +1858,11 @@ export function JobsWorkspaceClient({
                 <h3 className="text-sm font-semibold text-[var(--v1-text)]">
                   {messages.drawer.timelineTitle}
                 </h3>
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  <div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="min-w-0">
                     <label
                       htmlFor={acceptedDateInputId}
-                      className="block text-xs font-medium text-[var(--v1-text)]"
+                      className="block text-sm font-medium text-[var(--v1-text)]"
                     >
                       {messages.drawer.acceptedDateLabel}
                     </label>
@@ -1874,13 +1874,13 @@ export function JobsWorkspaceClient({
                       onChange={(e) =>
                         setForm((f) => ({ ...f, acceptedDate: e.target.value }))
                       }
-                      className="v1-input mt-1 w-full"
+                      className="v1-input mt-1 w-full min-w-0"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label
                       htmlFor={shootDateInputId}
-                      className="block text-xs font-medium text-[var(--v1-text)]"
+                      className="block text-sm font-medium text-[var(--v1-text)]"
                     >
                       {messages.drawer.shootDateLabel}
                     </label>
@@ -1892,13 +1892,13 @@ export function JobsWorkspaceClient({
                       onChange={(e) =>
                         setForm((f) => ({ ...f, shootDate: e.target.value }))
                       }
-                      className="v1-input mt-1 w-full"
+                      className="v1-input mt-1 w-full min-w-0"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label
                       htmlFor={editDateInputId}
-                      className="block text-xs font-medium text-[var(--v1-text)]"
+                      className="block text-sm font-medium text-[var(--v1-text)]"
                     >
                       {messages.drawer.editDateLabel}
                     </label>
@@ -1910,13 +1910,13 @@ export function JobsWorkspaceClient({
                       onChange={(e) =>
                         setForm((f) => ({ ...f, editDate: e.target.value }))
                       }
-                      className="v1-input mt-1 w-full"
+                      className="v1-input mt-1 w-full min-w-0"
                     />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <label
                       htmlFor={publishDateInputId}
-                      className="block text-xs font-medium text-[var(--v1-text)]"
+                      className="block text-sm font-medium text-[var(--v1-text)]"
                     >
                       {messages.drawer.publishShortLabel}
                     </label>
@@ -1928,7 +1928,7 @@ export function JobsWorkspaceClient({
                       onChange={(e) =>
                         setForm((f) => ({ ...f, publishDate: e.target.value }))
                       }
-                      className="v1-input mt-1 w-full"
+                      className="v1-input mt-1 w-full min-w-0"
                     />
                   </div>
                 </div>

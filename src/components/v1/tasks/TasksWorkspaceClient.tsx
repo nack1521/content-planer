@@ -474,7 +474,7 @@ export function TasksWorkspaceClient({
                 type="button"
                 aria-pressed={viewMode === m}
                 onClick={() => setViewMode(m)}
-                className={`inline-flex min-h-[40px] items-center rounded-[6px] px-2.5 text-xs font-medium ${
+                className={`inline-flex min-h-[44px] items-center rounded-[6px] px-2.5 text-xs font-medium ${
                   viewMode === m
                     ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                     : "text-[var(--v1-text-muted)]"
@@ -840,7 +840,7 @@ export function TasksWorkspaceClient({
               </select>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor={dueDateId}
                 className="block text-sm font-medium text-[var(--v1-text)]"
@@ -853,7 +853,7 @@ export function TasksWorkspaceClient({
                 disabled={isReadOnly || isKol}
                 value={dueDate}
                 onChange={(e) => setDueDate(e.target.value)}
-                className="v1-input mt-1 w-full"
+                className="v1-input mt-1 w-full min-w-0"
               />
             </div>
 

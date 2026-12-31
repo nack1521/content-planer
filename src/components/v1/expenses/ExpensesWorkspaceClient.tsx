@@ -2127,7 +2127,7 @@ export function ExpensesWorkspaceClient({
                 />
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label
                   htmlFor={expenseDateInputId}
                   className="mb-1 block text-sm font-medium text-[var(--v1-text)]"
@@ -2145,7 +2145,7 @@ export function ExpensesWorkspaceClient({
                       expenseDate: e.target.value,
                     }))
                   }
-                  className="v1-input w-full"
+                  className="v1-input w-full min-w-0"
                 />
               </div>
             </div>

@@ -768,7 +768,7 @@ export function SettingsClient({
                   type="button"
                   aria-pressed={active}
                   onClick={() => toggleDefaultPlatform(pl)}
-                  className={`inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium ${
+                  className={`inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border px-3 text-xs font-medium ${
                     active
                       ? "border-[var(--v1-accent)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
                       : "border-[var(--v1-border-control)] text-[var(--v1-text-muted)]"
@@ -1180,7 +1180,7 @@ export function SettingsClient({
                   <button
                     type="button"
                     onClick={() => void handleArchivePillar(p)}
-                    className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
+                    className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
                   >
                     {messages.app.archive}
                   </button>
@@ -1246,7 +1246,7 @@ export function SettingsClient({
                   <button
                     type="button"
                     onClick={() => void handleArchiveTemplate(t)}
-                    className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
+                    className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
                   >
                     {messages.app.archive}
                   </button>
@@ -1354,14 +1354,14 @@ export function SettingsClient({
                         <button
                           type="button"
                           onClick={() => void handleTransferOwner(m)}
-                          className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-text)]"
+                          className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-text)]"
                         >
                           {messages.settings.transferOwner}
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleRemoveMember(m)}
-                          className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] px-2.5 text-xs text-[var(--v1-danger)]"
+                          className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-danger-border)] px-2.5 text-xs text-[var(--v1-danger)]"
                         >
                           {messages.settings.removeMember}
                         </button>
@@ -1433,7 +1433,7 @@ export function SettingsClient({
                       <button
                         type="button"
                         onClick={() => void handleRevokeInvite(inv.id)}
-                        className="inline-flex min-h-[40px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
+                        className="inline-flex min-h-[44px] items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-2.5 text-xs text-[var(--v1-danger)]"
                       >
                         {messages.settings.revokeInvite}
                       </button>

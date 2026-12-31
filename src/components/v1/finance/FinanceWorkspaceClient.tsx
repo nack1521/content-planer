@@ -1390,34 +1390,86 @@ export function FinanceWorkspaceClient({
       </div>
 
       {/* Filter toolbar */}
-      <div className="flex flex-wrap items-center gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3">
-        <input
-          type="search"
-          aria-label={messages.app.search}
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder={messages.finance.searchPlaceholder}
-          className="v1-input min-w-0 flex-1 basis-52"
-        />
+      <div className="space-y-2.5 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-6">
+          <input
+            type="search"
+            aria-label={messages.app.search}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder={messages.finance.searchPlaceholder}
+            className="v1-input w-full min-w-0 sm:col-span-2"
+          />
 
-        <select
-          aria-label={messages.finance.filterStatus}
-          value={statusFilter}
-          onChange={(event) => setStatusFilter(event.target.value)}
-          className="v1-select"
-        >
-          <option value="">
-            {messages.finance.filterStatus}: {messages.app.all}
-          </option>
-          {DERIVED_FINANCE_STATUSES.map((st) => (
-            <option key={st} value={st}>
-              {getFinanceStatusLabel(st)}
+          <select
+            aria-label={messages.finance.filterStatus}
+            value={statusFilter}
+            onChange={(event) => setStatusFilter(event.target.value)}
+            className="v1-select w-full min-w-0"
+          >
+            <option value="">
+              {messages.finance.filterStatus}: {messages.app.all}
             </option>
-          ))}
-        </select>
+            {DERIVED_FINANCE_STATUSES.map((st) => (
+              <option key={st} value={st}>
+                {getFinanceStatusLabel(st)}
+              </option>
+            ))}
+          </select>
 
-        <div className="flex flex-wrap items-end gap-2">
-          <div>
+          <select
+            aria-label={messages.finance.filterArchived}
+            value={archivedFilter}
+            onChange={(event) =>
+              setArchivedFilter(event.target.value as "active" | "archived" | "all")
+            }
+            className="v1-select w-full min-w-0"
+          >
+            <option value="active">{messages.planner.archivedActive}</option>
+            <option value="archived">{messages.planner.archivedOnly}</option>
+            <option value="all">{messages.planner.archivedAll}</option>
+          </select>
+
+          <select
+            aria-label={messages.finance.sortBy}
+            value={sortKey}
+            onChange={(event) => setSortKey(event.target.value)}
+            className="v1-select w-full min-w-0"
+          >
+            <option value="due_date:asc">{messages.finance.sortDueAsc}</option>
+            <option value="created_at:desc">{messages.finance.sortCreatedDesc}</option>
+            <option value="fee_satang:desc">{messages.finance.sortFeeDesc}</option>
+          </select>
+
+          <div
+            role="group"
+            aria-label={messages.views.table}
+            className="flex items-center justify-end gap-1"
+          >
+            {(["table", "card"] as const).map((mode) => {
+              const active = viewMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  data-v1-view-btn={mode}
+                  onClick={() => handleViewChange(mode)}
+                  className={`inline-flex min-h-[44px] min-w-[44px] flex-1 items-center justify-center rounded-[var(--v1-radius-control)] border px-3 text-sm font-medium transition-colors ${
+                    active
+                      ? "border-[var(--v1-border-control)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
+                      : "border-transparent text-[var(--v1-text-muted)] hover:bg-[var(--v1-hover-surface)] hover:text-[var(--v1-text)]"
+                  }`}
+                >
+                  {mode === "table" ? messages.views.table : messages.views.card}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="min-w-0">
             <label
               htmlFor={dueFromFilterId}
               className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
@@ -1429,11 +1481,11 @@ export function FinanceWorkspaceClient({
               type="date"
               value={dueFromFilter}
               onChange={(event) => setDueFromFilter(event.target.value)}
-              className="v1-input"
+              className="v1-input w-full min-w-0"
             />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label
               htmlFor={dueToFilterId}
               className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
@@ -1445,11 +1497,11 @@ export function FinanceWorkspaceClient({
               type="date"
               value={dueToFilter}
               onChange={(event) => setDueToFilter(event.target.value)}
-              className="v1-input"
+              className="v1-input w-full min-w-0"
             />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label
               htmlFor={receivedFromFilterId}
               className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
@@ -1461,11 +1513,11 @@ export function FinanceWorkspaceClient({
               type="date"
               value={receivedFromFilter}
               onChange={(event) => setReceivedFromFilter(event.target.value)}
-              className="v1-input"
+              className="v1-input w-full min-w-0"
             />
           </div>
 
-          <div>
+          <div className="min-w-0">
             <label
               htmlFor={receivedToFilterId}
               className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
@@ -1477,70 +1529,22 @@ export function FinanceWorkspaceClient({
               type="date"
               value={receivedToFilter}
               onChange={(event) => setReceivedToFilter(event.target.value)}
-              className="v1-input"
+              className="v1-input w-full min-w-0"
             />
           </div>
         </div>
 
-        <select
-          aria-label={messages.finance.filterArchived}
-          value={archivedFilter}
-          onChange={(event) =>
-            setArchivedFilter(event.target.value as "active" | "archived" | "all")
-          }
-          className="v1-select"
-        >
-          <option value="active">{messages.planner.archivedActive}</option>
-          <option value="archived">{messages.planner.archivedOnly}</option>
-          <option value="all">{messages.planner.archivedAll}</option>
-        </select>
-
-        <select
-          aria-label={messages.finance.sortBy}
-          value={sortKey}
-          onChange={(event) => setSortKey(event.target.value)}
-          className="v1-select"
-        >
-          <option value="due_date:asc">{messages.finance.sortDueAsc}</option>
-          <option value="created_at:desc">{messages.finance.sortCreatedDesc}</option>
-          <option value="fee_satang:desc">{messages.finance.sortFeeDesc}</option>
-        </select>
-
         {hasActiveFilters && (
-          <button
-            type="button"
-            onClick={handleClearFilters}
-            className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
-          >
-            {messages.app.clearFilters}
-          </button>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+            >
+              {messages.app.clearFilters}
+            </button>
+          </div>
         )}
-
-        <div
-          role="group"
-          aria-label={messages.views.table}
-          className="ml-auto inline-flex items-center gap-1"
-        >
-          {(["table", "card"] as const).map((mode) => {
-            const active = viewMode === mode;
-            return (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={active}
-                data-v1-view-btn={mode}
-                onClick={() => handleViewChange(mode)}
-                className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border px-3 text-sm font-medium transition-colors ${
-                  active
-                    ? "border-[var(--v1-border-control)] bg-[var(--v1-active-pill)] text-[var(--v1-text)]"
-                    : "border-transparent text-[var(--v1-text-muted)] hover:bg-[var(--v1-hover-surface)] hover:text-[var(--v1-text)]"
-                }`}
-              >
-                {mode === "table" ? messages.views.table : messages.views.card}
-              </button>
-            );
-          })}
-        </div>
       </div>
 
       {/* Fetch error */}
@@ -1951,12 +1955,9 @@ export function FinanceWorkspaceClient({
                   <option value="300">{messages.finance.withholding3}</option>
                   <option value="0">{messages.finance.withholding0}</option>
                 </select>
-                <p className="mt-1 text-xs text-[var(--v1-text-muted)]">
-                  {messages.finance.withholdingNote}
-                </p>
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label
                   htmlFor={baseSelectId}
                   className="mb-1 block text-sm font-medium text-[var(--v1-text)]"
@@ -1972,7 +1973,7 @@ export function FinanceWorkspaceClient({
                       withholdingBase: e.target.value as WithholdingBase,
                     }))
                   }
-                  className="v1-select w-full"
+                  className="v1-select w-full min-w-0"
                 >
                   <option value="fee">{messages.finance.baseFeeOnly}</option>
                   <option value="fee_and_commission">
@@ -1980,9 +1981,13 @@ export function FinanceWorkspaceClient({
                   </option>
                 </select>
               </div>
+
+              <p className="text-xs text-[var(--v1-text-muted)] sm:col-span-2">
+                {messages.finance.withholdingNote}
+              </p>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor={dueDateInputId}
                 className="mb-1 block text-sm font-medium text-[var(--v1-text)]"
@@ -1996,7 +2001,7 @@ export function FinanceWorkspaceClient({
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, dueDate: e.target.value }))
                 }
-                className="v1-input w-full"
+                className="v1-input w-full min-w-0"
               />
             </div>
           </div>

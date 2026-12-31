@@ -664,7 +664,7 @@ export function PlannerShellClient({
                 aria-pressed={viewMode === mode}
                 data-v1-view-mode={mode}
                 onClick={() => setViewMode(mode)}
-                className={`inline-flex min-h-[40px] items-center rounded-[6px] px-3 text-xs font-medium transition-colors ${
+                className={`inline-flex min-h-[44px] items-center rounded-[6px] px-3 text-xs font-medium transition-colors ${
                   viewMode === mode
                     ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                     : "text-[var(--v1-text-muted)] hover:text-[var(--v1-text)]"
@@ -708,7 +708,7 @@ export function PlannerShellClient({
 
       {/* Filters, Sort, and Saved Views bar */}
       <div className="space-y-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3 shadow-[var(--v1-shadow-card)]">
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-6">
           <input
             type="search"
             value={search}
@@ -719,7 +719,7 @@ export function PlannerShellClient({
             placeholder={messages.planner.searchPlaceholder}
             aria-label={messages.app.search}
             data-v1-planner-search="true"
-            className="v1-input w-full sm:col-span-2"
+            className="v1-input w-full min-w-0 sm:col-span-2"
           />
 
           <select
@@ -729,7 +729,7 @@ export function PlannerShellClient({
               setStatusFilter(e.target.value);
               setPage(1);
             }}
-            className="v1-select w-full"
+            className="v1-select w-full min-w-0"
           >
             <option value="">
               {messages.planner.filterStatus}: {messages.app.all}
@@ -748,7 +748,7 @@ export function PlannerShellClient({
               setPlatformFilter(e.target.value);
               setPage(1);
             }}
-            className="v1-select w-full"
+            className="v1-select w-full min-w-0"
           >
             <option value="">
               {messages.planner.filterPlatform}: {messages.app.all}
@@ -767,7 +767,7 @@ export function PlannerShellClient({
               setPillarFilter(e.target.value);
               setPage(1);
             }}
-            className="v1-select w-full"
+            className="v1-select w-full min-w-0"
           >
             <option value="">
               {messages.planner.filterPillar}: {messages.app.all}
@@ -786,7 +786,7 @@ export function PlannerShellClient({
               setSortKey(e.target.value);
               setPage(1);
             }}
-            className="v1-select w-full"
+            className="v1-select w-full min-w-0"
           >
             <option value="created_at:desc">{messages.planner.sortCreatedDesc}</option>
             <option value="publish_date:asc">{messages.planner.sortPublishAsc}</option>
@@ -795,7 +795,7 @@ export function PlannerShellClient({
           </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-6">
           <select
             aria-label={messages.planner.filterFormat}
             value={formatFilter}
@@ -803,7 +803,7 @@ export function PlannerShellClient({
               setFormatFilter(e.target.value);
               setPage(1);
             }}
-            className="v1-select"
+            className="v1-select w-full min-w-0"
           >
             <option value="">
               {messages.planner.filterFormat}: {messages.app.all}
@@ -822,7 +822,7 @@ export function PlannerShellClient({
               setGoalFilter(e.target.value);
               setPage(1);
             }}
-            className="v1-select"
+            className="v1-select w-full min-w-0"
           >
             <option value="">
               {messages.planner.filterGoal}: {messages.app.all}
@@ -843,7 +843,7 @@ export function PlannerShellClient({
               );
               setPage(1);
             }}
-            className="v1-select"
+            className="v1-select w-full min-w-0"
           >
             <option value="active">{messages.planner.archivedActive}</option>
             <option value="archived">{messages.planner.archivedOnly}</option>
@@ -855,7 +855,7 @@ export function PlannerShellClient({
             value={activeViewId}
             data-v1-saved-view-select="true"
             onChange={(e) => applySavedView(e.target.value)}
-            className="v1-select"
+            className="v1-select w-full min-w-0"
           >
             <option value="">{messages.views.defaultView}</option>
             {savedViews.map((v) => (
@@ -873,7 +873,7 @@ export function PlannerShellClient({
             type="button"
             data-v1-save-view-trigger="true"
             onClick={() => setSaveViewOpen((prev) => !prev)}
-            className="inline-flex min-h-[44px] cursor-pointer items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+            className="inline-flex min-h-[44px] w-full min-w-0 cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
           >
             {messages.views.saveView}
           </button>
@@ -882,7 +882,7 @@ export function PlannerShellClient({
             <button
               type="button"
               onClick={clearAllFilters}
-              className="inline-flex min-h-[44px] cursor-pointer items-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text-muted)] hover:text-[var(--v1-text)]"
+              className="inline-flex min-h-[44px] w-full min-w-0 cursor-pointer items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm font-medium text-[var(--v1-text-muted)] hover:text-[var(--v1-text)]"
             >
               {messages.app.clearFilters}
             </button>

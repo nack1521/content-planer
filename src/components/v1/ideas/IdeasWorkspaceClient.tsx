@@ -211,7 +211,7 @@ export function IdeasWorkspaceClient({
             aria-selected={tab === "ideas"}
             data-v1-ideas-tab="ideas"
             onClick={() => setTab("ideas")}
-            className={`inline-flex min-h-[40px] items-center rounded-[6px] px-3 text-sm font-medium ${
+            className={`inline-flex min-h-[44px] items-center rounded-[6px] px-3 text-sm font-medium ${
               tab === "ideas"
                 ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                 : "text-[var(--v1-text-muted)]"
@@ -225,7 +225,7 @@ export function IdeasWorkspaceClient({
             aria-selected={tab === "references"}
             data-v1-ideas-tab="references"
             onClick={() => setTab("references")}
-            className={`inline-flex min-h-[40px] items-center rounded-[6px] px-3 text-sm font-medium ${
+            className={`inline-flex min-h-[44px] items-center rounded-[6px] px-3 text-sm font-medium ${
               tab === "references"
                 ? "bg-[var(--v1-active-pill)] font-semibold text-[var(--v1-text)]"
                 : "text-[var(--v1-text-muted)]"

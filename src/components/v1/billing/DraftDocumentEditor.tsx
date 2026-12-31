@@ -524,7 +524,7 @@ export function DraftDocumentEditor({
           </select>
         </div>
 
-        <div>
+        <div className="min-w-0">
           <label htmlFor={`${idPrefix}-date`} className="bt-label">
             {b.issueDateLabel}
           </label>
@@ -542,7 +542,7 @@ export function DraftDocumentEditor({
         </div>
 
         {docType === "QT" ? (
-          <div>
+          <div className="min-w-0">
             <label htmlFor={`${idPrefix}-valid`} className="bt-label">
               {b.validUntilLabel}
             </label>
@@ -558,7 +558,7 @@ export function DraftDocumentEditor({
             />
           </div>
         ) : (
-          <div>
+          <div className="min-w-0">
             <label htmlFor={`${idPrefix}-fin`} className="bt-label">
               {b.financeLinkLabel}
             </label>
@@ -659,16 +659,16 @@ export function DraftDocumentEditor({
           </select>
         </div>
 
-        <div>
+        <div className="min-w-0">
           <label htmlFor={`${idPrefix}-wht`} className="bt-label">
             {b.whtRateLabel}
           </label>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="grid grid-cols-5 gap-1.5">
             {["0", "2", "3", "5"].map((preset) => (
               <button
                 key={preset}
                 type="button"
-                className={`bt-btn px-2.5 ${
+                className={`bt-btn min-w-0 px-1.5 ${
                   whtPct === preset ? "bt-btn-primary" : ""
                 }`}
                 onClick={() => {
@@ -684,7 +684,7 @@ export function DraftDocumentEditor({
               type="text"
               inputMode="decimal"
               aria-label={b.whtRateLabel}
-              className="bt-input bt-tabular w-20 flex-1"
+              className="bt-input bt-tabular min-w-0 px-2 text-center"
               value={whtPct}
               onChange={(e) => {
                 setWhtPct(e.target.value);

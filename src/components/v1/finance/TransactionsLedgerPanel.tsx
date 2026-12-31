@@ -891,139 +891,148 @@ export function TransactionsLedgerPanel({
       </section>
 
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-end gap-2 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3">
-        <input
-          type="search"
-          aria-label={messages.app.search}
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder={messages.transactions.searchPlaceholder}
-          className="v1-input min-w-0 flex-1 basis-52"
-        />
-
-        <select
-          aria-label={messages.transactions.filterDirection}
-          value={directionFilter}
-          onChange={(e) => setDirectionFilter(e.target.value)}
-          className="v1-select"
-        >
-          <option value="">
-            {messages.transactions.filterDirection}: {messages.app.all}
-          </option>
-          {TRANSACTION_DIRECTIONS.map((dir) => (
-            <option key={dir} value={dir}>
-              {dir === "inflow"
-                ? messages.transactions.directionInflow
-                : messages.transactions.directionOutflow}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label={messages.transactions.filterPayer}
-          value={payerFilter}
-          onChange={(e) => setPayerFilter(e.target.value)}
-          className="v1-select"
-        >
-          <option value="">
-            {messages.transactions.filterPayer}: {messages.app.all}
-          </option>
-          <option value="none">{messages.stakeholders.unassignedPayer}</option>
-          {stakeholders.map((stk) => (
-            <option key={stk.id} value={stk.id}>
-              {stk.name}
-            </option>
-          ))}
-        </select>
-
-        <select
-          aria-label={messages.transactions.filterSettlement}
-          value={settlementFilter}
-          onChange={(e) => setSettlementFilter(e.target.value)}
-          className="v1-select"
-        >
-          <option value="">
-            {messages.transactions.filterSettlement}: {messages.app.all}
-          </option>
-          {TRANSACTION_SETTLEMENT_STATUSES.map((st) => (
-            <option key={st} value={st}>
-              {st === "unsettled"
-                ? messages.transactions.statusUnsettled
-                : messages.transactions.statusSettled}
-            </option>
-          ))}
-        </select>
-
-        <div>
-          <label
-            htmlFor={fromDateId}
-            className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
-          >
-            {messages.transactions.filterFrom}
-          </label>
+      <div className="space-y-2.5 rounded-[var(--v1-radius-card)] border border-[var(--v1-border)] bg-[var(--v1-surface)] p-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
           <input
-            id={fromDateId}
-            type="date"
-            value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
-            className="v1-input"
+            type="search"
+            aria-label={messages.app.search}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={messages.transactions.searchPlaceholder}
+            className="v1-input w-full min-w-0 sm:col-span-2"
           />
+
+          <select
+            aria-label={messages.transactions.filterDirection}
+            value={directionFilter}
+            onChange={(e) => setDirectionFilter(e.target.value)}
+            className="v1-select w-full min-w-0"
+          >
+            <option value="">
+              {messages.transactions.filterDirection}: {messages.app.all}
+            </option>
+            {TRANSACTION_DIRECTIONS.map((dir) => (
+              <option key={dir} value={dir}>
+                {dir === "inflow"
+                  ? messages.transactions.directionInflow
+                  : messages.transactions.directionOutflow}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={messages.transactions.filterPayer}
+            value={payerFilter}
+            onChange={(e) => setPayerFilter(e.target.value)}
+            className="v1-select w-full min-w-0"
+          >
+            <option value="">
+              {messages.transactions.filterPayer}: {messages.app.all}
+            </option>
+            <option value="none">{messages.stakeholders.unassignedPayer}</option>
+            {stakeholders.map((stk) => (
+              <option key={stk.id} value={stk.id}>
+                {stk.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label={messages.transactions.filterSettlement}
+            value={settlementFilter}
+            onChange={(e) => setSettlementFilter(e.target.value)}
+            className="v1-select w-full min-w-0"
+          >
+            <option value="">
+              {messages.transactions.filterSettlement}: {messages.app.all}
+            </option>
+            {TRANSACTION_SETTLEMENT_STATUSES.map((st) => (
+              <option key={st} value={st}>
+                {st === "unsettled"
+                  ? messages.transactions.statusUnsettled
+                  : messages.transactions.statusSettled}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div>
-          <label
-            htmlFor={toDateId}
-            className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
-          >
-            {messages.transactions.filterTo}
+        <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="min-w-0">
+            <label
+              htmlFor={fromDateId}
+              className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
+            >
+              {messages.transactions.filterFrom}
+            </label>
+            <input
+              id={fromDateId}
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className="v1-input w-full min-w-0"
+            />
+          </div>
+
+          <div className="min-w-0">
+            <label
+              htmlFor={toDateId}
+              className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
+            >
+              {messages.transactions.filterTo}
+            </label>
+            <input
+              id={toDateId}
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className="v1-input w-full min-w-0"
+            />
+          </div>
+
+          <div className="min-w-0">
+            <label className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]">
+              {messages.finance.sortBy}
+            </label>
+            <select
+              aria-label={messages.finance.sortBy}
+              value={sort}
+              onChange={(e) => setSort(e.target.value as TransactionSort)}
+              className="v1-select w-full min-w-0"
+            >
+              {TRANSACTION_SORTS.map((s) => (
+                <option key={s} value={s}>
+                  {s === "date_desc"
+                    ? messages.transactions.sortDateDesc
+                    : s === "date_asc"
+                      ? messages.transactions.sortDateAsc
+                      : s === "amount_desc"
+                        ? messages.transactions.sortAmountDesc
+                        : messages.transactions.sortAmountAsc}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <label className="inline-flex min-h-[44px] w-full min-w-0 items-center gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]">
+            <input
+              type="checkbox"
+              checked={includeVoided}
+              onChange={(e) => setIncludeVoided(e.target.checked)}
+              className="h-4 w-4 shrink-0 accent-[var(--v1-accent)]"
+            />
+            <span className="truncate">{messages.transactions.includeVoided}</span>
           </label>
-          <input
-            id={toDateId}
-            type="date"
-            value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
-            className="v1-input"
-          />
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="inline-flex min-h-[44px] w-full min-w-0 items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
+            >
+              {messages.app.clearFilters}
+            </button>
+          )}
         </div>
-
-        <select
-          aria-label={messages.finance.sortBy}
-          value={sort}
-          onChange={(e) => setSort(e.target.value as TransactionSort)}
-          className="v1-select"
-        >
-          {TRANSACTION_SORTS.map((s) => (
-            <option key={s} value={s}>
-              {s === "date_desc"
-                ? messages.transactions.sortDateDesc
-                : s === "date_asc"
-                  ? messages.transactions.sortDateAsc
-                  : s === "amount_desc"
-                    ? messages.transactions.sortAmountDesc
-                    : messages.transactions.sortAmountAsc}
-            </option>
-          ))}
-        </select>
-
-        <label className="inline-flex min-h-[44px] items-center gap-2 rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] bg-[var(--v1-surface)] px-3 text-sm text-[var(--v1-text)]">
-          <input
-            type="checkbox"
-            checked={includeVoided}
-            onChange={(e) => setIncludeVoided(e.target.checked)}
-            className="h-4 w-4 accent-[var(--v1-accent)]"
-          />
-          <span>{messages.transactions.includeVoided}</span>
-        </label>
-
-        {hasActiveFilters && (
-          <button
-            type="button"
-            onClick={handleClearFilters}
-            className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] border border-[var(--v1-border-control)] px-3 text-sm text-[var(--v1-text)] hover:bg-[var(--v1-hover-surface)]"
-          >
-            {messages.app.clearFilters}
-          </button>
-        )}
       </div>
 
       {/* Fetch error */}

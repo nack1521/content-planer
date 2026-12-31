@@ -212,6 +212,9 @@
 [data-v1-billing] .bt-select,
 [data-v1-billing] .bt-textarea {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   min-height: 44px;
   padding: 8px 12px;
   border-radius: 4px;
@@ -222,6 +225,31 @@
   font-size: 14px;
   line-height: 1.5;
   transition: border-color 130ms ease, background-color 130ms ease;
+}
+
+[data-v1-billing] .bt-select {
+  height: 44px;
+  min-height: 44px;
+}
+
+[data-v1-billing] input[type="date"].bt-input,
+[data-v1-billing] input[type="time"].bt-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 12px;
+  -webkit-appearance: none;
+  appearance: none;
+  line-height: 42px;
+  text-align: left;
+}
+
+[data-v1-billing] input[type="date"].bt-input::-webkit-date-and-time-value,
+[data-v1-billing] input[type="time"].bt-input::-webkit-date-and-time-value {
+  text-align: left;
 }
 
 [data-v1-billing] .bt-textarea {

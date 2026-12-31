@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   billingFileReadUrl,
   bpsToPercentString,
@@ -130,6 +130,7 @@ export function DocumentDetailPanel({
 }: DocumentDetailPanelProps) {
   const b = messages.billing;
   const { document: doc, items, installments } = detail;
+  const fieldIdPrefix = useId();
 
   const [localBusy, setLocalBusy] = useState(false);
   const [localNotice, setLocalNotice] = useState<{
@@ -1204,8 +1205,13 @@ export function DocumentDetailPanel({
                 {matchingInstId === inst.id && (
                   <div className="bt-rail space-y-3 border border-[var(--bt-rule)] border-l-[3px] border-l-[var(--bt-accent)]">
                     {inst.financeId && (
-                      <div className="space-y-1.5">
-                        <label className="bt-label">{b.receiptSourceLabel}</label>
+                      <div className="min-w-0 space-y-1.5">
+                        <label
+                          htmlFor={`${fieldIdPrefix}-${inst.id}-receipt`}
+                          className="bt-label"
+                        >
+                          {b.receiptSourceLabel}
+                        </label>
                         {receiptsLoading ? (
                           <p className="text-[13.5px] text-[var(--bt-muted)]">
                             {b.receiptSourceLoading}
@@ -1213,6 +1219,7 @@ export function DocumentDetailPanel({
                         ) : (
                           <>
                             <select
+                              id={`${fieldIdPrefix}-${inst.id}-receipt`}
                               data-v1-billing-match-receipt-select={inst.id}
                               aria-label={b.receiptSourceLabel}
                               className="bt-select"
@@ -1241,11 +1248,15 @@ export function DocumentDetailPanel({
                     )}
 
                     <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                      <div>
-                        <label className="bt-label">
+                      <div className="min-w-0">
+                        <label
+                          htmlFor={`${fieldIdPrefix}-${inst.id}-received`}
+                          className="bt-label"
+                        >
                           {b.actualReceivedLabel}
                         </label>
                         <input
+                          id={`${fieldIdPrefix}-${inst.id}-received`}
                           type="text"
                           inputMode="decimal"
                           readOnly={selectedReceiptId !== ""}
@@ -1255,9 +1266,15 @@ export function DocumentDetailPanel({
                           onChange={(e) => setMatchReceivedThb(e.target.value)}
                         />
                       </div>
-                      <div>
-                        <label className="bt-label">{b.actualWhtLabel}</label>
+                      <div className="min-w-0">
+                        <label
+                          htmlFor={`${fieldIdPrefix}-${inst.id}-wht`}
+                          className="bt-label"
+                        >
+                          {b.actualWhtLabel}
+                        </label>
                         <input
+                          id={`${fieldIdPrefix}-${inst.id}-wht`}
                           type="text"
                           inputMode="decimal"
                           className="bt-input bt-tabular"
@@ -1265,9 +1282,15 @@ export function DocumentDetailPanel({
                           onChange={(e) => setMatchWhtThb(e.target.value)}
                         />
                       </div>
-                      <div>
-                        <label className="bt-label">{b.receivedDateLabel}</label>
+                      <div className="min-w-0">
+                        <label
+                          htmlFor={`${fieldIdPrefix}-${inst.id}-date`}
+                          className="bt-label"
+                        >
+                          {b.receivedDateLabel}
+                        </label>
                         <input
+                          id={`${fieldIdPrefix}-${inst.id}-date`}
                           type="date"
                           readOnly={selectedReceiptId !== ""}
                           disabled={selectedReceiptId !== ""}
@@ -1277,9 +1300,15 @@ export function DocumentDetailPanel({
                         />
                       </div>
                       {selectedReceiptId === "" && (
-                        <div>
-                          <label className="bt-label">{b.payerLabel}</label>
+                        <div className="min-w-0">
+                          <label
+                            htmlFor={`${fieldIdPrefix}-${inst.id}-payer`}
+                            className="bt-label"
+                          >
+                            {b.payerLabel}
+                          </label>
                           <select
+                            id={`${fieldIdPrefix}-${inst.id}-payer`}
                             className="bt-select"
                             value={matchPayerId}
                             onChange={(e) => setMatchPayerId(e.target.value)}
@@ -1496,7 +1525,7 @@ export function DocumentDetailPanel({
             selectedQrInst &&
             activeQr.installmentId === selectedQrInst.id &&
             activeQr.amountSatang === selectedQrInst.netTransferSatang ? (
-            <div className="bt-rail flex flex-wrap items-center gap-4 border border-[var(--bt-rule)]">
+            <div className="bt-rail flex flex-col items-start gap-4 border border-[var(--bt-rule)] sm:flex-row sm:items-center">
               {/* Safe non-script SVG rendering via data URI img */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img

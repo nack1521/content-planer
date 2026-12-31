@@ -142,6 +142,8 @@
   [data-v1-root] .v1-select {
     height: 44px;
     min-height: 44px;
+    min-width: 0;
+    max-width: 100%;
     box-sizing: border-box;
     font-size: 14px;
     line-height: 20px;
@@ -150,6 +152,12 @@
     background-color: var(--v1-surface);
     color: var(--v1-text);
     vertical-align: middle;
+  }
+
+  [data-v1-root] textarea {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
   }
 
   [data-v1-root] .v1-input {
@@ -162,8 +170,20 @@
 
   [data-v1-root] input[type="date"].v1-input,
   [data-v1-root] input[type="time"].v1-input {
-    display: inline-flex;
-    align-items: center;
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    -webkit-appearance: none;
+    appearance: none;
+    line-height: 42px;
+    text-align: left;
+  }
+
+  [data-v1-root] input[type="date"].v1-input::-webkit-date-and-time-value,
+  [data-v1-root] input[type="time"].v1-input::-webkit-date-and-time-value {
+    text-align: left;
   }
 
   [data-v1-root] .v1-select {

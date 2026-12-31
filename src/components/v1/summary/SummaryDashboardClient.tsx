@@ -262,8 +262,8 @@ export function SummaryDashboardClient({
             </button>
           </div>
 
-          <div className="flex flex-wrap items-end gap-2">
-            <div>
+          <div className="grid grid-cols-1 items-end gap-2 sm:grid-cols-3">
+            <div className="min-w-0">
               <label
                 htmlFor={fromInputId}
                 className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
@@ -275,11 +275,11 @@ export function SummaryDashboardClient({
                 type="date"
                 value={fromDate}
                 onChange={(e) => setFromDate(e.target.value)}
-                className="v1-input"
+                className="v1-input w-full min-w-0"
               />
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor={toInputId}
                 className="mb-1 block text-xs font-medium text-[var(--v1-text-muted)]"
@@ -291,14 +291,14 @@ export function SummaryDashboardClient({
                 type="date"
                 value={toDate}
                 onChange={(e) => setToDate(e.target.value)}
-                className="v1-input"
+                className="v1-input w-full min-w-0"
               />
             </div>
 
             <button
               type="submit"
               disabled={loading || !fromDate || !toDate || fromDate > toDate}
-              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-50"
+              className="inline-flex min-h-[44px] w-full min-w-0 items-center justify-center rounded-[var(--v1-radius-control)] bg-[var(--v1-accent)] px-4 text-sm font-semibold text-[var(--v1-on-accent)] disabled:opacity-50"
             >
               {loading ? messages.app.loading : messages.summary.applyRange}
             </button>

@@ -478,7 +478,7 @@ export function IssuerProfilePanel({
               }
             />
           </div>
-          <div>
+          <div className="min-w-0">
             <label htmlFor={`${idPrefix}-vat-until`} className="bt-label">
               {b.vatEffectiveUntilLabel}
             </label>
